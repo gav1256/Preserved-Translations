@@ -19,6 +19,14 @@ def main(argv=None):
         s.add_argument("-o", "--work", type=Path, required=True)
         s.add_argument("--dpi", type=int, default=150)
         s.add_argument("--langs", default="eng+heb", help="tesseract languages present on the page")
+        s.add_argument("--extractor", type=int, default=2, choices=[1, 2],
+                       help="2 (default): split spreads, dewarp, lighting fix, better Hebrew; "
+                            "1: the original extractor, to reuse translations made with it")
+        s.add_argument("--tessdata-dir", default=None,
+                       help="folder with extra tesseract models, e.g. tessdata_best or DictaRashi")
+        s.add_argument("--keep-lang", default="heb",
+                       help="tesseract model for re-reading kept (target-script) text; '' to skip")
+        s.add_argument("--no-dewarp", action="store_true", help="extractor 2 without straightening curved lines")
     for name in ("translate", "run"):
         s = sub.choices.get(name) or sub.add_parser(name)
         if name == "translate":
@@ -34,7 +42,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     if a.cmd in ("extract", "run"):
-        extract(a.inputs, a.work, a.dpi, a.langs)
+        extract(a.inputs, a.work, a.dpi, a.langs, version=a.extractor, dewarp=not a.no_dewarp,
+                tessdata=a.tessdata_dir, keep_lang=a.keep_lang)
     if a.cmd in ("translate", "run"):
         kw = {"tgt": a.target}
         if a.model:
