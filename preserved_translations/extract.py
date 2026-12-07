@@ -17,8 +17,11 @@ import tempfile
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
+import numpy as np
 import pymupdf
 from PIL import Image
+
+from . import layout as L
 
 HEB = re.compile(r"[֐-׿]")
 LAT = re.compile(r"[A-Za-z]")
@@ -92,6 +95,7 @@ class Line:
     text: str
     conf: float
     height: int
+    body: float = 0.0  # type size: height of the middle 80% of the ink
 
 
 @dataclass
@@ -102,6 +106,7 @@ class Segment:
     lines: list[Line] = field(default_factory=list)
     text: str = ""
     he: str | None = None
+    role: str = ""  # head / foot / heading, when the page shows it
 
 
 def _ocr_tsv(img: Path, langs: str) -> list[dict]:
@@ -122,11 +127,31 @@ def _union(boxes):
 
 def analyse(img: Path, langs: str = "eng+heb", keep_script: re.Pattern = HEB) -> dict:
     rows = _ocr_tsv(img, langs)
+    gray = np.array(Image.open(img).convert("L"))
+    ink = L.binarize(gray)
+    words = [r for r in rows if r.get("level") == "5" and (r.get("text") or "").strip()]
+    xh = 0.6 * float(np.median([int(r["height"]) for r in words])) if words else 25.0
+    gut = L.gutter_mask(ink, xh, run=14.0)
     lines: dict[tuple, list[dict]] = {}
-    for r in rows:
-        if r.get("level") == "5" and (r.get("text") or "").strip():
-            key = (int(r["block_num"]), int(r["par_num"]), int(r["line_num"]))
-            lines.setdefault(key, []).append(r)
+    for r in words:
+        key = (int(r["block_num"]), int(r["par_num"]), int(r["line_num"]), 0)
+        # OCR sometimes runs one line across a column gutter or the spine of
+        # a two-page spread: cut it where the white between words is a gutter
+        piece = max([k[3] for k in lines if k[:3] == key[:3]], default=0)
+        key = key[:3] + (piece,)
+        if key in lines:
+            last = lines[key][-1]
+            a = int(last["left"]) + int(last["width"])
+            b = int(r["left"])
+            y0 = min(int(last["top"]), int(r["top"]))
+            y1 = max(int(last["top"]) + int(last["height"]), int(r["top"]) + int(r["height"]))
+            # the spine of a spread, or a wide channel between columns (word
+            # spaces in justified photos line up into short rivers: not enough)
+            W = gray.shape[1]
+            spine = a < 0.62 * W and b > 0.38 * W
+            if (b - a > (1.2 if spine else 3.0) * xh) and L.is_gutter(gut, y0, y1, a, b):
+                key = key[:3] + (piece + 1,)
+        lines.setdefault(key, []).append(r)
 
     # build lines
     built = []
@@ -150,12 +175,14 @@ def analyse(img: Path, langs: str = "eng+heb", keep_script: re.Pattern = HEB) ->
         bb = _union(boxes)
         # line height from the median word height (robust to descenders)
         hs = sorted(b[3] - b[1] for b in boxes)
-        built.append((key, Line(bb, text, conf, hs[len(hs) // 2])))
+        built.append((key, Line(bb, text, conf, hs[len(hs) // 2], L.body_height(ink, bb))))
+    # gutter pieces of one OCR line: read each column on its own
+    built.sort(key=lambda kl: (kl[0][:2], kl[0][3], kl[0][2]))
 
     # group lines into segments: same block+paragraph, similar size, same script
     segs: list[Segment] = []
     prev_key = None
-    for key, ln in built:
+    for idx, (key, ln) in enumerate(built):
         n_keep = len(keep_script.findall(ln.text))
         n_lat = len(LAT.findall(ln.text))
         kind = "keep" if n_keep >= 3 and n_keep >= 0.3 * (n_keep + n_lat) else "text"
@@ -169,7 +196,9 @@ def analyse(img: Path, langs: str = "eng+heb", keep_script: re.Pattern = HEB) ->
         same_par = prev_key is not None and key[:2] == prev_key[:2]
         gap = ln.bbox[1] - cur.lines[-1].bbox[3] if cur else 0
         h_overlap = cur and min(ln.bbox[2], cur.bbox_x1) - max(ln.bbox[0], cur.bbox_x0) > 0.3 * (ln.bbox[2] - ln.bbox[0])
-        if (cur and cur.kind == kind and h_overlap and
+        nxt = built[idx + 1][1].bbox if idx + 1 < len(built) and built[idx + 1][0][:2] == key[:2] else None
+        col_change = cur and same_par and L.column_break(cur.lines[-1].bbox, ln.bbox, nxt, ln.height)
+        if (cur and cur.kind == kind and h_overlap and not col_change and
                 ((0.75 < ln.height / max(1, cur.lines[-1].height) < 1.33 and
                   same_par and gap < 1.2 * ln.height) or
                  (0.5 < ln.height / max(1, cur.lines[-1].height) < 2 and gap < 0.25 * ln.height))):
@@ -191,7 +220,16 @@ def analyse(img: Path, langs: str = "eng+heb", keep_script: re.Pattern = HEB) ->
         s.bbox = _union([l.bbox for l in s.lines])
         s.text = " ".join(l.text for l in s.lines).replace("- ", "")
     w, h = Image.open(img).size
-    return {"image": img.name, "size": [w, h], "segments": [asdict(s) for s in segs]}
+    out = [asdict(s) for s in segs]
+    # pages are often photographed as two-page spreads: heads and feet per half
+    for half in (lambda b: (b[0] + b[2]) / 2 < w / 2, lambda b: (b[0] + b[2]) / 2 >= w / 2):
+        side = [s for s in out if half(s["bbox"]) and s["kind"] != "skip"]
+        L.mark_head_foot(side, h)
+        L.mark_headings(side)
+    text_lines = [l for s in out if s["kind"] == "text" for l in s["lines"]]
+    body = L.main_size([l["body"] for l in text_lines],
+                       [l["bbox"][2] - l["bbox"][0] for l in text_lines])
+    return {"image": img.name, "size": [w, h], "body_size": round(body, 1), "segments": out}
 
 
 def extract(inputs: list[Path], work: Path, dpi: int = 150, langs: str = "eng+heb") -> list[Path]:

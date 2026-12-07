@@ -351,7 +351,13 @@ def text_color(rgb: np.ndarray, seg: dict):
     crop = rgb[y0:y1, x0:x1].reshape(-1, 3)
     if crop.size == 0:
         return (30, 30, 30)
+    if seg.get("color"):
+        return tuple(seg["color"])
     lum = crop.mean(1)
+    if np.median(lum) < 110:
+        # light print on a dark picture (captions inside photos, diagram labels)
+        light = crop[lum >= np.percentile(lum, 98.5)]
+        return tuple(int(v) for v in np.median(light, 0))
     dark = crop[lum <= np.percentile(lum, 1.5)]
     if not len(dark):
         return (30, 30, 30)
@@ -451,7 +457,8 @@ def render_page(image: Path, layout: dict, out: Path):
             tol = 0.02 * rgb.shape[1]
             xr = max(o["bbox"][2] for o in allsegs if abs(o["bbox"][0] - s["bbox"][0]) < tol)
             align = "right"
-        typeset(img, s, colors[s["id"]], room_below(s, allsegs, rgb.shape[0]), xr, align, obstacles)
+        typeset(img, s, colors[s["id"]], room_below(s, allsegs, rgb.shape[0]), xr, align,
+                None if s.get("free", s["he"].startswith("**איור")) else obstacles)
     res = np.array(img)
     res[keep] = rgb[keep]  # handwriting/colour marks back on top
     Image.fromarray(res).save(out, quality=92)
@@ -472,11 +479,23 @@ def apply_translations(layout: dict, tr: dict):
             x0, y0, x1, y1 = val["bbox"]
             n = max(1, int(val.get("lines", 1)))
             h = (y1 - y0) / n
+            lh = int(h * 0.62)
+            if layout.get("body_size"):
+                # layouts from this version know the page's body type size:
+                # set added text at that size (not smaller), unless the box is tight
+                bs = layout["body_size"]
+                body = [l["height"] for sg in layout["segments"] if sg["kind"] == "text"
+                        for l in sg["lines"] if l.get("body") and abs(l["body"] - bs) < 0.15 * bs]
+                if body:
+                    lh = int(min(np.median(body), h * 0.8))
             lines = [{"bbox": [x0, int(y0 + i * h), x1, int(y0 + (i + 1) * h)], "text": "",
-                      "conf": 100, "height": int(h * 0.62)} for i in range(n)]
+                      "conf": 100, "height": lh} for i in range(n)]
             seg = {"id": sid, "kind": "text", "bbox": [x0, y0, x1, y1], "lines": lines,
                    "text": "", "he": val.get("he", ""), "scale": float(val.get("scale", 1.0)),
                    "x1": x1}
+            for key in ("color", "free"):  # free: ignore nearby pictures
+                if key in val:
+                    seg[key] = val[key]
             layout["segments"].append(seg)
             continue
         if sid not in by_id:
@@ -498,6 +517,9 @@ def apply_translations(layout: dict, tr: dict):
                 s["base"] = int(val["base"])
             if "x1" in val:  # true right edge when OCR boxes run into the gutter
                 s["x1"] = int(val["x1"])
+            for key in ("color", "free"):  # colour [r,g,b] when the pick is wrong
+                if key in val:
+                    s[key] = val[key]
         else:
             s["he"] = val
 
