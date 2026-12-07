@@ -234,7 +234,7 @@ def underline(draw, placed, y, size, gap):
 
 
 def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
-            x_right: int | None = None, align: str = "right"):
+            x_right: int | None = None, align: str = "right", obstacles: np.ndarray | None = None):
     text = (seg.get("he") or "").strip()
     if not text:
         return
@@ -246,40 +246,101 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
     n_src = len(lines)
     diffs = sorted(b["bbox"][3] - a["bbox"][3] for a, b in zip(lines, lines[1:]))
     pitch = diffs[len(diffs) // 2] if diffs else lines[0]["height"] * 1.45
+    if n_src == 2:
+        # with two lines the bottoms disagree when only one has descenders; the
+        # tops (capitals/ascenders) are steadier
+        pitch = max(pitch, lines[1]["bbox"][1] - lines[0]["bbox"][1])
     # cap height of the source ~ height of most words; Hebrew letters sit about there
-    base = int(np.median([l["height"] for l in lines]))
+    base = int(seg.get("base") or np.median([l["height"] for l in lines]))
+    rows = 0  # source lines side by side (merged pieces) count as one row
+    for i, l in enumerate(lines):
+        if not any(min(l["bbox"][3], o["bbox"][3]) - max(l["bbox"][1], o["bbox"][1])
+                   > 0.5 * (l["bbox"][3] - l["bbox"][1]) for o in lines[:i]):
+            rows += 1
     k = 1.75  # Hebrew em-size relative to the height of an English word with ascenders
-    size = max(8, int(base * k))
+    size = max(8, int(base * k * seg.get("scale", 1.0)))
+    # a tab sends what follows to the far left (e.g. page numbers in a contents list)
+    tail = None
+    if "\t" in text and "\n" not in text:
+        text, tail = [t.strip() for t in text.split("\t", 1)]
     paragraphs = [parse_runs(p) for p in text.split("\n") if p.strip()]
     # baseline of the first line: line bottoms include descenders, so take the
     # second line's bottom minus one pitch when we can (robust to OCR noise on top)
-    bottom0 = lines[1]["bbox"][3] - pitch if n_src > 1 else lines[0]["bbox"][3]
+    second = [l for l in lines[1:] if l["bbox"][1] > lines[0]["bbox"][3] - 0.5 * lines[0]["height"]]
+    bottom0 = second[0]["bbox"][3] - pitch if second else lines[0]["bbox"][3]
     first_base = bottom0 - 0.22 * base
     bottom_limit = y1 + pitch * 0.1
     if limit_y:  # free paper below the segment may be used when Hebrew runs longer
         bottom_limit = max(bottom_limit, limit_y - 0.45 * pitch)
-    while True:
-        laid = []
-        for pi, p in enumerate(paragraphs):
-            ls, sp = wrap(p, size, width)
-            laid += [(l, i == len(ls) - 1, pi > 0 and i == 0) for i, l in enumerate(ls)]
+    if align == "center" and n_src == 1:
+        # a centred one-line heading may grow sideways around its centre
+        grow = (x1 - x0) * 0.6
+        x0, x1 = int(x0 - grow), int(x1 + grow)
+        width = x1 - x0
+    def extent(y):
+        """Free horizontal span for a line with baseline y (photos are avoided)."""
+        if obstacles is None:
+            return x0, x1
+        band = obstacles[max(0, int(y - size)):int(y + 0.35 * size), x0:x1]
+        if band.size == 0:
+            return x0, x1
+        blocked = band.mean(0) > 0.08
+        if not blocked.any():
+            return x0, x1
+        best, run_start, best_len = (0, 0), None, 0
+        for i, b in enumerate(list(blocked) + [True]):
+            if not b and run_start is None:
+                run_start = i
+            elif b and run_start is not None:
+                if i - run_start > best_len:
+                    best_len, best = i - run_start, (run_start, i)
+                run_start = None
+        return x0 + best[0], x0 + best[1]
+
+    def layout(size):
         line_pitch = max(pitch * size / (base * k), size * 0.95) if n_src > 1 else size * 1.25
-        last_base = first_base + line_pitch * (len(laid) - 1 + 0.4 * (len(paragraphs) - 1))
-        if last_base + 0.25 * size <= bottom_limit or size <= 8:
+        sp = font("regular", size).getlength(" ")
+        out, y = [], first_base
+        for pi, words in enumerate(paragraphs):
+            if pi:
+                y += line_pitch * seg.get("para_gap", 0.4)
+            cur, cur_w = [], 0.0
+            xl, xr = extent(y)
+            for w, st in words:
+                ww = word_width(w, st, size)
+                if cur and cur_w + sp + ww > xr - xl:
+                    out.append((cur, False, xl, xr, y))
+                    y += line_pitch
+                    xl, xr = extent(y)
+                    cur, cur_w = [], 0.0
+                cur.append((w, st, ww))
+                cur_w += (sp if len(cur) > 1 else 0) + ww
+            if cur:
+                out.append((cur, True, xl, xr, y))
+                y += line_pitch
+        return out, sp, line_pitch
+
+    while True:
+        laid, sp, line_pitch = layout(size)
+        # no more lines than the source had rows: the descenders of the last line
+        # may hang where the source's did
+        slack = 0 if len(laid) <= rows else 0.25 * size
+        if not laid or laid[-1][4] + slack <= bottom_limit or size <= 8:
             break
         size -= 1
-    _, sp = wrap([("א", "regular")], size, width)
     draw = ImageDraw.Draw(img)
-    y = first_base
-    for i, (l, last, new_par) in enumerate(laid):
-        if i:
-            y += line_pitch * (1.4 if new_par else 1)
-        xr = x1
+    for l, last, xl, xr, y in laid:
+        width = xr - xl
         if align == "center":
             natural = sum(ww for _, _, ww in l) + sp * (len(l) - 1)
-            xr = x1 - (width - natural) / 2
+            xr = xr - (width - natural) / 2
         draw_line(draw, l, xr, width, y, size, color,
                   justify=not last and n_src > 1 and align != "center", sp=sp)
+    if tail and laid:
+        tl, _ = wrap(parse_runs(tail), size, x1 - x0)
+        if tl:
+            natural = sum(ww for _, _, ww in tl[0]) + sp * (len(tl[0]) - 1)
+            draw_line(draw, tl[0], x0 + natural, x1 - x0, first_base, size, color, False, sp)
 
 
 def text_color(rgb: np.ndarray, seg: dict):
@@ -288,8 +349,13 @@ def text_color(rgb: np.ndarray, seg: dict):
     if crop.size == 0:
         return (30, 30, 30)
     lum = crop.mean(1)
-    dark = crop[lum <= np.percentile(lum, 3)]
-    return tuple(int(v) for v in np.median(dark, 0)) if len(dark) else (30, 30, 30)
+    dark = crop[lum <= np.percentile(lum, 1.5)]
+    if not len(dark):
+        return (30, 30, 30)
+    c = np.median(dark, 0)
+    if c.mean() > 70:  # thin or faint source text: don't let the translation go grey
+        c = c * 70 / c.mean()
+    return tuple(int(v) for v in c)
 
 
 def room_below(seg, segs, page_h):
@@ -310,6 +376,8 @@ def mirror_alignment(seg, segs, page_w):
     same_left = [o for o in segs if abs(o["bbox"][0] - x0) < tol and
                  (o is seg or min(abs(o["bbox"][1] - y1), abs(y0 - o["bbox"][3])) < max(h, 150))]
     col_right = max(o["bbox"][2] for o in same_left)
+    if len(seg["lines"]) == 1 and abs((x0 + x1) / 2 - page_w / 2) < 0.03 * page_w and x1 - x0 < 0.7 * page_w:
+        return x1, "center"
     if len(seg["lines"]) == 1:
         # nearest segment above/below that spans this one horizontally
         around = [o for o in segs if o is not seg and o["bbox"][0] < x0 - tol and o["bbox"][2] > x1 + tol]
@@ -321,6 +389,22 @@ def mirror_alignment(seg, segs, page_w):
     return col_right, "right"
 
 
+def obstacle_mask(rgb: np.ndarray, segments: list[dict]) -> np.ndarray:
+    """Photos, diagrams and rules: anything that is not plain paper and not text."""
+    g = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    sat = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)[..., 1]
+    paper = cv2.GaussianBlur(g, (0, 0), 25)
+    m = ((g < paper.astype(int) - 45) | (sat > 60)).astype(np.uint8)
+    for s in segments:
+        for ln in s["lines"]:
+            a, b, c, d = ln["bbox"]
+            pad = int(ln["height"] * 0.5)
+            m[max(0, b - pad):d + pad, max(0, a - pad):c + pad] = 0
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    m = cv2.dilate(m, np.ones((25, 25), np.uint8))
+    return m.astype(bool)
+
+
 def render_page(image: Path, layout: dict, out: Path):
     rgb = np.array(Image.open(image).convert("RGB"))
     # any segment that received a translation is replaced, whatever its kind;
@@ -328,12 +412,33 @@ def render_page(image: Path, layout: dict, out: Path):
     segs = [s for s in layout["segments"] if s.get("he") is not None]
     colors = {s["id"]: text_color(rgb, s) for s in segs}
     keep = ink_mask(rgb)
+    # coloured *print* (e.g. orange titles on a cover) is not handwriting: inside a
+    # segment where most of the text pixels are coloured, don't protect them
+    for sg in segs:
+        x0, y0, x1, y1 = sg["bbox"]
+        c = np.uint8([[colors[sg["id"]]]])
+        if cv2.cvtColor(c, cv2.COLOR_RGB2HSV)[0, 0, 1] > 60:
+            keep[max(0, y0 - 20):y1 + 20, max(0, x0 - 20):x1 + 20] = False
     clean = erase(rgb, segs, keep)
     img = Image.fromarray(clean)
+    obstacles = obstacle_mask(rgb, layout["segments"])
     allsegs = [s for s in layout["segments"] if s["kind"] != "skip"]
+    opts = layout.get("options", {})
+    if opts.get("uniform"):
+        # notes pages: one type size for every note (OCR heights of short lines vary)
+        body = [s for s in segs if s.get("he") and len(s["lines"]) > 1] or segs
+        b = int(np.median([l["height"] for s in body for l in s["lines"]]))
+        for s in segs:
+            s.setdefault("base", b)
+            s.setdefault("para_gap", 0.0)
     for s in segs:
         xr, align = mirror_alignment(s, allsegs, rgb.shape[1])
-        typeset(img, s, colors[s["id"]], room_below(s, allsegs, rgb.shape[0]), xr, align)
+        if opts.get("align") == "right":
+            # one column of notes: every note is set to the column's right edge
+            tol = 0.02 * rgb.shape[1]
+            xr = max(o["bbox"][2] for o in allsegs if abs(o["bbox"][0] - s["bbox"][0]) < tol)
+            align = "right"
+        typeset(img, s, colors[s["id"]], room_below(s, allsegs, rgb.shape[0]), xr, align, obstacles)
     res = np.array(img)
     res[keep] = rgb[keep]  # handwriting/colour marks back on top
     Image.fromarray(res).save(out, quality=92)
@@ -345,6 +450,21 @@ def apply_translations(layout: dict, tr: dict):
     and the merged segments are erased)."""
     by_id = {s["id"]: s for s in layout["segments"]}
     for sid, val in tr.items():
+        if sid == "_options":  # page-wide settings, e.g. {"uniform": true, "align": "right"}
+            layout["options"] = val
+            continue
+        if sid.startswith("+") and isinstance(val, dict) and "bbox" in val:
+            # text OCR missed (e.g. on a coloured banner): {"bbox": [x0,y0,x1,y1],
+            # "lines": n, "he": ...}; the box is erased and the translation set in it
+            x0, y0, x1, y1 = val["bbox"]
+            n = max(1, int(val.get("lines", 1)))
+            h = (y1 - y0) / n
+            lines = [{"bbox": [x0, int(y0 + i * h), x1, int(y0 + (i + 1) * h)], "text": "",
+                      "conf": 100, "height": int(h * 0.62)} for i in range(n)]
+            seg = {"id": sid, "kind": "text", "bbox": [x0, y0, x1, y1], "lines": lines,
+                   "text": "", "he": val.get("he", "")}
+            layout["segments"].append(seg)
+            continue
         if sid not in by_id:
             continue
         s = by_id[sid]
@@ -358,6 +478,10 @@ def apply_translations(layout: dict, tr: dict):
             b = [l["bbox"] for l in s["lines"]]
             s["bbox"] = [min(x[0] for x in b), min(x[1] for x in b), max(x[2] for x in b), max(x[3] for x in b)]
             s["he"] = val.get("he", "")
+            if "scale" in val:  # manual size correction, e.g. 0.85
+                s["scale"] = float(val["scale"])
+            if "base" in val:
+                s["base"] = int(val["base"])
         else:
             s["he"] = val
 

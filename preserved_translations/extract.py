@@ -132,6 +132,17 @@ def analyse(img: Path, langs: str = "eng+heb", keep_script: re.Pattern = HEB) ->
     built = []
     for key in sorted(lines):
         ws = lines[key]
+        # words OCR is unsure of at the ends of a line are usually handwriting
+        # (pencil brackets, page notes) or specks: keep them out of the box so
+        # they are not erased
+        def gap(a, b):
+            return int(b["left"]) - (int(a["left"]) + int(a["width"]))
+        while (len(ws) > 1 and float(ws[-1]["conf"]) < 30 and
+               gap(ws[-2], ws[-1]) > 1.5 * int(ws[-2]["height"])):
+            ws = ws[:-1]
+        while (len(ws) > 1 and float(ws[0]["conf"]) < 30 and
+               gap(ws[0], ws[1]) > 1.5 * int(ws[1]["height"])):
+            ws = ws[1:]
         boxes = [[int(w["left"]), int(w["top"]), int(w["left"]) + int(w["width"]),
                   int(w["top"]) + int(w["height"])] for w in ws]
         text = " ".join(w["text"] for w in ws)
