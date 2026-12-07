@@ -61,6 +61,30 @@ def erase(rgb: np.ndarray, segs: list[dict], keep: np.ndarray) -> np.ndarray:
             # own colour over the old words; inpainting would smear the border in
             x0, y0, x1, y1 = s["bbox"]
             col = s["fill"]
+            if col == "ink":
+                # labels printed over coloured regions (maps): remove only the letters
+                # and let inpainting rebuild the region colours and borders around them
+                m = 10
+                X0, Y0 = max(0, x0 - m), max(0, y0 - m)
+                X1, Y1 = min(rgb.shape[1], x1 + m), min(rgb.shape[0], y1 + m)
+                crop = out[Y0:Y1, X0:X1].copy()
+                g = cv2.cvtColor(rgb[Y0:Y1, X0:X1], cv2.COLOR_RGB2GRAY).astype(int)
+                bg = cv2.medianBlur(cv2.cvtColor(rgb[Y0:Y1, X0:X1], cv2.COLOR_RGB2GRAY), 31).astype(int)
+                hsv = cv2.cvtColor(rgb[Y0:Y1, X0:X1], cv2.COLOR_RGB2HSV)
+                bgs = cv2.medianBlur(hsv[..., 1], 31).astype(int)
+                ink = (g < bg - 28) | (np.abs(hsv[..., 1].astype(int) - bgs) > 70)
+                box = np.zeros_like(ink)
+                box[y0 - Y0:y1 - Y0, x0 - X0:x1 - X0] = True
+                mk = cv2.dilate((ink & box).astype(np.uint8) * 255, np.ones((9, 9), np.uint8)) > 0
+                # the region's own colour at each point (median ignores the thin
+                # letters, and follows region borders), with the paper's grain
+                bgc = cv2.medianBlur(np.ascontiguousarray(rgb[Y0:Y1, X0:X1]), 41).astype(float)
+                bgc = cv2.GaussianBlur(bgc, (0, 0), 2)
+                grain = np.random.default_rng(1).normal(0, 2.5, bgc.shape)
+                fill = np.clip(bgc + grain, 0, 255).astype(np.uint8)
+                soft = cv2.GaussianBlur(mk.astype(np.float32), (0, 0), 1.5)[..., None]
+                out[Y0:Y1, X0:X1] = (soft * fill + (1 - soft) * crop).astype(np.uint8)
+                continue
             if col == "flat":  # a box with dark borders close by: one median colour
                 ring = np.concatenate([rgb[y0:y1, max(0, x0 - 6):x0].reshape(-1, 3),
                                        rgb[y0:y1, x1:x1 + 6].reshape(-1, 3)])
@@ -75,6 +99,12 @@ def erase(rgb: np.ndarray, segs: list[dict], keep: np.ndarray) -> np.ndarray:
                 R = np.median(f[y0:y1, x1:x1 + d], axis=1)
                 T = np.median(f[max(0, y0 - d):y0, x0:x1], axis=0)
                 B = np.median(f[y1:y1 + d, x0:x1], axis=0)
+                def clean(v):  # ink just outside the box (descenders, rules) is not background
+                    lum = v.mean(1)
+                    v = v.copy()
+                    v[lum < np.median(lum) - 25] = np.median(v, 0)
+                    return v
+                L, R, T, B = clean(L), clean(R), clean(T), clean(B)
                 sm = lambda v: cv2.GaussianBlur(v[None].astype(np.float32), (0, 0), 15)[0]
                 L, R, T, B = sm(L), sm(R), sm(T), sm(B)
                 t = np.linspace(0, 1, x1 - x0)[None, :, None]
@@ -101,6 +131,10 @@ def erase(rgb: np.ndarray, segs: list[dict], keep: np.ndarray) -> np.ndarray:
             pad = max(3, int(ln["height"] * 0.35))
             mask[max(0, y0 - pad):y1 + pad, max(0, x0 - pad):x1 + pad] = 255
     mask[keep] = 0
+    for s in segs:  # a filled box is final: don't inpaint over it again
+        if s.get("fill") is not None:
+            x0, y0, x1, y1 = s["bbox"]
+            mask[y0:y1, x0:x1] = 0
     # inpaint each connected region on a crop (much faster than the full page)
     n, lab, stats, _ = cv2.connectedComponentsWithStats(mask)
     for i in range(1, n):
