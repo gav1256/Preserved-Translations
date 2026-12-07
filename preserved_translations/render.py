@@ -54,13 +54,53 @@ def ink_mask(rgb: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------- erase
 def erase(rgb: np.ndarray, segs: list[dict], keep: np.ndarray) -> np.ndarray:
     mask = np.zeros(rgb.shape[:2], np.uint8)
+    out = rgb.copy()
     for s in segs:
+        if s.get("fill") is not None:
+            # a label inside a flat coloured box (diagram key, map): paint the box's
+            # own colour over the old words; inpainting would smear the border in
+            x0, y0, x1, y1 = s["bbox"]
+            col = s["fill"]
+            if col == "flat":  # a box with dark borders close by: one median colour
+                ring = np.concatenate([rgb[y0:y1, max(0, x0 - 6):x0].reshape(-1, 3),
+                                       rgb[y0:y1, x1:x1 + 6].reshape(-1, 3)])
+                col = np.median(ring, 0)
+            if col is True:
+                # a Coons patch from the colours just outside its four sides (each
+                # side's profile smoothed), plus the paper's grain, so the patch
+                # follows shading and doesn't show as a flat rectangle
+                f = rgb.astype(float)
+                d = 8
+                L = np.median(f[y0:y1, max(0, x0 - d):x0], axis=1)
+                R = np.median(f[y0:y1, x1:x1 + d], axis=1)
+                T = np.median(f[max(0, y0 - d):y0, x0:x1], axis=0)
+                B = np.median(f[y1:y1 + d, x0:x1], axis=0)
+                sm = lambda v: cv2.GaussianBlur(v[None].astype(np.float32), (0, 0), 15)[0]
+                L, R, T, B = sm(L), sm(R), sm(T), sm(B)
+                t = np.linspace(0, 1, x1 - x0)[None, :, None]
+                u = np.linspace(0, 1, y1 - y0)[:, None, None]
+                c00, c01, c10, c11 = T[0], T[-1], B[0], B[-1]
+                patch = ((1 - t) * L[:, None] + t * R[:, None]
+                         + (1 - u) * T[None] + u * B[None]
+                         - ((1 - u) * ((1 - t) * c00 + t * c01) + u * ((1 - t) * c10 + t * c11)))
+                grain = np.clip(np.concatenate([f[y0:y1, max(0, x0 - d):x0].reshape(-1, 3),
+                                                f[y0:y1, x1:x1 + d].reshape(-1, 3)]).std(0), 0, 6)
+                patch += np.random.default_rng(0).normal(0, 1, patch.shape) * grain
+                # feather into the original near the edges, where there is no text
+                h, w = y1 - y0, x1 - x0
+                dy = np.minimum(np.arange(h), np.arange(h)[::-1])[:, None]
+                dx = np.minimum(np.arange(w), np.arange(w)[::-1])[None, :]
+                wgt = np.clip(np.minimum(dx, dy) / 10.0, 0, 1)[..., None]
+                patch = wgt * patch + (1 - wgt) * f[y0:y1, x0:x1]
+                out[y0:y1, x0:x1] = np.clip(patch, 0, 255).astype(np.uint8)
+            else:
+                out[y0:y1, x0:x1] = np.uint8(col)
+            continue
         for ln in s["lines"]:
             x0, y0, x1, y1 = ln["bbox"]
             pad = max(3, int(ln["height"] * 0.35))
             mask[max(0, y0 - pad):y1 + pad, max(0, x0 - pad):x1 + pad] = 255
     mask[keep] = 0
-    out = rgb.copy()
     # inpaint each connected region on a crop (much faster than the full page)
     n, lab, stats, _ = cv2.connectedComponentsWithStats(mask)
     for i in range(1, n):
@@ -70,7 +110,24 @@ def erase(rgb: np.ndarray, segs: list[dict], keep: np.ndarray) -> np.ndarray:
         X1, Y1 = min(rgb.shape[1], x + w + m), min(rgb.shape[0], y + h + m)
         crop = out[Y0:Y1, X0:X1]
         cm = (lab[Y0:Y1, X0:X1] == i).astype(np.uint8) * 255
-        out[Y0:Y1, X0:X1] = cv2.inpaint(crop, cm, 5, cv2.INPAINT_TELEA)
+        filled = cv2.inpaint(crop, cm, 5, cv2.INPAINT_TELEA)
+        # text on paper that touches a picture: inpainting drags the picture's
+        # colours into the paper, so fill such regions with the paper colour
+        ring = cv2.dilate(cm, np.ones((9, 9), np.uint8)) > 0
+        ring &= cm == 0
+        if ring.any():
+            px = crop[ring].astype(int)
+            lum = px.mean(1)
+            sat = px.max(1) - px.min(1)
+            paper = px[lum >= np.percentile(lum, 60)]
+            pl = paper.mean() if len(paper) else 0
+            foreign = ((sat > 60) | (lum < 0.6 * pl)).mean()
+            if pl > 150 and foreign > 0.08:
+                col = np.median(paper, 0)
+                noise = filled[cm > 0].astype(int) - filled[cm > 0].astype(int).mean(0)
+                fill = np.clip(col + 0.3 * noise, 0, 255).astype(np.uint8)
+                filled[cm > 0] = fill
+        out[Y0:Y1, X0:X1] = filled
     return out
 
 
@@ -428,6 +485,10 @@ def render_page(image: Path, layout: dict, out: Path):
         c = np.uint8([[colors[sg["id"]]]])
         if cv2.cvtColor(c, cv2.COLOR_RGB2HSV)[0, 0, 1] > 60:
             keep[max(0, y0 - 20):y1 + 20, max(0, x0 - 20):x1 + 20] = False
+    for sg in segs:  # a filled box is repainted whole: nothing inside it is kept
+        if sg.get("fill") is not None:
+            x0, y0, x1, y1 = sg["bbox"]
+            keep[y0:y1, x0:x1] = False
     clean = erase(rgb, segs, keep)
     img = Image.fromarray(clean)
     obstacles = obstacle_mask(rgb, layout["segments"])
@@ -452,6 +513,8 @@ def render_page(image: Path, layout: dict, out: Path):
         xr, align = mirror_alignment(s, allsegs, rgb.shape[1])
         if s.get("x1"):
             xr = s["x1"]
+        if s.get("align") == "center":
+            xr, align = s["bbox"][2], "center"
         if opts.get("align") == "right":
             # one column of notes: every note is set to the column's right edge
             tol = 0.02 * rgb.shape[1]
@@ -493,7 +556,7 @@ def apply_translations(layout: dict, tr: dict):
             seg = {"id": sid, "kind": "text", "bbox": [x0, y0, x1, y1], "lines": lines,
                    "text": "", "he": val.get("he", ""), "scale": float(val.get("scale", 1.0)),
                    "x1": x1}
-            for key in ("color", "free"):  # free: ignore nearby pictures
+            for key in ("color", "free", "fill", "align"):  # free: ignore nearby pictures
                 if key in val:
                     seg[key] = val[key]
             layout["segments"].append(seg)
@@ -517,7 +580,7 @@ def apply_translations(layout: dict, tr: dict):
                 s["base"] = int(val["base"])
             if "x1" in val:  # true right edge when OCR boxes run into the gutter
                 s["x1"] = int(val["x1"])
-            for key in ("color", "free"):  # colour [r,g,b] when the pick is wrong
+            for key in ("color", "free", "fill", "align"):  # colour [r,g,b] when the pick is wrong
                 if key in val:
                     s[key] = val[key]
         else:
