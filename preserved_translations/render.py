@@ -64,7 +64,6 @@ def erase(rgb: np.ndarray, segs: list[dict], keep: np.ndarray) -> np.ndarray:
             if col == "ink":
                 # labels printed over coloured regions (maps): remove only the letters
                 # and let inpainting rebuild the region colours and borders around them
-                m = 10
                 m = 30
                 X0, Y0 = max(0, x0 - m), max(0, y0 - m)
                 X1, Y1 = min(rgb.shape[1], x1 + m), min(rgb.shape[0], y1 + m)
@@ -76,14 +75,15 @@ def erase(rgb: np.ndarray, segs: list[dict], keep: np.ndarray) -> np.ndarray:
                 ink = (g < bg - 28) | (np.abs(hsv[..., 1].astype(int) - bgs) > 70)
                 box = np.zeros_like(ink)
                 box[y0 - Y0:y1 - Y0, x0 - X0:x1 - X0] = True
-                mk = cv2.dilate((ink & box).astype(np.uint8) * 255, np.ones((9, 9), np.uint8)) > 0
+                mk = cv2.dilate((ink & box).astype(np.uint8) * 255, np.ones((s.get("grow", 9),) * 2, np.uint8)) > 0
                 # the region's own colour at each point (median ignores the thin
                 # letters, and follows region borders), with the paper's grain
                 # normalised convolution: average of the nearby pixels that are not ink
                 valid = (~mk).astype(np.float32)
                 src = rgb[Y0:Y1, X0:X1].astype(np.float32) * valid[..., None]
-                num = cv2.GaussianBlur(src, (0, 0), 8)
-                den = cv2.GaussianBlur(valid, (0, 0), 8)[..., None]
+                sig = max(8, 1.5 * s.get("grow", 9))  # wide enough to reach past the hole
+                num = cv2.GaussianBlur(src, (0, 0), sig)
+                den = cv2.GaussianBlur(valid, (0, 0), sig)[..., None]
                 bgc = num / np.maximum(den, 1e-3)
                 grain = np.random.default_rng(1).normal(0, 2.5, bgc.shape)
                 fill = np.clip(bgc + grain, 0, 255).astype(np.uint8)
@@ -510,6 +510,24 @@ def obstacle_mask(rgb: np.ndarray, segments: list[dict]) -> np.ndarray:
     return m.astype(bool)
 
 
+def typeset_rotated(img: Image.Image, seg: dict, color):
+    """A label set along a slant or upright (map/painting labels): the words are
+    laid out on one line, turned by seg["rotate"] degrees (counter-clockwise)
+    and centred on the segment's box."""
+    size = int(seg.get("base", 30) * 1.75 * seg.get("scale", 1.0))
+    words = [(w, "regular", word_width(w, "regular", size)) for w in seg["he"].split()]
+    sp = font("regular", size).getlength(" ")
+    natural = sum(ww for _, _, ww in words) + sp * (len(words) - 1)
+    pad = size // 2
+    layer = Image.new("RGBA", (int(natural) + 2 * pad, int(size * 1.6)), (0, 0, 0, 0))
+    draw_line(ImageDraw.Draw(layer), words, natural + pad, natural, int(size * 1.15), size,
+              tuple(color), False, sp)
+    layer = layer.rotate(seg["rotate"], resample=Image.BICUBIC, expand=True)
+    x0, y0, x1, y1 = seg["bbox"]
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    img.paste(layer, (int(cx - layer.width / 2), int(cy - layer.height / 2)), layer)
+
+
 def render_page(image: Path, layout: dict, out: Path):
     rgb = np.array(Image.open(image).convert("RGB"))
     # any segment that received a translation is replaced, whatever its kind;
@@ -549,6 +567,10 @@ def render_page(image: Path, layout: dict, out: Path):
             s.setdefault("base", b)
             s.setdefault("para_gap", 0.0)
     for s in segs:
+        if s.get("rotate") is not None:
+            if s["he"]:
+                typeset_rotated(img, s, colors[s["id"]])
+            continue
         xr, align = mirror_alignment(s, allsegs, rgb.shape[1])
         if s.get("x1"):
             xr = s["x1"]
@@ -597,9 +619,11 @@ def apply_translations(layout: dict, tr: dict):
             seg = {"id": sid, "kind": "text", "bbox": [x0, y0, x1, y1], "lines": lines,
                    "text": "", "he": val.get("he", ""), "scale": float(val.get("scale", 1.0)),
                    "x1": x1}
-            for key in ("color", "free", "fill", "align"):  # free: ignore nearby pictures
+            for key in ("color", "free", "fill", "align", "grow", "rotate"):  # free: ignore nearby pictures
                 if key in val:
                     seg[key] = val[key]
+            if "base" in val:  # a page-wide uniform size must not override it
+                seg["base"] = lh
             layout["segments"].append(seg)
             continue
         if sid not in by_id:
@@ -621,7 +645,7 @@ def apply_translations(layout: dict, tr: dict):
                 s["base"] = int(val["base"])
             if "x1" in val:  # true right edge when OCR boxes run into the gutter
                 s["x1"] = int(val["x1"])
-            for key in ("color", "free", "fill", "align"):  # colour [r,g,b] when the pick is wrong
+            for key in ("color", "free", "fill", "align", "grow", "rotate"):  # colour [r,g,b] when the pick is wrong
                 if key in val:
                     s[key] = val[key]
         else:
