@@ -1,0 +1,55 @@
+"""Command line:  python -m preserved_translations run book.pdf -o work/"""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+from .extract import extract
+from .render import render, to_pdf
+from .translate import translate
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="preserved_translations",
+                                 description="Translate scanned books, keeping layout, images and handwriting.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("extract", "run"):
+        s = sub.add_parser(name)
+        s.add_argument("inputs", nargs="+", type=Path, help="PDF files or page images, in reading order")
+        s.add_argument("-o", "--work", type=Path, required=True)
+        s.add_argument("--dpi", type=int, default=150)
+        s.add_argument("--langs", default="eng+heb", help="tesseract languages present on the page")
+    for name in ("translate", "run"):
+        s = sub.choices.get(name) or sub.add_parser(name)
+        if name == "translate":
+            s.add_argument("-o", "--work", type=Path, required=True)
+        s.add_argument("--provider", default="anthropic", choices=["anthropic", "openai", "manual"])
+        s.add_argument("--model", default=None)
+        s.add_argument("--target", default="Hebrew")
+    for name in ("render", "run"):
+        s = sub.choices.get(name) or sub.add_parser(name)
+        if name == "render":
+            s.add_argument("-o", "--work", type=Path, required=True)
+        s.add_argument("--pdf", type=Path, default=None, help="also write all pages into this PDF")
+    a = ap.parse_args(argv)
+
+    if a.cmd in ("extract", "run"):
+        extract(a.inputs, a.work, a.dpi, a.langs)
+    if a.cmd in ("translate", "run"):
+        kw = {"tgt": a.target}
+        if a.model:
+            kw["model"] = a.model
+        if a.provider == "manual":
+            kw = {}
+        missing = translate(a.work, a.provider, **kw)
+        if missing:
+            print(f"{len(missing)} pages have no translation yet in {a.work/'translations'}")
+    if a.cmd in ("render", "run"):
+        pages = render(a.work)
+        if a.pdf:
+            to_pdf(pages, a.pdf)
+            print("wrote", a.pdf)
+
+
+if __name__ == "__main__":
+    main()

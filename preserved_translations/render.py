@@ -1,0 +1,384 @@
+"""Step 3: erase the source text of every translated segment and typeset the
+translation right-to-left in the same place. Photos, diagrams, segments of
+kind keep/skip and coloured handwriting are left untouched."""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+FONT_DIRS = [Path("/usr/share/fonts/truetype/culmus"), Path("/usr/share/fonts/truetype/noto"),
+             Path(__file__).parent / "fonts"]
+FONTS = {
+    "regular": ["FrankRuehlCLM-Medium.ttf", "NotoSerifHebrew-Regular.ttf"],
+    "bold": ["FrankRuehlCLM-Bold.ttf", "NotoSerifHebrew-Bold.ttf"],
+}
+_font_cache: dict = {}
+
+
+def font(style: str, size: int) -> ImageFont.FreeTypeFont:
+    style = style.split("_")[0]
+    key = (style, size)
+    if key not in _font_cache:
+        for name in FONTS[style]:
+            for d in FONT_DIRS:
+                if (d / name).exists():
+                    _font_cache[key] = ImageFont.truetype(str(d / name), size,
+                                                          layout_engine=ImageFont.Layout.RAQM)
+                    break
+            if key in _font_cache:
+                break
+        else:
+            raise FileNotFoundError(f"no Hebrew {style} font found; install culmus or noto fonts")
+    return _font_cache[key]
+
+
+# ---------------------------------------------------------------- handwriting
+def ink_mask(rgb: np.ndarray) -> np.ndarray:
+    """Coloured pen/highlighter marks (blue, red, green...) on the page."""
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    # saturation is meaningless on near-black pixels, so require some brightness
+    m = ((hsv[..., 1] > 80) & (hsv[..., 2] > 70)).astype(np.uint8)
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    # drop specks (colour fringes from the phone camera); pen strokes are long
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(m)
+    big = np.zeros(n, bool)
+    big[1:] = stats[1:, cv2.CC_STAT_AREA] >= 60
+    return big[lab]
+
+
+# ---------------------------------------------------------------- erase
+def erase(rgb: np.ndarray, segs: list[dict], keep: np.ndarray) -> np.ndarray:
+    mask = np.zeros(rgb.shape[:2], np.uint8)
+    for s in segs:
+        for ln in s["lines"]:
+            x0, y0, x1, y1 = ln["bbox"]
+            pad = max(3, int(ln["height"] * 0.35))
+            mask[max(0, y0 - pad):y1 + pad, max(0, x0 - pad):x1 + pad] = 255
+    mask[keep] = 0
+    out = rgb.copy()
+    # inpaint each connected region on a crop (much faster than the full page)
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(mask)
+    for i in range(1, n):
+        x, y, w, h, _a = stats[i]
+        m = 12
+        X0, Y0 = max(0, x - m), max(0, y - m)
+        X1, Y1 = min(rgb.shape[1], x + w + m), min(rgb.shape[0], y + h + m)
+        crop = out[Y0:Y1, X0:X1]
+        cm = (lab[Y0:Y1, X0:X1] == i).astype(np.uint8) * 255
+        out[Y0:Y1, X0:X1] = cv2.inpaint(crop, cm, 5, cv2.INPAINT_TELEA)
+    return out
+
+
+# ---------------------------------------------------------------- typesetting
+def parse_runs(text: str) -> list[tuple[str, str]]:
+    """'**bold:** __underlined words__ rest' -> [(word, style), ...]
+    style is 'regular' or 'bold', with '_u' appended when underlined
+    (used to carry the reader's handwritten underlines over to the translation).
+    A word takes the style in force at its first letter."""
+    words, bold, ul = [], False, False
+    for raw in text.split():
+        parts = re.split(r"(\*\*|__)", raw)
+        word, style = "", None
+        for part in parts:
+            if part == "**":
+                bold = not bold
+            elif part == "__":
+                ul = not ul
+            elif part:
+                if style is None:
+                    style = ("bold" if bold else "regular") + ("_u" if ul else "")
+                word += part
+        if word:
+            words.append((word, style))
+    return words
+
+
+def _is_ltr(word: str) -> bool:
+    return bool(re.search(r"[A-Za-z0-9]", word)) and not re.search(r"[֐-׿]", word)
+
+
+MIRROR = str.maketrans("()[]{}<>", ")(][}{><")
+PUNCT = "()[]{}<>.,;:!?\"'״׳-–"
+
+
+def visual(word: str) -> tuple[str, str]:
+    """Return (text, direction) to draw a token inside a right-to-left line.
+    Tokens without Hebrew letters (numbers, Latin names) are drawn LTR, with their
+    leading/trailing punctuation moved to the side it shows on in Hebrew."""
+    if re.search(r"[\u0590-\u05FF]", word):
+        return word, "rtl"
+    core = word.strip(PUNCT)
+    if not core:
+        return word[::-1].translate(MIRROR), "ltr"
+    i = word.index(core)
+    pre, post = word[:i], word[i + len(core):]
+    return post[::-1].translate(MIRROR) + core + pre[::-1].translate(MIRROR), "ltr"
+
+
+SUP = "⁰¹²³⁴⁵⁶⁷⁸⁹"
+SUP_MAP = str.maketrans(SUP, "0123456789")
+
+
+def split_sup(word: str) -> tuple[str, str, str]:
+    """Footnote markers written as superscript digits at a word's start or end."""
+    m = re.fullmatch(f"([{SUP}]*)(.*?)([{SUP}]*)", word)
+    return m.group(1).translate(SUP_MAP), m.group(2), m.group(3).translate(SUP_MAP)
+
+
+def word_width(w: str, st: str, size: int) -> float:
+    pre, core, post = split_sup(w)
+    vt, d = visual(core) if core else ("", "ltr")
+    sf = font(st, max(6, int(size * 0.6)))
+    return (font(st, size).getlength(vt, direction=d) if vt else 0) + \
+        (sf.getlength(pre) if pre else 0) + (sf.getlength(post) if post else 0)
+
+
+def draw_word_rtl(draw, w, st, x_right, y, size, color):
+    """Draw one token whose right edge is x_right; returns its width."""
+    pre, core, post = split_sup(w)
+    sf = font(st, max(6, int(size * 0.6)))
+    x = x_right
+    if pre:  # logical start of a right-to-left word = its right side
+        x -= sf.getlength(pre)
+        draw.text((x, y - size * 0.35), pre, font=sf, fill=color, anchor="ls")
+    if core:
+        vt, d = visual(core)
+        x -= font(st, size).getlength(vt, direction=d)
+        draw.text((x, y), vt, font=font(st, size), fill=color, direction=d, anchor="ls")
+    if post:
+        x -= sf.getlength(post)
+        draw.text((x, y - size * 0.35), post, font=sf, fill=color, anchor="ls")
+    return x_right - x
+
+
+def wrap(words, size, width):
+    sp = font("regular", size).getlength(" ")
+    lines, cur, cur_w = [], [], 0.0
+    for w, st in words:
+        ww = word_width(w, st, size)
+        if cur and cur_w + sp + ww > width:
+            lines.append(cur)
+            cur, cur_w = [], 0.0
+        cur.append((w, st, ww))
+        cur_w += (sp if len(cur) > 1 else 0) + ww
+    if cur:
+        lines.append(cur)
+    return lines, sp
+
+
+def draw_line(draw, line, x_right, width, y, size, color, justify, sp):
+    # group consecutive LTR tokens (English names, numbers) so they keep their order
+    groups = []
+    for w, st, ww in line:
+        if groups and _is_ltr(w) and groups[-1][0] == "ltr":
+            groups[-1][1].append((w, st, ww))
+        else:
+            groups.append(("ltr" if _is_ltr(w) else "rtl", [(w, st, ww)]))
+    natural = sum(ww for _, _, ww in line) + sp * (len(line) - 1)
+    gaps = len(line) - 1
+    extra = (width - natural) / gaps if justify and gaps and natural > 0.8 * width else 0
+    gap = sp + extra
+    x = x_right
+    placed = []  # (x_left, x_right, style) of every word, for underlines
+    for kind, items in groups:
+        if kind == "rtl":
+            for w, st, ww in items:
+                draw_word_rtl(draw, w, st, x, y, size, color)
+                placed.append((x - ww, x, st))
+                x -= ww + gap
+        else:
+            total = sum(ww for _, _, ww in items) + gap * (len(items) - 1)
+            xl = x - total
+            # a run of Latin words reads left to right; only punctuation at the
+            # run's two edges belongs to the surrounding Hebrew and is mirrored
+            words = [w for w, _, _ in items]
+            first, last = words[0], words[-1]
+            pre = first[:len(first) - len(first.lstrip(PUNCT))]
+            post = last[len(last.rstrip(PUNCT)):]
+            words[0] = first[len(pre):]
+            if post:
+                words[-1] = words[-1][:-len(post)]
+            words[0] = post[::-1].translate(MIRROR) + words[0]
+            words[-1] = words[-1] + pre[::-1].translate(MIRROR)
+            for (w, st, ww), vt in zip(items, words):
+                draw.text((xl, y), vt, font=font(st, size), fill=color, direction="ltr", anchor="ls")
+                placed.append((xl, xl + ww, st))
+                xl += ww + gap
+            x -= total + gap
+    underline(draw, placed, y, size, gap)
+
+
+INK = (28, 32, 60)  # dark blue-black, like a ballpoint pen
+
+
+def underline(draw, placed, y, size, gap):
+    """Pen-style underline under words whose style ends in '_u'."""
+    spans = sorted((a, b) for a, b, st in placed if st.endswith("_u"))
+    merged = []
+    for a, b in spans:
+        if merged and a - merged[-1][1] <= gap * 1.5:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    th = max(2, int(size * 0.07))
+    yy = y + int(size * 0.2)
+    for a, b in merged:
+        n = max(2, int((b - a) / (size * 0.6)))
+        pts = [(a + (b - a) * i / n, yy + (size * 0.04) * np.sin(i * 1.7 + a)) for i in range(n + 1)]
+        draw.line(pts, fill=INK, width=th, joint="curve")
+
+
+def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
+            x_right: int | None = None, align: str = "right"):
+    text = (seg.get("he") or "").strip()
+    if not text:
+        return
+    lines = seg["lines"]
+    x0, y0, x1, y1 = seg["bbox"]
+    if x_right:
+        x1 = x_right
+    width = x1 - x0
+    n_src = len(lines)
+    diffs = sorted(b["bbox"][3] - a["bbox"][3] for a, b in zip(lines, lines[1:]))
+    pitch = diffs[len(diffs) // 2] if diffs else lines[0]["height"] * 1.45
+    # cap height of the source ~ height of most words; Hebrew letters sit about there
+    base = int(np.median([l["height"] for l in lines]))
+    k = 1.75  # Hebrew em-size relative to the height of an English word with ascenders
+    size = max(8, int(base * k))
+    paragraphs = [parse_runs(p) for p in text.split("\n") if p.strip()]
+    # baseline of the first line: line bottoms include descenders, so take the
+    # second line's bottom minus one pitch when we can (robust to OCR noise on top)
+    bottom0 = lines[1]["bbox"][3] - pitch if n_src > 1 else lines[0]["bbox"][3]
+    first_base = bottom0 - 0.22 * base
+    bottom_limit = y1 + pitch * 0.1
+    if limit_y:  # free paper below the segment may be used when Hebrew runs longer
+        bottom_limit = max(bottom_limit, limit_y - 0.45 * pitch)
+    while True:
+        laid = []
+        for pi, p in enumerate(paragraphs):
+            ls, sp = wrap(p, size, width)
+            laid += [(l, i == len(ls) - 1, pi > 0 and i == 0) for i, l in enumerate(ls)]
+        line_pitch = max(pitch * size / (base * k), size * 0.95) if n_src > 1 else size * 1.25
+        last_base = first_base + line_pitch * (len(laid) - 1 + 0.4 * (len(paragraphs) - 1))
+        if last_base + 0.25 * size <= bottom_limit or size <= 8:
+            break
+        size -= 1
+    _, sp = wrap([("א", "regular")], size, width)
+    draw = ImageDraw.Draw(img)
+    y = first_base
+    for i, (l, last, new_par) in enumerate(laid):
+        if i:
+            y += line_pitch * (1.4 if new_par else 1)
+        xr = x1
+        if align == "center":
+            natural = sum(ww for _, _, ww in l) + sp * (len(l) - 1)
+            xr = x1 - (width - natural) / 2
+        draw_line(draw, l, xr, width, y, size, color,
+                  justify=not last and n_src > 1 and align != "center", sp=sp)
+
+
+def text_color(rgb: np.ndarray, seg: dict):
+    x0, y0, x1, y1 = seg["bbox"]
+    crop = rgb[y0:y1, x0:x1].reshape(-1, 3)
+    if crop.size == 0:
+        return (30, 30, 30)
+    lum = crop.mean(1)
+    dark = crop[lum <= np.percentile(lum, 3)]
+    return tuple(int(v) for v in np.median(dark, 0)) if len(dark) else (30, 30, 30)
+
+
+def room_below(seg, segs, page_h):
+    """y of the next text segment below this one in the same column."""
+    x0, y0, x1, y1 = seg["bbox"]
+    ys = [o["bbox"][1] for o in segs if o is not seg and o["bbox"][1] >= y1 - 5
+          and min(x1, o["bbox"][2]) - max(x0, o["bbox"][0]) > 0.2 * (x1 - x0)]
+    return min(ys) if ys else None
+
+
+def mirror_alignment(seg, segs, page_w):
+    """English is set ragged-right; Hebrew is ragged-left. Returns (x_right, align)
+    so that a short left-aligned line ends up right-aligned in its column, and
+    centred headings stay centred."""
+    x0, y0, x1, y1 = seg["bbox"]
+    tol = 0.02 * page_w
+    h = y1 - y0
+    same_left = [o for o in segs if abs(o["bbox"][0] - x0) < tol and
+                 (o is seg or min(abs(o["bbox"][1] - y1), abs(y0 - o["bbox"][3])) < max(h, 150))]
+    col_right = max(o["bbox"][2] for o in same_left)
+    if len(seg["lines"]) == 1:
+        # nearest segment above/below that spans this one horizontally
+        around = [o for o in segs if o is not seg and o["bbox"][0] < x0 - tol and o["bbox"][2] > x1 + tol]
+        if around:
+            near = min(around, key=lambda o: min(abs(o["bbox"][1] - y1), abs(y0 - o["bbox"][3])))
+            c_near = (near["bbox"][0] + near["bbox"][2]) / 2
+            if abs((x0 + x1) / 2 - c_near) < tol:
+                return x1, "center"
+    return col_right, "right"
+
+
+def render_page(image: Path, layout: dict, out: Path):
+    rgb = np.array(Image.open(image).convert("RGB"))
+    # any segment that received a translation is replaced, whatever its kind;
+    # an empty translation just erases the segment (OCR noise, merged pieces)
+    segs = [s for s in layout["segments"] if s.get("he") is not None]
+    colors = {s["id"]: text_color(rgb, s) for s in segs}
+    keep = ink_mask(rgb)
+    clean = erase(rgb, segs, keep)
+    img = Image.fromarray(clean)
+    allsegs = [s for s in layout["segments"] if s["kind"] != "skip"]
+    for s in segs:
+        xr, align = mirror_alignment(s, allsegs, rgb.shape[1])
+        typeset(img, s, colors[s["id"]], room_below(s, allsegs, rgb.shape[0]), xr, align)
+    res = np.array(img)
+    res[keep] = rgb[keep]  # handwriting/colour marks back on top
+    Image.fromarray(res).save(out, quality=92)
+
+
+def apply_translations(layout: dict, tr: dict):
+    """tr maps segment id -> Hebrew text, or -> {"he": text, "merge": [ids]} to
+    typeset one translation over several OCR segments (their boxes are joined
+    and the merged segments are erased)."""
+    by_id = {s["id"]: s for s in layout["segments"]}
+    for sid, val in tr.items():
+        if sid not in by_id:
+            continue
+        s = by_id[sid]
+        if isinstance(val, dict):
+            for mid in val.get("merge", []):
+                m = by_id.get(mid)
+                if m and m is not s:
+                    s["lines"] = sorted(s["lines"] + m["lines"], key=lambda l: l["bbox"][1])
+                    m["he"] = ""
+                    m["lines_merged_into"] = sid
+            b = [l["bbox"] for l in s["lines"]]
+            s["bbox"] = [min(x[0] for x in b), min(x[1] for x in b), max(x[2] for x in b), max(x[3] for x in b)]
+            s["he"] = val.get("he", "")
+        else:
+            s["he"] = val
+
+
+def render(work: Path, out_dir: Path | None = None) -> list[Path]:
+    out_dir = out_dir or work / "out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    done = []
+    for lp in sorted((work / "layout").glob("*.json")):
+        layout = json.loads(lp.read_text())
+        tp = work / "translations" / lp.name
+        if tp.exists():
+            tr = json.loads(tp.read_text())
+            apply_translations(layout, tr)
+        o = out_dir / (lp.stem + ".jpg")
+        render_page(work / "pages" / layout["image"], layout, o)
+        done.append(o)
+        print("rendered", o.name, flush=True)
+    return done
+
+
+def to_pdf(images: list[Path], pdf: Path):
+    ims = [Image.open(p).convert("RGB") for p in images]
+    ims[0].save(pdf, save_all=True, append_images=ims[1:], resolution=150)

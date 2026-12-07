@@ -1,0 +1,6 @@
+pymupdf>=1.24
+pillow>=10        # needs libraqm for right-to-left text (Pillow wheels include it)
+opencv-python-headless>=4.9
+numpy>=1.26
+anthropic>=1.0    # only for --provider anthropic
+# openai          # only for --provider openai
