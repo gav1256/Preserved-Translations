@@ -31,6 +31,17 @@ repository; the tool takes any manifest of pages and reference files.)
 In error terms, English OCR errors fall by about half on the curved spread
 (4.0% to 1.9%) and Hebrew verse errors from 46% to 5%.
 
+Whole sample book (122 photos, no reference text, so proxy measures):
+
+| Measure | Extractor 1 | Extractor 2 |
+|---|---|---|
+| English words read as dictionary words | 97.30% | 97.58% |
+| Hebrew words read in kept segments | 2,041 | 8,292 |
+| Full-width lines left unread (`skip`) | 479 | 235 |
+| Photos turned the same way | | 122 of 122 |
+| Spreads split at the fold | | 112 (the rest are single pages and front matter) |
+| Pages straightened (curl over 0.25 letter heights) | | 170 of 234 |
+
 What each change contributed, on the same pages (English word F1, pp. 34-35 /
 pp. 56-57; Hebrew F1 for the last row):
 

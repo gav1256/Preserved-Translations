@@ -67,7 +67,8 @@ def main_size(sizes: list[float], widths: list[float]) -> float:
     step = np.log(1.04)
     edges = np.arange(h.min() - step, h.max() + 2 * step, step)
     hist, _ = np.histogram(h, edges, weights=w)
-    sm = np.convolve(hist, [0.25, 0.5, 1, 0.5, 0.25], "same")
+    # (np.convolve "same" returns the longer input: keep short histograms as they are)
+    sm = np.convolve(hist, [0.25, 0.5, 1, 0.5, 0.25], "same") if len(hist) >= 5 else hist
     i = int(np.argmax(sm))
     return float(np.exp((edges[i] + edges[i + 1]) / 2))
 
