@@ -9,9 +9,14 @@ right-to-left translation.
 ## How it works
 
 1. **extract**: renders every PDF page, turns it upright (tesseract OSD),
-   straightens small tilts, and runs OCR (tesseract `eng+heb`) to find each
-   text segment. Segments are classed `text` (translate), `keep` (already
-   Hebrew, e.g. pesukim) or `skip` (noise in photos).
+   straightens small tilts, finds the fold of a two-page spread, straightens
+   lines that curve towards the spine (dewarping), evens out the lighting for
+   OCR, and runs OCR (tesseract `eng+heb`) on each page of the spread to find
+   each text segment. Segments are classed `text` (translate), `keep`
+   (already Hebrew, e.g. pesukim) or `skip` (noise in photos). Kept Hebrew is
+   read again in Hebrew only with the vowel points removed, which tesseract
+   reads far better. `--extractor 1` gives the original extractor, whose
+   segment ids match translations made before this change.
 2. **translate**: sends the page image plus the segment list to a vision LLM,
    which returns a translation per segment (with `**bold**`, `__underline__`
    for the reader's pen underlines, superscript footnote markers, and merges
@@ -43,3 +48,14 @@ python -m preserved_translations run "book part 1.pdf" "book part 2.pdf" -o work
 manual` skips the API and renders whatever is in `work/translations/`.
 
 Steps can be run one at a time: `extract`, `translate`, `render`.
+
+Other models: `--tessdata-dir DIR` points tesseract at a folder of extra
+models (for example `tessdata_best`, or Dicta's Rashi-script model) to use
+with `--langs`.
+
+## Accuracy
+
+`docs/RESEARCH.md` surveys the methods for each stage (dewarping, layout,
+Hebrew OCR, vision-model OCR, inpainting), what this repository adopts, and
+the measured results. `tools/eval_ocr.py manifest.json` scores the extractor
+against hand-checked reference text for any pages you supply.
