@@ -99,7 +99,8 @@ def parse_runs(text: str) -> list[tuple[str, str]]:
 
 
 def _is_ltr(word: str) -> bool:
-    return bool(re.search(r"[A-Za-z0-9]", word)) and not re.search(r"[֐-׿]", word)
+    # a token carrying a footnote marker is drawn on its own (see draw_word_rtl)
+    return bool(re.search(r"[A-Za-z0-9]", word)) and not re.search(r"[֐-׿⁰¹²³⁴-⁹]", word)
 
 
 MIRROR = str.maketrans("()[]{}<>", ")(][}{><")
@@ -205,10 +206,12 @@ def draw_line(draw, line, x_right, width, y, size, color, justify, sp):
                 words[-1] = words[-1][:-len(post)]
             words[0] = post[::-1].translate(MIRROR) + words[0]
             words[-1] = words[-1] + pre[::-1].translate(MIRROR)
-            for (w, st, ww), vt in zip(items, words):
+            widths = [font(st, size).getlength(vt, direction="ltr") for (_, st, _), vt in zip(items, words)]
+            xl = x - (sum(widths) + gap * (len(items) - 1))
+            for (w, st, ww), vt, vw in zip(items, words, widths):
                 draw.text((xl, y), vt, font=font(st, size), fill=color, direction="ltr", anchor="ls")
-                placed.append((xl, xl + ww, st))
-                xl += ww + gap
+                placed.append((xl, xl + vw, st))
+                xl += vw + gap
             x -= total + gap
     underline(draw, placed, y, size, gap)
 
@@ -298,7 +301,7 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
         return x0 + best[0], x0 + best[1]
 
     def layout(size):
-        line_pitch = max(pitch * size / (base * k), size * 0.95) if n_src > 1 else size * 1.25
+        line_pitch = max(pitch * size / (base * k * seg.get("scale", 1.0)), size * 0.95) if n_src > 1 else size * 1.25
         sp = font("regular", size).getlength(" ")
         out, y = [], first_base
         for pi, words in enumerate(paragraphs):
@@ -324,7 +327,7 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
         laid, sp, line_pitch = layout(size)
         # no more lines than the source had rows: the descenders of the last line
         # may hang where the source's did
-        slack = 0 if len(laid) <= rows else 0.25 * size
+        slack = 0.18 * base if len(laid) <= rows else 0.25 * size
         if not laid or laid[-1][4] + slack <= bottom_limit or size <= 8:
             break
         size -= 1
@@ -424,15 +427,25 @@ def render_page(image: Path, layout: dict, out: Path):
     obstacles = obstacle_mask(rgb, layout["segments"])
     allsegs = [s for s in layout["segments"] if s["kind"] != "skip"]
     opts = layout.get("options", {})
-    if opts.get("uniform"):
-        # notes pages: one type size for every note (OCR heights of short lines vary)
-        body = [s for s in segs if s.get("he") and len(s["lines"]) > 1] or segs
-        b = int(np.median([l["height"] for s in body for l in s["lines"]]))
+    if "para_gap" in opts:
         for s in segs:
+            s.setdefault("para_gap", float(opts["para_gap"]))
+    if opts.get("uniform"):
+        # notes pages: one type size for every note (OCR heights of short lines vary);
+        # "left"/"right" limits it to that half of a two-page spread
+        half = opts["uniform"]
+        W = rgb.shape[1]
+        group = [s for s in segs if half is True or
+                 ((s["bbox"][0] + s["bbox"][2]) / 2 > W / 2) == (half == "right")]
+        body = [s for s in group if s.get("he") and len(s["lines"]) > 1] or group
+        b = int(np.median([l["height"] for s in body for l in s["lines"]]))
+        for s in group:
             s.setdefault("base", b)
             s.setdefault("para_gap", 0.0)
     for s in segs:
         xr, align = mirror_alignment(s, allsegs, rgb.shape[1])
+        if s.get("x1"):
+            xr = s["x1"]
         if opts.get("align") == "right":
             # one column of notes: every note is set to the column's right edge
             tol = 0.02 * rgb.shape[1]
@@ -462,7 +475,8 @@ def apply_translations(layout: dict, tr: dict):
             lines = [{"bbox": [x0, int(y0 + i * h), x1, int(y0 + (i + 1) * h)], "text": "",
                       "conf": 100, "height": int(h * 0.62)} for i in range(n)]
             seg = {"id": sid, "kind": "text", "bbox": [x0, y0, x1, y1], "lines": lines,
-                   "text": "", "he": val.get("he", "")}
+                   "text": "", "he": val.get("he", ""), "scale": float(val.get("scale", 1.0)),
+                   "x1": x1}
             layout["segments"].append(seg)
             continue
         if sid not in by_id:
@@ -482,6 +496,8 @@ def apply_translations(layout: dict, tr: dict):
                 s["scale"] = float(val["scale"])
             if "base" in val:
                 s["base"] = int(val["base"])
+            if "x1" in val:  # true right edge when OCR boxes run into the gutter
+                s["x1"] = int(val["x1"])
         else:
             s["he"] = val
 
