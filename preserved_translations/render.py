@@ -65,6 +65,7 @@ def erase(rgb: np.ndarray, segs: list[dict], keep: np.ndarray) -> np.ndarray:
                 # labels printed over coloured regions (maps): remove only the letters
                 # and let inpainting rebuild the region colours and borders around them
                 m = 10
+                m = 30
                 X0, Y0 = max(0, x0 - m), max(0, y0 - m)
                 X1, Y1 = min(rgb.shape[1], x1 + m), min(rgb.shape[0], y1 + m)
                 crop = out[Y0:Y1, X0:X1].copy()
@@ -78,8 +79,12 @@ def erase(rgb: np.ndarray, segs: list[dict], keep: np.ndarray) -> np.ndarray:
                 mk = cv2.dilate((ink & box).astype(np.uint8) * 255, np.ones((9, 9), np.uint8)) > 0
                 # the region's own colour at each point (median ignores the thin
                 # letters, and follows region borders), with the paper's grain
-                bgc = cv2.medianBlur(np.ascontiguousarray(rgb[Y0:Y1, X0:X1]), 41).astype(float)
-                bgc = cv2.GaussianBlur(bgc, (0, 0), 2)
+                # normalised convolution: average of the nearby pixels that are not ink
+                valid = (~mk).astype(np.float32)
+                src = rgb[Y0:Y1, X0:X1].astype(np.float32) * valid[..., None]
+                num = cv2.GaussianBlur(src, (0, 0), 8)
+                den = cv2.GaussianBlur(valid, (0, 0), 8)[..., None]
+                bgc = num / np.maximum(den, 1e-3)
                 grain = np.random.default_rng(1).normal(0, 2.5, bgc.shape)
                 fill = np.clip(bgc + grain, 0, 255).astype(np.uint8)
                 soft = cv2.GaussianBlur(mk.astype(np.float32), (0, 0), 1.5)[..., None]
