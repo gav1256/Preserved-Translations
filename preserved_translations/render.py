@@ -551,6 +551,8 @@ def apply_translations(layout: dict, tr: dict):
                         for l in sg["lines"] if l.get("body") and abs(l["body"] - bs) < 0.15 * bs]
                 if body:
                     lh = int(min(np.median(body), h * 0.8))
+            if "base" in val:  # explicit size (height of an English word with ascenders)
+                lh = int(val["base"])
             lines = [{"bbox": [x0, int(y0 + i * h), x1, int(y0 + (i + 1) * h)], "text": "",
                       "conf": 100, "height": lh} for i in range(n)]
             seg = {"id": sid, "kind": "text", "bbox": [x0, y0, x1, y1], "lines": lines,
