@@ -118,3 +118,18 @@ def test_split_text_by_room_and_markup():
 def test_direction_of():
     assert flow.direction_of("Hebrew") == "rtl"
     assert flow.direction_of("English") == "ltr"
+
+
+def test_indent_under_open_line_is_not_a_new_paragraph():
+    # Hebrew sefer style: a large opening word, and the line under the first
+    # one set in from the right. The first line stops mid-sentence, so the
+    # indent is style, not a new paragraph; an indent after a closed line is.
+    def ln(y, x0, x1, text):
+        return flow.Line([x0, y, x1, y + 30], 20.0, 30, text)
+    lines = [ln(0, 100, 900, "אאא בבב גגג. דדד ההה"),
+             ln(45, 100, 820, "ווו זזז חחח טטט"),
+             ln(90, 100, 900, "ייי כככ לגג ממם ננן."),
+             ln(135, 100, 820, "ססס עעע פפפ צצצ"),
+             ln(180, 100, 900, "קקק רררר שששש תתתת")]
+    paras = flow.paragraphs([flow.Block(lines)], "rtl", (":",))
+    assert [len(p) for p in paras] == [3, 2]

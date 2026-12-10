@@ -573,6 +573,9 @@ def _line_flags(block: Block, direction: str):
     return out
 
 
+STOPS = (".", ":", "!", "?", ";", "\u05c3")  # \u05c3: sof pasuq
+
+
 def paragraphs(stream_blocks: list[Block], direction: str,
                end_marks: tuple = ()) -> list[list[tuple[Block, Line]]]:
     """Split the lines of a stream, read in order, into paragraphs. end_marks:
@@ -580,6 +583,7 @@ def paragraphs(stream_blocks: list[Block], direction: str,
     (':' in Hebrew Torah literature), read from the OCR text."""
     paras: list[list[tuple[Block, Line]]] = []
     prev_short = True
+    prev_open = False
     for b in stream_blocks:
         flags = _line_flags(b, direction)
         if b.role == "heading":
@@ -588,6 +592,11 @@ def paragraphs(stream_blocks: list[Block], direction: str,
             continue
         for i, (l, (indent, short, space)) in enumerate(zip(b.lines, flags)):
             centred = indent and short
+            if i > 0 and indent and not short and not space and not prev_short and prev_open:
+                # the line before ran full width and stopped mid-sentence: an
+                # indent here is the book's style (the line under a large
+                # opening word), not a new paragraph
+                indent = False
             new = not paras or prev_short or indent or space or centred
             if i == 0 and len(b.lines) == 1 and paras and not prev_short and not indent:
                 new = False
@@ -595,6 +604,8 @@ def paragraphs(stream_blocks: list[Block], direction: str,
                 paras.append([])
             paras[-1].append((b, l))
             prev_short = short or centred or (bool(end_marks) and l.text.rstrip().endswith(end_marks))
+            tail = l.text.strip().strip("\u200e\u200f\"'\u201d) ")
+            prev_open = bool(tail) and not tail.endswith(STOPS + tuple(end_marks))
     return paras
 
 
