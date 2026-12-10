@@ -236,7 +236,8 @@ class Main(QMainWindow):
         self.list = QListWidget()
         self.list.currentItemChanged.connect(self.show_book)
         imp = QPushButton("Import book…")
-        imp.setToolTip("A Sefer Scanner package (.zip), a PDF, or page images. You can also drop files here.")
+        imp.setToolTip("A Sefer Scanner package (.zip), a vFlat export (PDF, images or .zip), or page images. "
+                       "You can also drop files here.")
         imp.clicked.connect(self.import_dialog)
         lv.addWidget(QLabel("<b>Books</b>"))
         lv.addWidget(self.list, 1)

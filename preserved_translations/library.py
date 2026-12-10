@@ -76,7 +76,7 @@ def safe_unzip(zp: Path, dest: Path) -> None:
 
 
 def _natural(p: Path):
-    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", p.name)]
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", p.as_posix())]
 
 
 def find_package_root(folder: Path) -> Path:
@@ -116,7 +116,11 @@ def read_package(root: Path) -> dict:
     if not pages:
         d = root / "pages" if (root / "pages").is_dir() else root
         pages = sorted((p for p in d.iterdir() if p.suffix.lower() in IMAGE_EXT), key=_natural)
-    pdfs = sorted(root.glob("*.pdf"), key=_natural)
+    if not pages and not meta:  # e.g. a vFlat export: images in sub-folders
+        pages = sorted((p for p in root.rglob("*") if p.suffix.lower() in IMAGE_EXT
+                        and not p.name.startswith(".")), key=lambda p: _natural(p.relative_to(root)))
+    pdfs = sorted(root.glob("*.pdf"), key=_natural) or \
+        sorted((p for p in root.rglob("*.pdf") if not p.name.startswith(".")), key=_natural)
     if not pages and not pdfs:
         raise PackageError("no page images or PDF found in the package")
     return {
@@ -125,6 +129,7 @@ def read_package(root: Path) -> dict:
         "reading_direction": meta.get("reading_direction") or "",
         "pages": pages,
         "pdf": pdfs[0] if pdfs else None,
+        "pdfs": pdfs,
         "dpi": int(meta.get("dpi") or 300),
         "meta": meta,
     }
@@ -160,7 +165,7 @@ class Book:
         """What the extract step reads: page images already copied into work/pages/, or the PDF."""
         info = self.info
         if info.get("input") == "pdf":
-            return [self.root / "source" / info["pdf"]]
+            return [self.root / "source" / f for f in info.get("pdfs") or [info["pdf"]]]
         return [self.work / "pages" / n for n in info.get("page_files", [])]
 
     def status(self) -> dict:
@@ -219,14 +224,17 @@ class Library:
                 raise PackageError(f"{src.name}: not a book package (.zip), folder, PDF or image")
             root = find_package_root(staging / "pkg")
             pkg = read_package(root)
-            book_dir = self._new_dir(title or pkg["title"])
+            if not pkg["meta"].get("title"):
+                pkg["title"] = src.stem if root == staging / "pkg" else root.name
+            title = title or pkg["title"]
+            book_dir = self._new_dir(title)
             shutil.move(str(root), book_dir / "source")
         except BaseException:
             shutil.rmtree(staging, ignore_errors=True)
             raise
         shutil.rmtree(staging, ignore_errors=True)
         pkg = read_package(book_dir / "source")
-        return self._finish(Book(book_dir), title or pkg["title"], pkg, origin=src.name)
+        return self._finish(Book(book_dir), title, pkg, origin=src.name)
 
     def import_files(self, files: list[Path], title: str | None = None) -> Book:
         files = [Path(f) for f in files]
@@ -251,7 +259,10 @@ class Library:
                 page_files.append(name)
             book.save_info(input="pages")
         else:
-            book.save_info(input="pdf", pdf=pkg["pdf"].relative_to(book.root / "source").as_posix())
+            from .textlayer import has_text_layer
+            rel = [p.relative_to(book.root / "source").as_posix() for p in pkg["pdfs"]]
+            layer = any(has_text_layer(p) for p in pkg["pdfs"])
+            book.save_info(input="pdf", pdf=rel[0], pdfs=rel, text_layer=layer)
         book.save_info(title=title, language=pkg["language"], reading_direction=pkg["reading_direction"],
                        dpi=pkg["dpi"], page_files=page_files, origin=origin,
                        made_by=pkg["meta"].get("made_by", ""),

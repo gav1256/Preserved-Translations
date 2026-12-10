@@ -29,7 +29,9 @@ holding one folder:
 
 Unknown keys are ignored. The importer also accepts a zip without the top
 folder, JPEG pages, a PDF-only package, a plain PDF, or loose page images
-(ordered by file name). Zips that write outside their folder, contain links,
+(ordered by file name, also inside sub-folders, as vFlat exports them).
+A PDF's own OCR text layer, if it has one, is compared with ours; see
+[DESKTOP.md](DESKTOP.md). Zips that write outside their folder, contain links,
 or unpack to more than 8 GB are refused.
 
 On import the book gets its own folder in the library:

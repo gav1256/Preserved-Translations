@@ -65,7 +65,16 @@ def extract_book(book: Book, dpi: int | None = None, langs: str = "eng+heb") -> 
     from . import extract as ex
     info = book.info
     if not info.get("pages_are_single"):
-        return ex.extract(book.inputs(), book.work, dpi or min(300, info.get("dpi", 200)), langs)
+        out = ex.extract(book.inputs(), book.work, dpi or min(300, info.get("dpi", 200)), langs)
+        if info.get("text_layer"):  # e.g. a vFlat PDF: check its OCR against ours
+            from .textlayer import apply_to_work
+            for pdf in book.inputs():
+                if pdf.suffix.lower() == ".pdf":
+                    st = apply_to_work(pdf, book.work)
+                    if st["pages"]:
+                        print(f"compared with the PDF's own text on {st['pages']} pages: "
+                              f"{st['matched']} lines matched, {st['words_changed']} words corrected", flush=True)
+        return out
     layout_dir = book.work / "layout"
     layout_dir.mkdir(parents=True, exist_ok=True)
     out = []

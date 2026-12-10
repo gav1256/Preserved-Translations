@@ -29,6 +29,19 @@ lives somewhere unusual, set its path in Settings → Folders.
    page image. The model's answer is checked against the block ids.
 4. **Make translated PDF**: the translation is typeset back into each page.
 
+**vFlat and other scanner apps.** Import a vFlat export as it comes: a PDF
+(with or without its text layer), a set of JPG/PNG pages, or a zip of either
+(sub-folders are fine; pages are ordered by name, so page 2 comes before page
+10). We always run our own OCR, because it also decides where each text block
+is for re-typesetting. When the PDF carries the app's own OCR text, each of
+our lines is matched with the app's reading and, where they disagree on a
+word, the more plausible one wins: Hebrew written backwards (visual order),
+final letters in the middle of a word, mixed Latin/Hebrew or digits inside a
+word all count against a reading; on lines our OCR was unsure of, the app's
+English wins ties, while our Hebrew wins ties. Vowel points the app kept are
+taken. The log says how many words were corrected, and each page's layout
+keeps both original readings (`text_ocr`, `text_layer`) for checking.
+
 "Translate into" is per book (Hebrew books default to English). Each book's
 files are in `Documents/Preserved Translations/<book>/`.
 
