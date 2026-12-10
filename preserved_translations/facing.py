@@ -32,7 +32,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-from . import preprocess
+from . import preprocess, sizes
 from .render import rtl_text
 
 
@@ -119,8 +119,13 @@ def _passages(lay: dict, x_range: tuple[int, int]) -> tuple[list[dict], list[str
     rtl_src = lay.get("direction") == "rtl"
     hs = sorted((s for s in segs if s.get("role") == "head" and clean(s.get("he")).strip()),
                 key=lambda s: (s["bbox"][1] // 40, -s["bbox"][2] if rtl_src else s["bbox"][0]))
-    hs += [s for s in segs if s.get("role") == "foot" and clean(s.get("he")).strip()]
     heads = [clean(s["he"]).replace("**", "").strip() for s in hs]
+    if rtl_src:
+        # as the in-place render sets it: the pieces of the head as one
+        # phrase, then the page number, then a margin column's title
+        heads = sizes.head_text(lay, hs)
+    heads += [clean(s["he"]).replace("**", "").strip() for s in segs
+              if s.get("role") == "foot" and clean(s.get("he")).strip()]
     by_para: dict[str, list[dict]] = {}
     for s in segs:
         if s.get("role") in ("head", "foot") or s.get("kind") == "skip":
