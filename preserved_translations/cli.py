@@ -28,6 +28,10 @@ def main(argv=None):
                        help="folder with extra tesseract models, e.g. tessdata_best or DictaRashi")
         s.add_argument("--keep-lang", default="heb",
                        help="tesseract model for re-reading kept (target-script) text; '' to skip")
+        s.add_argument("--rashi", default="auto", choices=["auto", "all", "off"],
+                       help="Hebrew books: re-read Rashi-script commentary with Dicta's DictaRashi model "
+                            "(downloaded once, CC BY-NC 4.0). auto (default): commentary streams, kept where "
+                            "it reads better; all: every Hebrew line; off: stock tesseract only")
         s.add_argument("--no-dewarp", action="store_true", help="extractor 2 without straightening curved lines")
     for name in ("translate", "run"):
         s = sub.choices.get(name) or sub.add_parser(name)
@@ -53,7 +57,7 @@ def main(argv=None):
     if a.cmd in ("extract", "run"):
         extract(a.inputs, a.work, a.dpi, a.langs, version=a.extractor, dewarp=not a.no_dewarp,
                 tessdata=a.tessdata_dir, keep_lang=a.keep_lang, source=a.source or "English",
-                target=a.target)
+                target=a.target, rashi_mode=a.rashi)
     if a.cmd in ("translate", "run"):
         kw = {}
         if a.model:
