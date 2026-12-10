@@ -162,9 +162,44 @@ def _is_column_gap(ink: np.ndarray, a: int, b: int, y0: int, y1: int, pitch: flo
     return float(frac.min()) < 0.04
 
 
+def _lines_run_through(boxes: list[list[int]], a: int, b: int, y0: int, y1: int,
+                       pitch: float, reach: float = 8.0) -> bool:
+    """Do the text lines above and below run through the white between x=a
+    and x=b, rather than stop on either side of it? Then it is a wide word
+    space (a heading set justified across its column), not a gutter, even
+    if the ink test found a white channel: a column through letters meets
+    ink on only a few rows of each line, so a few lines can leave one.
+    Counted in whole lines (the pieces the smear made), each line of the two
+    columns beside a gutter stops at it."""
+    m = 3 * pitch
+    near = [o for o in boxes if o[3] > y0 - reach * pitch and o[1] < y1 + reach * pitch
+            and not (o[1] < y1 and o[3] > y0)]
+    cross = sum(1 for o in near if o[0] <= a and o[2] >= b)
+    # rows where one line stops and another starts with white between them
+    # that overlaps this white: the two sides of a gutter
+    pairs = sum(1 for l in near if a - m <= l[2] < b and
+                any(r[0] > l[2] and r[0] <= b + m and _ov(l[2], r[0], a, b) > 0 and
+                    min(l[3], r[3]) - max(l[1], r[1]) > 0.5 * min(l[3] - l[1], r[3] - r[1])
+                    for r in near))
+    return cross >= 2 and cross > 2 * pairs
+
+
 def join_pieces(boxes: list[list[int]], pitch: float, ink: np.ndarray) -> list[list[int]]:
     """Join pieces of one line that the smear left apart, when the white
-    between them is a word space and not a column gutter."""
+    between them is a word space and not a column gutter. Two passes: the
+    first judges each white by the ink above and below it; the second takes
+    another look at the whites the first called gutters, with the lines it
+    made: where whole lines run through that white, it is a word space (a
+    heading set justified across its column, with only a line or two of text
+    near it for the ink test to go by)."""
+    boxes = _join(boxes, pitch, lambda cur, o: _is_column_gap(
+        ink, cur[2], o[0], max(cur[1], o[1]), min(cur[3], o[3]), pitch))
+    lines = [list(b) for b in boxes]
+    return _join(boxes, pitch, lambda cur, o: not _lines_run_through(
+        lines, cur[2], o[0], min(cur[1], o[1]), max(cur[3], o[3]), pitch))
+
+
+def _join(boxes: list[list[int]], pitch: float, is_gutter) -> list[list[int]]:
     boxes = [list(b) for b in boxes]
     changed = True
     while changed:
@@ -186,8 +221,7 @@ def join_pieces(boxes: list[list[int]], pitch: float, ink: np.ndarray) -> list[l
                 gap = o[0] - cur[2]
                 if vov < 0.5 * hmin or hmax > 2.6 * hmin or gap > 6 * hmax:
                     continue
-                if gap > 0.4 * hmax and _is_column_gap(ink, cur[2], o[0], max(cur[1], o[1]),
-                                                       min(cur[3], o[3]), pitch):
+                if gap > 0.4 * hmax and is_gutter(cur, o):
                     # a gutter: pieces further along lie beyond it too
                     break
                 cur = [min(cur[0], o[0]), min(cur[1], o[1]), max(cur[2], o[2]), max(cur[3], o[3])]
@@ -598,7 +632,10 @@ def paragraphs(stream_blocks: list[Block], direction: str,
                 # opening word), not a new paragraph
                 indent = False
             new = not paras or prev_short or indent or space or centred
-            if i == 0 and len(b.lines) == 1 and paras and not prev_short and not indent:
+            if i == 0 and len(b.lines) == 1 and paras and not prev_short and not indent \
+                    and _ov(l.bbox[0], l.bbox[2], paras[-1][-1][1].bbox[0], paras[-1][-1][1].bbox[2]) > 0:
+                # a lone line under the one before (in the same column, not
+                # across a gutter from it) that the line before runs into
                 new = False
             if new:
                 paras.append([])
