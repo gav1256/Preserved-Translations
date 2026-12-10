@@ -179,3 +179,46 @@ def test_first_line_of_two_columns_under_full_width_text_is_cut_at_the_gutter():
     first = sorted((l.bbox for l in lines if 350 < l.bbox[1] < 380), key=lambda b: b[0])
     assert len(first) == 2
     assert first[0][2] <= 510 and first[1][0] >= 530
+
+
+def test_first_column_line_is_cut_at_tight_leading(monkeypatch):
+    """The same at tighter line spacing, where the rows next to the first
+    one are also joined at first: they are cut one after another."""
+    import sys
+    monkeypatch.setattr(sys.modules[__name__], "PITCH", 30)
+    ink = np.zeros((1400, 1100), np.uint8)
+    column(ink, 100, 1000, 100, 6)
+    for i in range(6):
+        ink[100 + i * 30:100 + i * 30 + XH, 490:550] = 255
+    for x0, x1 in ((540, 1000), (100, 500)):
+        column(ink, x0, x1, 320, 12)
+        for i in range(12):
+            ink[320 + i * 30:320 + i * 30 + XH, x1 - 60:x1] = 255
+    lines, _, _ = flow.find_lines(ink)
+    assert not [l.bbox for l in lines if l.bbox[1] >= 315 and l.bbox[0] < 450 and l.bbox[2] > 600]
+
+
+def test_heading_across_both_columns_is_not_cut_at_the_gutter():
+    """A heading centred over two columns, with a word space where the
+    gutter runs below it, stays one line."""
+    ink = np.zeros((1400, 1100), np.uint8)
+    column(ink, 100, 1000, 100, 5)
+    for i in range(5):
+        ink[100 + i * PITCH:100 + i * PITCH + XH, 490:550] = 255
+    ink[310:310 + XH, 300:505] = 255
+    ink[310:310 + XH, 535:800] = 255
+    for x0, x1 in ((540, 1000), (100, 500)):
+        column(ink, x0, x1, 370, 10)
+        for i in range(10):
+            ink[370 + i * PITCH:370 + i * PITCH + XH, x1 - 60:x1] = 255
+    lines, _, _ = flow.find_lines(ink)
+    assert [l.bbox[0::2] for l in lines if abs(l.bbox[1] - 310) < 5] == [[300, 800]]
+
+
+def test_lone_line_across_the_gutter_starts_a_new_paragraph():
+    def ln(y, x0, x1, text):
+        return flow.Line([x0, y, x1, y + 30], 20.0, 30, text)
+    right = flow.Block([ln(0 + 45 * i, 600, 1000, "אאא בבב גגג") for i in range(4)])
+    head = flow.Block([ln(0, 100, 500, "דדד ההה ווו")])
+    paras = flow.paragraphs([right, head], "rtl", (":",))
+    assert len(paras) == 2

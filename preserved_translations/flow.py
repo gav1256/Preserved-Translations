@@ -184,14 +184,26 @@ def _cross_and_pairs(near: list[list[int]], a: int, b: int, pitch: float,
     between them that overlaps it (the two sides of a gutter). in_step:
     the two lines of a pair must share their row; else they may be up to
     about half a line apart (the lines of two columns need not keep in step)."""
-    m = 3 * pitch
     cross = sum(1 for o in near if o[0] <= a and o[2] >= b)
-    pairs = sum(1 for l in near if a - m <= l[2] < b and
-                any(r[0] > l[2] and r[0] <= b + m and _ov(l[2], r[0], a, b) > 0 and
-                    (min(l[3], r[3]) - max(l[1], r[1]) > 0.5 * min(l[3] - l[1], r[3] - r[1]) if in_step
-                     else abs((l[1] + l[3]) - (r[1] + r[3])) < 0.6 * max(l[3] - l[1], r[3] - r[1]))
-                    for r in near))
-    return cross, pairs
+    return cross, len(_pair_edges(near, a, b, pitch, in_step))
+
+
+def _pair_edges(near: list[list[int]], a: int, b: int, pitch: float,
+                in_step: bool = True) -> list[tuple[int, int]]:
+    """(start and end of the left line, start and end of the right line)
+    for each row of _cross_and_pairs' pairs."""
+    m = 3 * pitch
+    out = []
+    for l in near:
+        if not a - m <= l[2] < b:
+            continue
+        rs = [r for r in near if r[0] > l[2] and r[0] <= b + m and _ov(l[2], r[0], a, b) > 0 and
+              (min(l[3], r[3]) - max(l[1], r[1]) > 0.5 * min(l[3] - l[1], r[3] - r[1]) if in_step
+               else abs((l[1] + l[3]) - (r[1] + r[3])) < 0.6 * max(l[3] - l[1], r[3] - r[1]))]
+        if rs:
+            r = min(rs, key=lambda r: r[0])
+            out.append((l[0], l[2], r[0], r[2]))
+    return out
 
 
 def _columns_on_one_side(boxes: list[list[int]], a: int, b: int, y0: int, y1: int,
@@ -204,10 +216,24 @@ def _columns_on_one_side(boxes: list[list[int]], a: int, b: int, y0: int, y1: in
     below = [o for o in boxes if y1 - 2 <= o[1] and o[3] <= y1 + reach * pitch]
     above = [o for o in boxes if y0 - reach * pitch <= o[1] and o[3] <= y0 + 2]
     for side, other in ((below, above), (above, below)):
-        cross, pairs = _cross_and_pairs(side, a, b, pitch, in_step=False)
+        edges = _pair_edges(side, a, b, pitch, in_step=False)
+        cross, _ = _cross_and_pairs(side, a, b, pitch, in_step=False)
         o_cross, o_pairs = _cross_and_pairs(other, a, b, pitch, in_step=False)
-        if pairs >= 3 and 3 * cross <= pairs and o_cross >= 2 and o_pairs == 0:
-            return True
+        if len(edges) >= 3 and 3 * cross <= len(edges) and o_cross >= 2 and o_pairs == 0:
+            # the white must hold the whole gutter, not just reach into it
+            # (a heading across both columns may have a word space there)
+            tol = 0.3 * pitch
+            c0, gl, gr, c1 = (float(np.median([e[k] for e in edges])) for k in range(4))
+            if not (a <= gl + tol and b >= gr - tol):
+                continue
+            # and the row is set in those columns: it starts at the left
+            # column's edge or ends at the right one's (a heading centred
+            # across both columns does neither)
+            row = [o for o in boxes if o[1] < y1 and o[3] > y0 and o[0] <= a and o[2] >= b]
+            r0 = min((o[0] for o in row), default=a)
+            r1 = max((o[2] for o in row), default=b)
+            if abs(r0 - c0) < 2 * pitch or abs(r1 - c1) < 2 * pitch:
+                return True
     return False
 
 
@@ -235,11 +261,17 @@ def join_pieces(boxes: list[list[int]], pitch: float, ink: np.ndarray) -> list[l
     # with whole lines to go by: a row the ink test let run across a gutter
     # (text set across the full width over or under two columns hides it)
     # is cut again where the lines just under or over it stand in two columns
-    if any(_columns_on_one_side(lines, p[2], q[0], min(p[1], q[1]), max(p[3], q[3]), pitch)
-           for p, q in _gaps(pieces, lines)):
+    # (row by row: each row cut lets the one next to it see the columns)
+    for _ in range(6):
+        if not any(_columns_on_one_side(lines, p[2], q[0], min(p[1], q[1]), max(p[3], q[3]), pitch)
+                   for p, q in _gaps(pieces, lines)):
+            break
         found = lines
-        lines = passes(lambda cur, o: _columns_on_one_side(
+        cut = passes(lambda cur, o: _columns_on_one_side(
             found, cur[2], o[0], min(cur[1], o[1]), max(cur[3], o[3]), pitch))
+        if sorted(cut) == sorted(lines):
+            break
+        lines = cut
     return lines
 
 
@@ -686,11 +718,11 @@ def paragraphs(stream_blocks: list[Block], direction: str,
                 # opening word), not a new paragraph
                 indent = False
             new = not paras or prev_short or indent or space or centred
-            if i == 0 and len(b.lines) == 1 and paras and not prev_short and not indent \
-                    and _ov(l.bbox[0], l.bbox[2], paras[-1][-1][1].bbox[0], paras[-1][-1][1].bbox[2]) > 0:
-                # a lone line under the one before (in the same column, not
-                # across a gutter from it) that the line before runs into
-                new = False
+            if i == 0 and len(b.lines) == 1 and paras and not prev_short and not indent:
+                # a lone line that the line before runs into: the same
+                # paragraph if it sits under it, in the same column; one
+                # across a gutter from it (a column's heading) starts anew
+                new = _ov(l.bbox[0], l.bbox[2], paras[-1][-1][1].bbox[0], paras[-1][-1][1].bbox[2]) <= 0
             if new:
                 paras.append([])
             paras[-1].append((b, l))
