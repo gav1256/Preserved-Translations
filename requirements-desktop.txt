@@ -1,0 +1,6 @@
+-r requirements.txt
+PySide6>=6.7      # the desktop window
+mcp>=1.10         # MCP server for the Claude / ChatGPT desktop apps
+openai>=1.40      # local models (Ollama, LM Studio), xAI, Gemini, OpenRouter, OpenAI
+keyring>=25       # API keys in the system keychain
+platformdirs>=4

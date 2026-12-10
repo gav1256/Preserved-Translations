@@ -5,6 +5,7 @@ import argparse
 from pathlib import Path
 
 from .extract import extract
+from .providers.llm import BACKENDS
 from .render import render, to_pdf
 from .translate import translate
 
@@ -33,7 +34,9 @@ def main(argv=None):
         s = sub.choices.get(name) or sub.add_parser(name)
         if name == "translate":
             s.add_argument("-o", "--work", type=Path, required=True)
-        s.add_argument("--provider", default="anthropic", choices=["anthropic", "openai", "manual"])
+        s.add_argument("--provider", default="anthropic", choices=["manual", *BACKENDS],
+                       help="ollama/lmstudio: local model; xai, gemini, openrouter: API key in XAI_API_KEY etc.")
+        s.add_argument("--base-url", default=None, help="server address for openai-compatible/ollama/lmstudio")
         s.add_argument("--model", default=None)
         s.add_argument("--book-notes", default="",
                        help="what the book is, in your words (added to work/book.json and sent with "
@@ -48,7 +51,29 @@ def main(argv=None):
         if name == "render":
             s.add_argument("-o", "--work", type=Path, required=True)
         s.add_argument("--pdf", type=Path, default=None, help="also write all pages into this PDF")
+    s = sub.add_parser("app", help="open the desktop app")
+    s = sub.add_parser("mcp", help="run the MCP server for the Claude or ChatGPT desktop app")
+    s.add_argument("--http", type=int, default=None, metavar="PORT",
+                   help="serve streamable HTTP on this port instead of stdio")
+    s.add_argument("--library", default=None, help="library folder (default: Documents/Preserved Translations)")
+    s = sub.add_parser("import", help="add a Sefer Scanner package (.zip/folder), PDF or images to the library")
+    s.add_argument("inputs", nargs="+", type=Path)
+    s.add_argument("--title", default=None)
+    s.add_argument("--library", default=None)
     a = ap.parse_args(argv)
+
+    if a.cmd == "app":
+        from .desktop.app import run
+        return run()
+    if a.cmd == "mcp":
+        from .mcp_server import main as mcp_main
+        return mcp_main(http_port=a.http, library=a.library)
+    if a.cmd == "import":
+        from .library import Library
+        lib = Library(a.library)
+        b = lib.import_path(a.inputs[0], a.title) if len(a.inputs) == 1 else lib.import_files(a.inputs, a.title)
+        print(f"imported {b.title!r} as {b.id} ({len(b.info.get('page_files', []))} pages); work folder: {b.work}")
+        return
 
     if a.cmd in ("extract", "run"):
         extract(a.inputs, a.work, a.dpi, a.langs, version=a.extractor, dewarp=not a.no_dewarp,
@@ -58,6 +83,8 @@ def main(argv=None):
         kw = {}
         if a.model:
             kw["model"] = a.model
+        if a.base_url:
+            kw["base_url"] = a.base_url
         missing = translate(a.work, a.provider, src=a.source, tgt=a.target, notes=a.book_notes, **kw)
         if missing:
             print(f"{len(missing)} pages have no translation yet in {a.work/'translations'}")
