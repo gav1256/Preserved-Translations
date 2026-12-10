@@ -446,10 +446,14 @@ def draw_line_ltr(draw, line, x_left, width, y, size, color, justify, sp):
 
 def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
             x_right: int | None = None, align: str = "right", obstacles: np.ndarray | None = None,
-            ltr: bool = False, x_left: int | None = None, span: tuple | None = None):
+            ltr: bool = False, x_left: int | None = None, span: tuple | None = None,
+            avoid: np.ndarray | None = None):
     """Set seg["he"] (the translation, whatever its language) in the segment's
     box. ltr=True sets a left-to-right translation (e.g. Hebrew -> English):
-    lines start at x_left and align "left" is ragged right."""
+    lines start at x_left and align "left" is ragged right. avoid: other
+    text on the page (tested only where the letters of a line go, so
+    paragraphs set one under the other do not crowd each other); returns
+    the boxes of the lines drawn."""
     text = (seg.get("he") or "").strip()
     if not text:
         return []
@@ -502,14 +506,18 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
         grow = max(0.0, min(grow, x0 - lo, hi - x1))
         x0, x1 = int(x0 - grow), int(x1 + grow)
         width = x1 - x0
-    def extent(y):
-        """Free horizontal span for a line with baseline y (photos are avoided)."""
-        if obstacles is None:
-            return x0, x1
-        band = obstacles[max(0, int(y - size)):int(y + 0.35 * size), x0:x1]
-        if band.size == 0:
-            return x0, x1
-        blocked = band.mean(0) > 0.08
+    def extent(y, with_text=True):
+        """Free horizontal span for a line with baseline y (photos, and other
+        text when with_text, are avoided)."""
+        blocked = np.zeros(max(0, x1 - x0), bool)
+        if obstacles is not None:
+            band = obstacles[max(0, int(y - size)):int(y + 0.35 * size), x0:x1]
+            if band.size:
+                blocked |= band.mean(0) > 0.08
+        if with_text and avoid is not None:
+            band = avoid[max(0, int(y - 0.7 * size)):max(0, int(y + 0.2 * size)), x0:x1]
+            if band.size:
+                blocked |= band.mean(0) > 0.08
         if not blocked.any():
             return x0, x1
         best, run_start, best_len = (0, 0), None, 0
@@ -524,12 +532,16 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
 
     def free_row(y, line_pitch):
         """Extent at baseline y, moving down past rows where other text
-        leaves less than a third of the width free (overlapping boxes)."""
-        for _ in range(4):
-            xl, xr = extent(y)
-            if xr - xl >= 0.34 * (x1 - x0) or y > bottom_limit:
-                return xl, xr, y
-            y += line_pitch
+        leaves less than a third of the width free (overlapping boxes). If
+        no row near is free, the row at y as if the other text were not
+        there (a duplicate OCR box: better drawn over than not at all)."""
+        for i in range(4):
+            if y + i * line_pitch > bottom_limit:
+                break
+            xl, xr = extent(y + i * line_pitch)
+            if xr - xl >= 0.34 * (x1 - x0):
+                return xl, xr, y + i * line_pitch
+        xl, xr = extent(y, with_text=False)
         return xl, xr, y
 
     def layout(size):
@@ -572,11 +584,19 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
     draw = ImageDraw.Draw(img)
     drawn = []
     for l, last, xl, xr, y in laid:
-        drawn.append((int(xl), int(y - 0.8 * size), int(xr), int(y + 0.3 * size)))
-    for l, last, xl, xr, y in laid:
         width = xr - xl
         justify = not last and n_src > 1 and align != "center"
         natural = sum(ww for _, _, ww in l) + sp * (len(l) - 1)
+        # where the ink goes: the whole width when justified, else the words
+        if justify:
+            a, b = xl, xr
+        elif align == "center":
+            a, b = xl + (width - natural) / 2, xr - (width - natural) / 2
+        elif ltr == (align != "right"):
+            a, b = xl, xl + natural
+        else:
+            a, b = xr - natural, xr
+        drawn.append((int(a), int(y - 0.75 * size), int(b) + 1, int(y + 0.25 * size)))
         if ltr:
             if align == "center":
                 xl = xl + (width - natural) / 2
@@ -776,8 +796,7 @@ def render_page(image: Path, layout: dict, out: Path, ltr: bool | None = None):
     def line_boxes(sg):
         for ln in sg["lines"]:
             a, b, c, d = ln["bbox"]
-            pad = int(0.15 * ln["height"])
-            yield max(0, b - pad), min(H, d + pad), max(0, a - pad), min(W, c + pad)
+            yield max(0, b), min(H, d), max(0, a), min(W, c)
 
     # a segment that is only erased (an empty translation: OCR noise, or a
     # piece merged into another segment, whose lines that one now carries)
@@ -789,12 +808,12 @@ def render_page(image: Path, layout: dict, out: Path, ltr: bool | None = None):
     drawn_mask = np.zeros((H, W), bool)
     counted = {id(sg) for sg in holders}
 
-    def blocked_for(sg, free):
+    def blocked_for(sg):
         own = np.zeros((H, W), np.uint8)
-        for b, d, a, c in line_boxes(sg):
-            own[b:d, a:c] += 1
-        m = (pending > own) | drawn_mask
-        return m if free else m | obstacles
+        if id(sg) in counted:
+            for b, d, a, c in line_boxes(sg):
+                own[b:d, a:c] += 1
+        return (pending > own) | drawn_mask
 
     def done(sg, rects):
         if id(sg) in counted:
@@ -822,7 +841,8 @@ def render_page(image: Path, layout: dict, out: Path, ltr: bool | None = None):
                 xl = min(o["bbox"][0] for o in allsegs if abs(o["bbox"][2] - s["bbox"][2]) < tol)
                 align = "left"
             done(s, typeset(img, s, colors[s["id"]], room_below(s, allsegs, rgb.shape[0]), s.get("x1"),
-                            align, blocked_for(s, free), ltr=True, x_left=xl, span=span))
+                            align, None if free else obstacles, ltr=True, x_left=xl, span=span,
+                            avoid=blocked_for(s)))
             continue
         xr, align = mirror_alignment(s, allsegs, rgb.shape[1])
         xr = min(xr, int(span[1]))  # not over text beside it on the same row

@@ -161,8 +161,15 @@ def test_tight_page_becomes_running_pages_with_margin_marks(tmp_path):
                      "lines": [{"bbox": [150, y, 450, y + 20], "text": "x", "height": 20}],
                      "he": " ".join(["word"] * 120)})
         paras.append(f"p{i + 1}")
-    lay = {"image": "p.png", "segments": segs, "streams": [{"id": "0:0", "label": "central text",
-                                                              "paragraphs": paras}]}
+    # a running head whose translation spans two lines, and a scrap OCR
+    # could not read (no translation): neither may break the running text
+    segs.append({"id": "h", "kind": "text", "bbox": [200, 10, 400, 30], "text": "x", "role": "head",
+                 "lines": [{"bbox": [200, 10, 400, 30], "text": "x", "height": 20}], "he": "**Sukkah**\n2b"})
+    segs.append({"id": "junk", "kind": "text", "bbox": [470, 60, 490, 80], "text": "ש", "role": "",
+                 "para": "p99", "stream": "0:0", "he": None,
+                 "lines": [{"bbox": [470, 60, 490, 80], "text": "ש", "height": 20}]})
+    lay = {"image": "p.png", "segments": segs, "direction": "rtl",
+           "streams": [{"id": "0:0", "label": "central text", "paragraphs": paras + ["p99"]}]}
     fit = {s["id"]: {"size": 6, "nominal": 30, "chars": 600, "bbox": s["bbox"]} for s in segs}
     assert F.page_is_tight(fit, (0, W2), H2)
     assert not F.page_is_tight({k: dict(v, size=30) for k, v in fit.items()}, (0, W2), H2)
@@ -173,11 +180,38 @@ def test_tight_page_becomes_running_pages_with_margin_marks(tmp_path):
         o = np.array(orig).astype(int)
         blue = (o[..., 2] > 150) & (o[..., 0] < 120)
         assert blue.any()
-        # the line is drawn beside the print, never on it
-        assert not blue[:, 150:451].any()
+        # the line is drawn beside the print, never on it, on the side where
+        # Hebrew lines start (the right)
+        assert not blue[:, :451].any()
         marked.append(set(np.where(blue.any(1))[0]))
         assert (np.array(page.convert("L")) < 100).any()  # text on the facing page
     # the pages go down the original in order (a paragraph split between two
     # pages is marked on both)
     assert 65 in marked[0] and 65 not in marked[-1]
     assert 60 + 11 * 55 + 10 in marked[-1] and 60 + 11 * 55 + 10 not in marked[0]
+
+
+def test_paragraphs_one_under_another_keep_their_size(tmp_path):
+    """Segments stacked with ordinary paragraph spacing do not crowd each
+    other: each comes out the size it has on its own."""
+    def seg(i, y0):
+        lines = [{"bbox": [200, y0 + 34 * k, 1300, y0 + 34 * k + 30], "text": "", "height": 30}
+                 for k in range(5)]
+        return {"id": f"s{i}", "kind": "text", "bbox": [200, y0, 1300, y0 + 34 * 4 + 30], "lines": lines,
+                "text": "", "he": "English words to set in this box, a sentence long. " * 5}
+    sizes = []
+    for n in (1, 3):
+        im = Image.new("RGB", (1500, 2200), (255, 255, 255))
+        segs = [seg(i, 300 + 170 * i) for i in range(n)]
+        d = ImageDraw.Draw(im)
+        for sg in segs:
+            for ln in sg["lines"]:
+                d.rectangle(ln["bbox"], fill=(20, 20, 20))
+        p = tmp_path / f"p{n}.png"
+        im.save(p)
+        out = tmp_path / f"o{n}.jpg"
+        R.render_page(p, {"image": p.name, "segments": segs}, out, ltr=True)
+        fit = json.loads(out.with_suffix(".fit.json").read_text())
+        sizes.append([fit[f"s{i}"]["size"] for i in range(n)])
+    alone = sizes[0][0]
+    assert all(abs(s - alone) <= 1 for s in sizes[1])

@@ -26,6 +26,7 @@ with the two pages side by side, which every viewer shows correctly.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -109,7 +110,17 @@ def _passages(lay: dict, x_range: tuple[int, int]) -> tuple[list[dict], list[str
     page numbers come back apart."""
     a, b = x_range
     segs = [s for s in lay["segments"] if a <= (s["bbox"][0] + s["bbox"][2]) / 2 < b]
-    heads = [s["he"].strip() for s in segs if s.get("role") in ("head", "foot") and (s.get("he") or "").strip()]
+    def clean(t):
+        t = " ".join((t or "").split())
+        return t + " **" if t.count("**") % 2 else t  # bold closes at the segment's end
+
+    # running head in reading order across the page (each word of it may be
+    # a segment of its own), then the foot
+    rtl_src = lay.get("direction") == "rtl"
+    hs = sorted((s for s in segs if s.get("role") == "head" and clean(s.get("he")).strip()),
+                key=lambda s: (s["bbox"][1] // 40, -s["bbox"][2] if rtl_src else s["bbox"][0]))
+    hs += [s for s in segs if s.get("role") == "foot" and clean(s.get("he")).strip()]
+    heads = [clean(s["he"]).replace("**", "").strip() for s in hs]
     by_para: dict[str, list[dict]] = {}
     for s in segs:
         if s.get("role") in ("head", "foot") or s.get("kind") == "skip":
@@ -126,21 +137,27 @@ def _passages(lay: dict, x_range: tuple[int, int]) -> tuple[list[dict], list[str
     out = []
     for pid in order:
         ss = by_para[pid]
-        text = " ".join((s.get("he") if s.get("he") is not None else s.get("text", "")).strip() for s in ss)
+        # an untranslated segment (OCR noise, a scrap) is left out: the
+        # running text is a translation, and its lines are not marked
+        ss = [s for s in ss if (s.get("he") or "").strip()]
+        text = " ".join(clean(s["he"]) for s in ss)
         text = " ".join(text.split())
         if not text:
             continue
         lines = [l["bbox"] for s in ss for l in s["lines"]]
         out.append({"label": labels.get(pid, ""), "text": text, "lines": lines,
-                    "role": ss[0].get("role", "")})
+                    "role": ss[0].get("role", ""), "stream": ss[0].get("stream")})
     return out, heads
 
 
 STREAM_TITLES = {
-    "central text": "Main text",
+    "central text": "Gemara",
     "commentary column (right side)": "Commentary, right column",
     "commentary column (left side)": "Commentary, left column",
+    "margin notes (right side)": "Margin notes, right",
+    "margin notes (left side)": "Margin notes, left",
 }
+NAMED = re.compile(r"^\W*\[?(Rashi|Tosafot|Tosafos|Rabbeinu Chananel|Rashbam|Ran|Rosh|Mishnah)\b")
 
 
 def _stream_title(label: str) -> str:
@@ -149,9 +166,11 @@ def _stream_title(label: str) -> str:
     return label[:1].upper() + label[1:] if label else ""
 
 
-def running_pages(lay: dict, original: Image.Image, x_range: tuple[int, int]) -> list[tuple[Image.Image, Image.Image]]:
+def running_pages(lay: dict, original: Image.Image, x_range: tuple[int, int],
+                  src_rtl: bool | None = None) -> list[tuple[Image.Image, Image.Image]]:
     """(original with the margin line, page of running translation) for each
-    of the facing pages one book page needs."""
+    of the facing pages one book page needs. src_rtl: the original reads
+    right to left (its margin line goes on the right of its lines)."""
     from .render import (draw_line, draw_line_ltr, font, lfont, parse_runs, rtl_text, word_width,
                          word_width_ltr)
 
@@ -180,8 +199,20 @@ def running_pages(lay: dict, original: Image.Image, x_range: tuple[int, int]) ->
         pages.append([])
         y = top + size
 
+    if src_rtl is None:
+        src_rtl = lay.get("direction") == "rtl"
+    # a stream is titled by the commentary it names in its first words
+    # ("[Rashi] ..."), else by where it stands; one stream needs no title
+    titles = {}
+    for p in passages:
+        if p["label"] not in titles:
+            m = NAMED.match(p["text"])
+            titles[p["label"]] = m.group(1) if m else _stream_title(p["label"])
+    if len(set(titles.values())) < 2:
+        titles = {k: "" for k in titles}
+
     for pi, p in enumerate(passages):
-        title = _stream_title(p["label"])
+        title = titles[p["label"]]
         if title and title != prev_label:
             if y > top + size:
                 y += 0.5 * lead
@@ -226,14 +257,15 @@ def running_pages(lay: dict, original: Image.Image, x_range: tuple[int, int]) ->
         d = ImageDraw.Draw(im)
         color = (25, 25, 25)
         if heads:
-            ht = " \u00b7 ".join(heads)
             hs = int(size * 0.8)
-            hw = wwidth(ht, "regular", hs)
-            hx = (W - hw) / 2
+            hwords = [(w, st, wwidth(w, st, hs)) for w, st in parse_runs((" \u00b7 " if ltr else " | ").join(heads))]
+            hsp = sp * 0.8
+            hw = sum(ww for _, _, ww in hwords) + hsp * (len(hwords) - 1)
+            hx = max(mx, (W - hw) / 2)
             if ltr:
-                draw_line_ltr(d, [(ht, "regular", hw)], hx, hw, top - 0.9 * lead, hs, (110, 110, 110), False, sp)
+                draw_line_ltr(d, hwords, hx, hw, top - 0.9 * lead, hs, (110, 110, 110), False, hsp)
             else:
-                draw_line(d, [(ht, "regular", hw)], hx + hw, hw, top - 0.9 * lead, hs, (110, 110, 110), False, sp)
+                draw_line(d, hwords, hx + hw, hw, top - 0.9 * lead, hs, (110, 110, 110), False, hsp)
         for kind, line, yy, ind in items:
             if kind == "title":
                 ts = int(size * 0.9)
@@ -257,13 +289,30 @@ def running_pages(lay: dict, original: Image.Image, x_range: tuple[int, int]) ->
         orig = original.crop((a, 0, b, H)).copy()
         if n > 1:
             marks = []
+            # a mark goes beside the column, not beside a scrap of a line
+            # in it: each marked line is widened to its stream's lines on
+            # the same row
+            by_stream: dict = {}
+            for sg in lay["segments"]:
+                if sg.get("stream") is not None:
+                    by_stream.setdefault(sg["stream"], []).extend(l["bbox"] for l in sg["lines"])
+
+            def widen(box, stream):
+                x0, y0, x1, y1 = box
+                row = [o for o in by_stream.get(stream, []) if a <= (o[0] + o[2]) / 2 < b and
+                       min(o[3], y1) - max(o[1], y0) > 0.5 * min(o[3] - o[1], y1 - y0)
+                       and abs(o[0] - x0) + abs(o[2] - x1) < 1.5 * (b - a)]
+                if not row:
+                    return box
+                return [min([x0] + [o[0] for o in row]), y0, max([x1] + [o[2] for o in row]), y1]
+
             for p, (nw, spans) in zip(passages, cover):
                 for pg, w0, w1 in spans:
                     if pg == j and w1 > w0:
                         k0 = int(len(p["lines"]) * w0 / max(1, nw))
                         k1 = max(k0 + 1, int(round(len(p["lines"]) * w1 / max(1, nw))))
-                        marks += p["lines"][k0:k1]
-            _mark(orig, [[x0 - a, y0, x1 - a, y1] for x0, y0, x1, y1 in marks], rtl=not ltr)
+                        marks += [widen(l, p.get("stream")) for l in p["lines"][k0:k1]]
+            _mark(orig, [[x0 - a, y0, x1 - a, y1] for x0, y0, x1, y1 in marks], rtl=src_rtl)
         out.append((orig, im))
     return out
 
@@ -347,7 +396,7 @@ def facing(work: Path, out_dir: Path | None = None, book_dir: str = "auto",
         for k, (a, b) in enumerate(book_pages(orig.width, fold_of(lay, orig), rtl)):
             box = (a, 0, b, orig.height)
             if overflow == "always" or (overflow == "auto" and page_is_tight(fit, (a, b), orig.height)):
-                run = running_pages(lay, orig, (a, b))
+                run = running_pages(lay, orig, (a, b), src_rtl=rtl)
                 if run:
                     print(f"{stem}: page {k + 1} too tight in place: running text over "
                           f"{len(run)} facing page(s)", flush=True)
