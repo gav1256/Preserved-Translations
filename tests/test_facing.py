@@ -115,3 +115,11 @@ def test_ltr_line_with_hebrew_quote():
                     R.lfont("regular", 28).getlength(" "))
     ink = np.where((np.array(im.convert("L")) < 128).any(0))[0]
     assert ink.min() < 20 and ink.max() < 890
+
+
+def test_row_span_stops_at_text_beside():
+    seg = {"bbox": [400, 100, 600, 130]}
+    left = {"bbox": [50, 95, 350, 135]}
+    below = {"bbox": [50, 300, 950, 330]}
+    lo, hi = R.row_span(seg, [seg, left, below], 1000)
+    assert 350 < lo <= 400 and hi == 970

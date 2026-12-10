@@ -446,7 +446,7 @@ def draw_line_ltr(draw, line, x_left, width, y, size, color, justify, sp):
 
 def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
             x_right: int | None = None, align: str = "right", obstacles: np.ndarray | None = None,
-            ltr: bool = False, x_left: int | None = None):
+            ltr: bool = False, x_left: int | None = None, span: tuple | None = None):
     """Set seg["he"] (the translation, whatever its language) in the segment's
     box. ltr=True sets a left-to-right translation (e.g. Hebrew -> English):
     lines start at x_left and align "left" is ragged right."""
@@ -495,8 +495,11 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
     if limit_y:  # free paper below the segment may be used when Hebrew runs longer
         bottom_limit = max(bottom_limit, limit_y - 0.45 * pitch)
     if align == "center" and n_src == 1:
-        # a centred one-line heading may grow sideways around its centre
+        # a centred one-line heading may grow sideways around its centre, but
+        # not off the page or into the text beside it (span: the free row)
         grow = (x1 - x0) * 0.6
+        lo, hi = span if span else (x0 - grow, x1 + grow)
+        grow = max(0.0, min(grow, x0 - lo, hi - x1))
         x0, x1 = int(x0 - grow), int(x1 + grow)
         width = x1 - x0
     def extent(y):
@@ -547,7 +550,11 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
         # no more lines than the source had rows: the descenders of the last line
         # may hang where the source's did
         slack = 0.18 * base if len(laid) <= rows else 0.25 * size
-        if not laid or laid[-1][4] + slack <= bottom_limit or size <= 8:
+        # a word wider than its line (a long word in a narrow box) overflows
+        # sideways onto the text beside it: smaller type instead
+        too_wide = any(sum(ww for _, _, ww in l) + sp * (len(l) - 1) > 1.04 * (xr - xl)
+                       for l, _, xl, xr, _ in laid)
+        if not laid or (laid[-1][4] + slack <= bottom_limit and not too_wide) or size <= 8:
             break
         size -= 1
     draw = ImageDraw.Draw(img)
@@ -596,6 +603,25 @@ def text_color(rgb: np.ndarray, seg: dict):
     if c.mean() > 70:  # thin or faint source text: don't let the translation go grey
         c = c * 70 / c.mean()
     return tuple(int(v) for v in c)
+
+
+def row_span(seg, segs, page_w):
+    """(left, right) free span on a segment's rows: up to the nearest text
+    beside it on either side, or the page margin."""
+    x0, y0, x1, y1 = seg["bbox"]
+    gap = 0.012 * page_w
+    lo, hi = 0.03 * page_w, 0.97 * page_w
+    for o in segs:
+        if o is seg:
+            continue
+        ox0, oy0, ox1, oy1 = o["bbox"]
+        if min(y1, oy1) - max(y0, oy0) <= 0.3 * (y1 - y0):
+            continue
+        if ox1 <= x0 + gap:
+            lo = max(lo, ox1 + gap)
+        elif ox0 >= x1 - gap:
+            hi = min(hi, ox0 - gap)
+    return min(lo, x0), max(hi, x1)
 
 
 def room_below(seg, segs, page_h):
@@ -730,8 +756,10 @@ def render_page(image: Path, layout: dict, out: Path, ltr: bool | None = None):
                 typeset_rotated(img, s, colors[s["id"]], ltr)
             continue
         free = s.get("free", s["he"].startswith("**איור"))
+        span = row_span(s, allsegs, rgb.shape[1])
         if ltr:
             xl, align = mirror_alignment_ltr(s, allsegs, rgb.shape[1])
+            xl = max(xl, int(span[0]))  # not over text beside it on the same row
             if s.get("align") == "center":
                 xl, align = s["bbox"][0], "center"
             if opts.get("align") in ("right", "left"):
@@ -740,9 +768,10 @@ def render_page(image: Path, layout: dict, out: Path, ltr: bool | None = None):
                 xl = min(o["bbox"][0] for o in allsegs if abs(o["bbox"][2] - s["bbox"][2]) < tol)
                 align = "left"
             typeset(img, s, colors[s["id"]], room_below(s, allsegs, rgb.shape[0]), s.get("x1"),
-                    align, None if free else obstacles, ltr=True, x_left=xl)
+                    align, None if free else obstacles, ltr=True, x_left=xl, span=span)
             continue
         xr, align = mirror_alignment(s, allsegs, rgb.shape[1])
+        xr = min(xr, int(span[1]))  # not over text beside it on the same row
         if s.get("x1"):
             xr = s["x1"]
         if s.get("align") == "center":
@@ -753,7 +782,7 @@ def render_page(image: Path, layout: dict, out: Path, ltr: bool | None = None):
             xr = max(o["bbox"][2] for o in allsegs if abs(o["bbox"][0] - s["bbox"][0]) < tol)
             align = "right"
         typeset(img, s, colors[s["id"]], room_below(s, allsegs, rgb.shape[0]), xr, align,
-                None if free else obstacles)
+                None if free else obstacles, span=span)
     res = np.array(img)
     res[keep] = rgb[keep]  # handwriting/colour marks back on top
     Image.fromarray(res).save(out, quality=92)
