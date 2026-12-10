@@ -21,7 +21,7 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-IMAGE_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".heic"}
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp"}
 MAX_UNPACKED = 8 * 1024 ** 3      # refuse zips that unpack to more than 8 GB
 MAX_FILES = 20000
 
@@ -171,7 +171,14 @@ class Book:
     def status(self) -> dict:
         w = self.work
         names = lambda d, ext: {p.stem for p in (w / d).glob(ext)} if (w / d).is_dir() else set()
-        layouts, trs, outs = names("layout", "*.json"), names("translations", "*.json"), names("out", "*.jpg")
+        layouts, outs = names("layout", "*.json"), names("out", "*.jpg")
+        trs = set()
+        for st in names("translations", "*.json"):
+            try:
+                if not json.loads((w / "translations" / f"{st}.json").read_text(encoding="utf-8")).get("_partial"):
+                    trs.add(st)
+            except (ValueError, OSError):
+                pass
         n = len(self.info.get("page_files", [])) or len(layouts)
         pdf = self.output_pdf()
         return {"id": self.id, "title": self.title, "pages": n, "extracted": len(layouts),
@@ -252,10 +259,15 @@ class Library:
         page_files = []
         if pkg["pages"]:
             # the extract step turns images upright in place, so it works on copies
+            from PIL import Image
             width = max(3, len(str(len(pkg["pages"]))))
             for i, p in enumerate(pkg["pages"], 1):
-                name = f"p{i:0{width}d}{p.suffix.lower()}"
-                shutil.copy2(p, pages_dir / name)
+                name = f"p{i:0{width}d}.png"
+                if p.suffix.lower() == ".png":
+                    shutil.copy2(p, pages_dir / name)
+                else:
+                    with Image.open(p) as im:
+                        im.convert("RGB").save(pages_dir / name)
                 page_files.append(name)
             book.save_info(input="pages")
         else:

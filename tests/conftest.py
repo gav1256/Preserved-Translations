@@ -80,8 +80,12 @@ class _Fake(BaseHTTPRequestHandler):
         _Fake.requests.append(body)
         user = body["messages"][-1]["content"]
         assert isinstance(user, str), "the model must get text only, never an image"
-        segs = json.loads(user.split("Segments:\n", 1)[1])
-        reply = {s["id"]: "עזרת המקדש הייתה מוקפת חומה." for s in segs if s["kind"] == "text"}
+        req = json.loads(user[user.index("{"):])
+        if "paragraphs" in req:
+            reply = {"translations": {pp["id"]: "עזרת המקדש הייתה מוקפת חומה." for pp in req["paragraphs"]
+                                      if not pp.get("keep")}, "terms": []}
+        else:  # the book profile request
+            reply = {"title": "Test", "genre": "", "subject": "", "style": "", "notes": ""}
         self._send({"id": "x", "object": "chat.completion", "created": 0, "model": body["model"],
                     "choices": [{"index": 0, "finish_reason": "stop",
                                  "message": {"role": "assistant", "content": json.dumps(reply, ensure_ascii=False)}}]})

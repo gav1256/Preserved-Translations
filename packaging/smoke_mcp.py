@@ -12,6 +12,6 @@ async def main(cmd, args):
         await s.initialize()
         names = sorted(t.name for t in (await s.list_tools()).tools)
         print("tools:", ", ".join(names))
-        assert "get_pages_to_translate" in names
+        assert "get_next_page" in names
 
 asyncio.run(main(sys.argv[1], sys.argv[2:]))

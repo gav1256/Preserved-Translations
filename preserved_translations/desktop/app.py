@@ -178,7 +178,8 @@ class SettingsDialog(QDialog):
             "lmstudio": "Start LM Studio's local server (Developer tab → Start server) with a model loaded.",
             "mcp": SUBSCRIPTION_NOTE + "<br><br>Set it up on the “Claude / ChatGPT (MCP)” tab. With this "
                    "choice the app reads and renders the pages; the translating is done from the chat app.",
-            "manual": "Translations are typed or pasted into each page's file in the book's work folder.",
+            "manual": "Each page's request is written to work/requests/<page>.txt in the book's folder; put the "
+                      "answer in work/answers/<page>.json and click Translate again.",
             "anthropic": "Pay-as-you-go key from console.anthropic.com (separate from a Claude.ai membership).",
             "openai": "Pay-as-you-go key from platform.openai.com (separate from a ChatGPT membership).",
             "xai": "Pay-as-you-go key from console.x.ai (separate from SuperGrok / X Premium).",

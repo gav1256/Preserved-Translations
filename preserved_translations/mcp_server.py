@@ -21,7 +21,6 @@ import json
 
 from . import jobs
 from .library import Library
-from .prompt import SYSTEM
 
 try:  # mcp >= 2
     from mcp.server.mcpserver import MCPServer as _Server
@@ -30,14 +29,11 @@ except ImportError:  # mcp 1.x
 
 GUIDE = """Preserved Translations translates scanned books while keeping each page's
 layout. Workflow: list_books -> (read_pages if a book is not read yet) ->
-repeat get_pages_to_translate / save_translation until nothing is left ->
-render_book. Translate only from the segment text you are given; follow the
-instructions returned with the pages exactly, and save each page as soon as it
-is translated. Tell the user the PDF path at the end."""
-
-TEXT_ONLY = ("\nYou do not see the page image: work from the OCR text of each segment, fixing "
-             "obvious OCR errors from context. Use the boxes (x0, y0, x1, y1) to see which "
-             "segments are next to each other.")
+repeat get_next_page / save_page until no page is left -> render_book.
+Pages come in reading order with the context of the pages before, so
+translate them one at a time, in order. Follow the instructions in each
+request exactly, and save each page as soon as it is translated. Tell the
+user the PDF path at the end."""
 
 
 def build(library: Library | None = None, remote: bool = False) -> _Server:
@@ -76,35 +72,32 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         return json.dumps(b.status(), ensure_ascii=False)
 
     @server.tool()
-    def get_pages_to_translate(book_id: str, count: int = 1) -> str:
-        """The next untranslated pages of a book, as text: for each page its id and
-        its OCR segments (id, kind, box, text), plus the translation instructions.
-        Answer each page with save_translation."""
+    def get_next_page(book_id: str) -> str:
+        """The next page to translate, as a text request: translation instructions,
+        what the book is, its glossary, the paragraphs just before (already
+        translated) and the paragraphs of this page. Translate them and send the
+        JSON object the instructions ask for with save_page."""
         b = lib.get(book_id)
-        todo = jobs.pages_to_translate(b)
-        if not todo:
-            st = b.status()
-            if st["extracted"] == 0:
-                return "This book has not been read yet: call read_pages first."
+        if not b.status()["extracted"]:
+            return "This book has not been read yet: call read_pages first."
+        nxt = jobs.next_request(b)
+        if nxt is None:
             return "All pages are translated. Call render_book."
-        tgt = b.info.get("target", "Hebrew")
-        src = "Hebrew" if b.info.get("language") == "he" else "English"
-        pages = [{"page": p, "segments": jobs.page_segments(b, p)} for p in todo[:max(1, min(count, 5))]]
-        return json.dumps({
-            "book": b.title, "pages_left": len(todo),
-            "instructions": SYSTEM.format(src=src, tgt=tgt) + TEXT_ONLY +
-            "\nCall save_translation once per page with that JSON object.",
-            "pages": pages,
-        }, ensure_ascii=False)
+        return (f"Book: {b.title}. Page {nxt['page']} ({nxt['pages_left']} pages left).\n"
+                "Reply by calling save_page with this page id and ONLY the JSON object "
+                "described below.\n\n" + nxt["request"])
 
     @server.tool()
-    def save_translation(book_id: str, page: str, translation: dict) -> str:
-        """Store the translation of one page: a JSON object mapping segment id to the
-        translated text, or to {"he": text, "merge": [ids]} as the instructions say."""
+    def save_page(book_id: str, page: str, answer: str) -> str:
+        """Store the translation of one page: the JSON object (as text) that the
+        request from get_next_page asks for. Then call get_next_page again."""
         b = lib.get(book_id)
-        n = jobs.save_translation(b, page, translation)
+        ok = jobs.save_answer(b, page, answer)
         left = len(jobs.pages_to_translate(b))
-        return f"Saved {n} segments for {page}. {left} pages left."
+        if not ok:
+            return (f"Page {page} is not complete: some paragraphs had no translation. "
+                    "Call get_next_page to see what is still needed.")
+        return f"Saved page {page}. {left} pages left." + (" Call render_book." if not left else "")
 
     @server.tool()
     def render_book(book_id: str) -> str:

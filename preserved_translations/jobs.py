@@ -59,14 +59,25 @@ def check_setup(tesseract: str | None = None) -> list[str]:
     return problems
 
 
+def languages(book: Book) -> tuple[str, str]:
+    """(source, target) language names for the pipeline."""
+    info = book.info
+    src = {"he": "Hebrew", "en": "English"}.get(info.get("language", ""), "English")
+    return src, info.get("target") or ("English" if src == "Hebrew" else "Hebrew")
+
+
 def extract_book(book: Book, dpi: int | None = None, langs: str = "eng+heb") -> list[Path]:
-    """OCR + layout for every page not read yet. Pages from Sefer Scanner are
-    already flat single pages, so they are not split at a fold or dewarped again."""
+    """OCR + layout (reading order, paragraphs) for every page not read yet.
+    Pages from Sefer Scanner are already flat single pages, so they are not
+    split at a fold or dewarped again. A PDF's own text layer (vFlat and
+    other scanner apps) is then checked against our OCR."""
     from . import extract as ex
     info = book.info
+    src, tgt = languages(book)
     if not info.get("pages_are_single"):
-        out = ex.extract(book.inputs(), book.work, dpi or min(300, info.get("dpi", 200)), langs)
-        if info.get("text_layer"):  # e.g. a vFlat PDF: check its OCR against ours
+        out = ex.extract(book.inputs(), book.work, dpi or min(300, info.get("dpi", 200)), langs,
+                         source=src, target=tgt)
+        if info.get("text_layer"):
             from .textlayer import apply_to_work
             for pdf in book.inputs():
                 if pdf.suffix.lower() == ".pdf":
@@ -77,28 +88,30 @@ def extract_book(book: Book, dpi: int | None = None, langs: str = "eng+heb") -> 
         return out
     layout_dir = book.work / "layout"
     layout_dir.mkdir(parents=True, exist_ok=True)
+    keep = "heb" if tgt == "Hebrew" else ""
     out = []
     for img in book.inputs():
         lp = layout_dir / (img.stem + ".json")
         if not lp.exists():
             ex.upright(img)
-            data = ex.analyse_v2(img, langs, gutter=0)  # 0 = one page, no fold
+            data = ex.analyse_v3(img, langs, gutter=0, source=src, target=tgt, keep_lang=keep)  # 0 = no fold
             data["curl"] = []
             data["source"] = img.name
             lp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
             print(f"extracted {img.name}: {len(data['segments'])} segments", flush=True)
         out.append(lp)
+    links = ex.write_links(book.work)
+    print(f"{len(links)} paragraphs run on to the next page", flush=True)
     return out
 
 
 def translate_book(book: Book, provider: str, **kw) -> list[str]:
-    """Translates every page that has no translation yet; returns pages still missing."""
+    """Translates every page that has no translation yet, in reading order
+    (with the book profile, glossary and paragraph context); returns pages
+    still missing."""
     from .translate import translate
-    if provider not in ("manual",):
-        kw.setdefault("tgt", book.info.get("target", "Hebrew"))
-    else:
-        kw = {}
-    return translate(book.work, provider, **kw)
+    src, tgt = languages(book)
+    return translate(book.work, provider, src=src, tgt=tgt, notes=book.info.get("notes", ""), **kw)
 
 
 def render_book(book: Book) -> Path:
@@ -114,33 +127,38 @@ def render_book(book: Book) -> Path:
 
 
 def pages_to_translate(book: Book) -> list[str]:
-    w = book.work
-    have = {p.stem for p in (w / "translations").glob("*.json")} if (w / "translations").is_dir() else set()
-    return [p.stem for p in sorted((w / "layout").glob("*.json")) if p.stem not in have]
+    from .translate import is_done
+    return [p.stem for p in sorted((book.work / "layout").glob("*.json")) if not is_done(book.work, p.stem)]
 
 
-def page_segments(book: Book, page: str) -> list[dict]:
-    """The text the model translates for one page: segment id, kind, box and OCR text."""
-    from .prompt import user_payload
-    lp = book.work / "layout" / f"{page}.json"
-    if not lp.exists():
-        raise KeyError(f"page {page!r} has not been read yet")
-    return user_payload(json.loads(lp.read_text(encoding="utf-8")))
+def next_request(book: Book) -> dict | None:
+    """For a chat app doing the translating (MCP): the request text for the
+    next page, exactly what an API model would get (instructions, book
+    profile, glossary, context and paragraphs). None when all are done."""
+    import contextlib
+    import io
+    with contextlib.redirect_stdout(io.StringIO()):
+        missing = translate_book(book, "manual")
+    if not missing:
+        return None
+    page = missing[0]
+    req = book.work / "requests" / f"{page}.txt"
+    return {"page": page, "pages_left": len(missing), "request": req.read_text(encoding="utf-8")}
 
 
-def save_translation(book: Book, page: str, translation: dict) -> int:
-    """Stores a page's translation after checking it names only real segments."""
-    lp = book.work / "layout" / f"{page}.json"
-    if not lp.exists():
-        raise KeyError(f"page {page!r} has not been read yet")
-    ids = {s["id"] for s in json.loads(lp.read_text(encoding="utf-8"))["segments"]}
-    bad = [k for k in translation if k not in ids and not k.startswith(("_", "+"))]
-    if bad:
-        raise ValueError(f"unknown segment ids for page {page}: {', '.join(bad[:10])}")
-    for k, v in translation.items():
-        if isinstance(v, dict) and any(m not in ids for m in v.get("merge", [])):
-            raise ValueError(f"segment {k} merges an unknown segment id")
-    out = book.work / "translations"
-    out.mkdir(parents=True, exist_ok=True)
-    (out / f"{page}.json").write_text(json.dumps(translation, ensure_ascii=False, indent=1), encoding="utf-8")
-    return len(translation)
+def save_answer(book: Book, page: str, answer: str) -> bool:
+    """Stores a chat app's answer for one page and lets the translate step
+    take it in. True when the page is now translated."""
+    import contextlib
+    import io
+    from .providers import parse_json_object
+    from .translate import is_done
+    if not (book.work / "layout" / f"{page}.json").exists():
+        raise KeyError(f"no page {page!r} in this book")
+    parse_json_object(answer)  # refuse anything that is not the JSON object asked for
+    ans = book.work / "answers"
+    ans.mkdir(parents=True, exist_ok=True)
+    (ans / f"{page}.json").write_text(answer, encoding="utf-8")
+    with contextlib.redirect_stdout(io.StringIO()):
+        translate_book(book, "manual")
+    return is_done(book.work, page)

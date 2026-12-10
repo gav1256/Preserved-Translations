@@ -21,8 +21,8 @@ def test_mcp_round_trip(tmp_path, package):
         async with stdio_client(params) as (r, w), ClientSession(r, w) as s:
             await s.initialize()
             names = {t.name for t in (await s.list_tools()).tools}
-            assert {"list_books", "import_book", "read_pages", "get_pages_to_translate",
-                    "save_translation", "render_book"} <= names
+            assert {"list_books", "import_book", "read_pages", "get_next_page",
+                    "save_page", "render_book"} <= names
 
             async def call(name, **args):
                 res = await s.call_tool(name, args)
@@ -32,14 +32,18 @@ def test_mcp_round_trip(tmp_path, package):
             book = json.loads(await call("import_book", path=str(package)))
             await call("read_pages", book_id=book["id"])
             while True:
-                text = await call("get_pages_to_translate", book_id=book["id"], count=5)
+                text = await call("get_next_page", book_id=book["id"])
                 if text.startswith("All pages"):
                     break
-                data = json.loads(text)
-                assert "Hebrew" in data["instructions"] and "image" not in json.dumps(data["pages"])
-                for pg in data["pages"]:
-                    tr = {sg["id"]: "שלום עולם" for sg in pg["segments"] if sg["kind"] == "text"}
-                    await call("save_translation", book_id=book["id"], page=pg["page"], translation=tr)
+                page = text.split("Page ", 1)[1].split(" ", 1)[0]
+                assert "SYSTEM:" in text
+                req = json.loads(text.split("USER:\n", 1)[1])
+                assert req["paragraphs"]
+                answer = {"translations": {pp["id"]: "שלום עולם" for pp in req["paragraphs"]
+                                           if not pp.get("keep")}, "terms": []}
+                msg = await call("save_page", book_id=book["id"], page=page,
+                                 answer=json.dumps(answer, ensure_ascii=False))
+                assert msg.startswith("Saved"), msg
             out = await call("render_book", book_id=book["id"])
             assert out.startswith("Wrote ") and out.endswith(".pdf")
             st = json.loads(await call("list_books"))[0]

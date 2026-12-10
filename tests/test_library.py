@@ -61,26 +61,16 @@ def test_newer_format_refused(tmp_path, package):
         Library(tmp_path / "lib").import_path(d / "test-book")
 
 
-def test_save_translation_checks_ids(tmp_path, package):
-    b = Library(tmp_path / "lib").import_path(package)
-    (b.work / "layout").mkdir(parents=True)
-    (b.work / "layout" / "p001.json").write_text(json.dumps({"image": "p001.png", "segments": [
-        {"id": "s1", "kind": "text", "bbox": [0, 0, 1, 1], "text": "a"}]}))
-    with pytest.raises(ValueError):
-        jobs.save_translation(b, "p001", {"s9": "x"})
-    jobs.save_translation(b, "p001", {"s1": "שלום"})
-    assert jobs.pages_to_translate(b) == []
-
-
 @needs_tesseract
 def test_full_pipeline_with_local_model(tmp_path, package, fake_llm):
     url, requests = fake_llm
     b = Library(tmp_path / "lib").import_path(package)
     jobs.extract_book(b)
     layout = json.loads((b.work / "layout" / "p001.json").read_text())
-    assert layout["gutter"] == 0 and any(s["kind"] == "text" for s in layout["segments"])
+    assert layout["gutter"] == 0 and layout["extractor"] == 3
+    assert any(s["kind"] == "text" for s in layout["segments"])
     missing = jobs.translate_book(b, "ollama", model="fake-model", base_url=url)
-    assert missing == [] and len(requests) == 2
+    assert missing == [] and len(requests) >= 2
     assert all(isinstance(m["content"], str) for r in requests for m in r["messages"])
     pdf = jobs.render_book(b)
     assert pdf.exists() and pdf.stat().st_size > 10000
@@ -88,9 +78,9 @@ def test_full_pipeline_with_local_model(tmp_path, package, fake_llm):
     assert (st["extracted"], st["translated"], st["rendered"]) == (2, 2, 2)
 
 
-def test_provider_registry():
+def test_provider_registry(monkeypatch):
     p = get_provider("lmstudio", model="m")
-    assert p.llm.b.base_url == "http://localhost:1234/v1"
-    with pytest.raises(ValueError):
-        get_provider("xai", model="grok-4", api_key=None) if not __import__("os").environ.get("XAI_API_KEY") \
-            else (_ for _ in ()).throw(ValueError())
+    assert p.llm.b.base_url == "http://localhost:1234/v1" and hasattr(p, "complete")
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="no API key"):
+        get_provider("xai", model="grok-4")

@@ -25,8 +25,9 @@ lives somewhere unusual, set its path in Settings → Folders.
 1. **Import book…** (or drop files on the window): a Sefer Scanner `.zip`, a
    PDF, or page images. See [BOOK-PACKAGE.md](BOOK-PACKAGE.md).
 2. **Read pages (OCR)**: our OCR and layout step finds every text block.
-3. **Translate**: only the *text* of each block goes to the model, never the
-   page image. The model's answer is checked against the block ids.
+3. **Translate**: only the *text* goes to the model, never the page image:
+   whole paragraphs in reading order, with what the book is, its glossary and
+   the paragraphs around them (see the translate step in the README).
 4. **Make translated PDF**: the translation is typeset back into each page.
 
 **vFlat and other scanner apps.** Import a vFlat export as it comes: a PDF
@@ -56,7 +57,7 @@ files are in `Documents/Preserved Translations/<book>/`.
 | Local model: Ollama / LM Studio | the program running with a model loaded | free and private; nothing leaves the computer. Small models translate Hebrew much worse; use the largest your computer runs |
 | Other OpenAI-compatible server | its address | e.g. llama.cpp server, vLLM, a company gateway |
 | Claude or ChatGPT desktop app (MCP) | your Claude or ChatGPT membership | see below |
-| By hand | nothing | edit `work/translations/*.json` |
+| By hand | nothing | answer `work/requests/<page>.txt` in `work/answers/<page>.json` |
 
 API keys are kept in the system keychain (Keychain on Mac, Credential
 Manager on Windows), never in a settings file. "Test connection" lists the
@@ -99,6 +100,7 @@ tool always continues from the first untranslated page.
 
 ## MCP tools
 
-`list_books`, `import_book` (local only), `read_pages`,
-`get_pages_to_translate` (text of up to 5 pages plus the instructions),
-`save_translation` (checked against the page's segment ids), `render_book`.
+`list_books`, `import_book` (local only), `read_pages`, `get_next_page`
+(the same text request an API model would get for the next page:
+instructions, book profile, glossary, context, paragraphs), `save_page` (the
+JSON answer; checked, then taken in by the translate step), `render_book`.
