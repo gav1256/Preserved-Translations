@@ -121,6 +121,45 @@ each page of a spread separately, after dewarping.
   a word-level rule, so a line is translated when it has confident real
   English words, and kept when the "English" is Hebrew misread as Latin.
 
+### 2b. Reading order, paragraphs and pages that run on (extractor 3)
+
+The translator gets text only, so the reading order, the paragraph breaks and
+the joins across columns and pages are all worked out here, from the ink:
+
+* **Lines**: letters are smeared into line pieces; a gap is bridged when the
+  lines above and below have letters in it (a word space) and not when the
+  white runs down the page (a gutter). Lines stuck together by ascenders are
+  cut at the white between them; a line box that still holds two rows (a
+  drop capital) has its words read row by row.
+* **Noise**: only the paper is read (a mask of the bright, colourless page,
+  so a wooden table or a hand adds nothing), faint marks are dropped
+  (show-through, the shadow of the next page), and so are long thin upright
+  strokes (page edges, rules) that would tie columns together.
+* **Streams**: blocks are grouped by type size. On a Talmud page the block
+  with the most lines that has smaller-type blocks on both sides is the
+  central text; the blocks beside it are the commentaries (by side), narrow
+  outer columns are margin notes. Each stream is read and translated on its
+  own.
+* **Order**: Breuel's two rules [17] in the book's direction: a block comes
+  before one below it that it overlaps, and before one wholly after it in
+  the reading direction unless something below spans both.
+* **Paragraphs**: a break after a short last line, before an indented,
+  centred or spaced line, after a closing `:` in Hebrew. Indents and short
+  lines are measured against the lines around them, so ragged pages and
+  slanted photos do not break every line.
+* **Running on**: the last paragraph of a stream runs on if its last line is
+  full and has no closing stop; it is joined to the first paragraph of the
+  stream of the same type size on the next page (the other side for a
+  commentary), unless that one is indented or a heading.
+
+Tested on the seven sample photos (Hebrew single pages and spreads, the
+Sukkah daf, Sefer HaMakneh) and pages of the English sample book. Known
+limits: the fold of a spread photographed at an angle with a dark spine is
+often not found (each page is then read as part of one wide page; scanning
+single pages, as the scanner app does, avoids this); Rashi script is read
+poorly by tesseract's Hebrew model, and the DictaRashi model cannot be
+downloaded in this sandbox (`--tessdata-dir` takes it where it can).
+
 ### 3. Text recognition
 
 * **Tesseract** `eng+heb` (in use). Known weak spots, all seen on the sample:
@@ -198,3 +237,4 @@ each page of a spread separately, after dewarping.
 14. MinerU2.5. https://arxiv.org/pdf/2509.22186
 15. DictaRashi: a state-of-the-art OCR model for Rashi script. https://arxiv.org/pdf/2611.29760
 16. LaMa: Resolution-robust large mask inpainting with Fourier convolutions. https://github.com/advimman/lama
+17. T. M. Breuel, "Two geometric algorithms for layout analysis", Document Analysis Systems V (DAS 2002), LNCS 2423.

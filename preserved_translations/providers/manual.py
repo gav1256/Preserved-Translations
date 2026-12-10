@@ -1,12 +1,22 @@
-"""No API: translations are written by hand (or by Claude in a chat) into
-work/translations/<page>.json, following prompt.SYSTEM. This provider only
-reports which pages still need one."""
+"""No API: each request is written to work/requests/<page>.txt (the same
+system prompt and text an API model would get), and the answer is read from
+work/answers/<page>.json once a person, or Claude in a chat, has written it."""
+from __future__ import annotations
+
 from pathlib import Path
 
 
 class ManualProvider:
-    def __init__(self, **_):
-        pass
+    """complete() returns the answer file's text, or None when there is none yet."""
 
-    def translate(self, image: Path, layout: dict) -> dict | None:
-        return None
+    def __init__(self, work: Path | None = None, **_):
+        self.work = work
+
+    def complete(self, system: str, user: str, name: str = "request") -> str | None:
+        req = self.work / "requests"
+        ans = self.work / "answers"
+        req.mkdir(parents=True, exist_ok=True)
+        ans.mkdir(parents=True, exist_ok=True)
+        (req / f"{name}.txt").write_text("SYSTEM:\n" + system + "\n\nUSER:\n" + user)
+        a = ans / f"{name}.json"
+        return a.read_text() if a.exists() else None

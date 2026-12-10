@@ -1,27 +1,17 @@
-"""Claude (Anthropic API). Needs ANTHROPIC_API_KEY, or `ant auth login`."""
-from __future__ import annotations
+"""Claude (Anthropic API). Needs `ant auth login`, or ANTHROPIC_API_KEY.
 
-import json
-from pathlib import Path
+Text only: the program sends the OCR text it extracted, never page images."""
+from __future__ import annotations
 
 import anthropic
 
-from ..prompt import SYSTEM, user_payload
-from . import parse_json_object
-from .images import page_jpeg_b64, scale_for
-
 
 class AnthropicProvider:
-    def __init__(self, model: str = "claude-opus-5-5", src: str = "English", tgt: str = "Hebrew",
-                 effort: str = "high"):
+    def __init__(self, model: str = "claude-opus-5-5", effort: str = "high", **_):
         self.client = anthropic.Anthropic()
-        self.model, self.src, self.tgt, self.effort = model, src, tgt, effort
+        self.model, self.effort = model, effort
 
-    def translate(self, image: Path, layout: dict) -> dict:
-        k = scale_for(image)
-        segs = user_payload(layout)
-        for s in segs:  # boxes in the coordinates of the image we send
-            s["bbox"] = [int(v * k) for v in s["bbox"]]
+    def complete(self, system: str, user: str) -> str:
         with self.client.beta.messages.stream(
             model=self.model,
             max_tokens=64000,
@@ -29,15 +19,13 @@ class AnthropicProvider:
             fallbacks="default",  # if a request is declined, the API retries on a fallback model
             thinking={"type": "adaptive"},
             output_config={"effort": self.effort},
-            system=SYSTEM.format(src=self.src, tgt=self.tgt),
-            messages=[{"role": "user", "content": [
-                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
-                                             "data": page_jpeg_b64(image)}},
-                {"type": "text", "text": "Segments:\n" + json.dumps(segs, ensure_ascii=False)},
-            ]}],
+            # the instructions are the same for every page: cache them
+            system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+            messages=[{"role": "user", "content": user}],
         ) as stream:
             msg = stream.get_final_message()
         if msg.stop_reason == "refusal":
-            raise RuntimeError(f"translation declined for {image.name}: {msg.stop_details}")
-        text = "".join(b.text for b in msg.content if b.type == "text")
-        return parse_json_object(text)
+            raise RuntimeError(f"translation declined: {msg.stop_details}")
+        if msg.stop_reason == "max_tokens":
+            raise RuntimeError("reply was cut off at max_tokens: translate fewer paragraphs per request")
+        return "".join(b.text for b in msg.content if b.type == "text")
