@@ -779,11 +779,15 @@ def render_page(image: Path, layout: dict, out: Path, ltr: bool | None = None):
             pad = int(0.15 * ln["height"])
             yield max(0, b - pad), min(H, d + pad), max(0, a - pad), min(W, c + pad)
 
-    for sg in allsegs:
+    # a segment that is only erased (an empty translation: OCR noise, or a
+    # piece merged into another segment, whose lines that one now carries)
+    # leaves no text behind, so it holds no room
+    holders = [sg for sg in allsegs if sg.get("he") != "" and not sg.get("lines_merged_into")]
+    for sg in holders:
         for b, d, a, c in line_boxes(sg):
             pending[b:d, a:c] += 1
     drawn_mask = np.zeros((H, W), bool)
-    counted = {id(sg) for sg in allsegs}
+    counted = {id(sg) for sg in holders}
 
     def blocked_for(sg, free):
         own = np.zeros((H, W), np.uint8)
@@ -831,8 +835,10 @@ def render_page(image: Path, layout: dict, out: Path, ltr: bool | None = None):
             tol = 0.02 * rgb.shape[1]
             xr = max(o["bbox"][2] for o in allsegs if abs(o["bbox"][0] - s["bbox"][0]) < tol)
             align = "right"
+        # Hebrew keeps the plain obstacle mask: steering round pending text
+        # moved Hebrew lines down onto the verses below on the sample pages
         done(s, typeset(img, s, colors[s["id"]], room_below(s, allsegs, rgb.shape[0]), xr, align,
-                        blocked_for(s, free), span=span))
+                        None if free else obstacles, span=span))
     res = np.array(img)
     res[keep] = rgb[keep]  # handwriting/colour marks back on top
     Image.fromarray(res).save(out, quality=92)
