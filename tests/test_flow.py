@@ -222,3 +222,68 @@ def test_lone_line_across_the_gutter_starts_a_new_paragraph():
     head = flow.Block([ln(0, 100, 500, "דדד ההה ווו")])
     paras = flow.paragraphs([right, head], "rtl", (":",))
     assert len(paras) == 2
+
+
+def test_columns_with_short_lines_beside_the_gutter_stay_apart():
+    """Two columns whose lines next to the gutter are mostly short last lines
+    of paragraphs: few rows near the gutter have text on both sides, so the
+    ink test looks further up and down before it calls the white a word
+    space, and the page-wide gutter cuts what is left."""
+    ink = np.zeros((1400, 1100), np.uint8)
+    # right column: every other line short (ends far from the gutter)
+    column(ink, 600, 1000, 100, 24, short=tuple(range(0, 24, 2)))
+    column(ink, 100, 550, 100, 24)
+    lines, _, _ = flow.find_lines(ink)
+    assert not [l.bbox for l in lines if l.bbox[0] < 540 and l.bbox[2] > 610]
+
+
+def test_page_gutter_cuts_the_top_row_of_two_columns():
+    """The first row of two columns right under a running head: the head
+    runs across the gutter, so only the white running down the page shows
+    the gutter there."""
+    ink = np.zeros((1400, 1100), np.uint8)
+    ink[40:60, 300:800] = 255  # head across the middle
+    for x0, x1 in ((560, 1000), (100, 520)):
+        column(ink, x0, x1, 100, 28)
+    lines, _, xh = flow.find_lines(ink)
+    gutters = flow.page_gutters(ink, [l.bbox for l in lines], PITCH, xh)
+    assert gutters and 515 <= gutters[0][0] and gutters[0][1] <= 565
+    assert not [l.bbox for l in lines if l.bbox[1] > 90 and l.bbox[0] < 500 and l.bbox[2] > 580]
+
+
+def test_a_letter_a_word_space_from_its_line_joins_it():
+    """A bold seif letter at the start of a line, a word space from the rest:
+    a piece that narrow is never a column of its own."""
+    ink = np.zeros((1400, 1100), np.uint8)
+    column(ink, 100, 1000, 100, 20)
+    for i in (3, 9, 15):  # the line starts with a lone letter, then a space
+        y = 100 + i * PITCH
+        ink[y:y + XH + 4, 100:1000] = 0
+        ink[y:y + XH, 970:1000] = 255
+        draw_line(ink, 100, 958, y)
+    lines, _, _ = flow.find_lines(ink)
+    assert not [l.bbox for l in lines if l.bbox[2] - l.bbox[0] < 60]
+
+
+def test_chapter_title_under_the_head_row_is_not_a_running_head():
+    """A running head, then a chapter title in larger type, then the text:
+    the head row is the head; the title is a heading of the text."""
+    ink = np.zeros((1400, 1100), np.uint8)
+    ink[40:58, 400:700] = 255                  # running head
+    ink[110:150, 420:680] = 255                # title, twice the letter height
+    column(ink, 100, 1000, 200, 24)
+    r = analyse(ink)
+    roles = {s["role"] for s in r["paragraphs"] if s.get("role")}
+    heads = [s for p in r["paragraphs"] if p.get("role") == "head" for s in p["segs"]]
+    assert all(s["bbox"][1] < 100 for s in heads) and heads
+    titles = [s for s in r["segments"] if 100 < s["bbox"][1] < 160]
+    assert titles and titles[0]["role"] == "heading", roles
+
+
+def test_portrait_image_is_one_page():
+    from PIL import Image
+    from preserved_translations import preprocess
+    im = np.full((1600, 1100, 3), 255, np.uint8)
+    im[100:1500, 100:500] = 0    # two columns of "text", a blank down the middle
+    im[100:1500, 600:1000] = 0
+    assert preprocess.find_gutter(Image.fromarray(im)) is None

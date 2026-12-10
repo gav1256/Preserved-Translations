@@ -151,7 +151,14 @@ def _is_column_gap(ink: np.ndarray, a: int, b: int, y0: int, y1: int, pitch: flo
     left = ink[r0:r1, max(0, a - m):a].any(1)
     right = ink[r0:r1, b:min(W, b + m)].any(1)
     rows = left & right
-    if rows.sum() < 1.5 * pitch or b - a < 2:
+    if b - a < 2:
+        return False
+    if rows.sum() < 1.5 * pitch:
+        # too few lines nearby with text on both sides (short last lines of
+        # paragraphs leave one side bare): look further up and down before
+        # calling it a word space
+        if reach < 12:
+            return _is_column_gap(ink, a, b, y0, y1, pitch, reach * 2.5)
         return False
     mid = ink[r0:r1, a:b][rows] > 0
     frac = mid.mean(0)
@@ -307,7 +314,12 @@ def _join(boxes: list[list[int]], pitch: float, is_gutter) -> list[list[int]]:
                 gap = o[0] - cur[2]
                 if vov < 0.5 * hmin or hmax > 2.6 * hmin or gap > 6 * hmax:
                     continue
-                if gap > 0.4 * hmax and is_gutter(cur, o):
+                # a piece of a letter or two (a bold seif letter, a lone
+                # word) a word space from the rest is never a column of its own
+                # (same type size, and no more than a wide word space apart)
+                narrow = (min(cur[2] - cur[0], o[2] - o[0]) < 2.5 * hmax and gap < 0.5 * pitch
+                          and vov > 0.8 * hmin)
+                if gap > 0.4 * hmax and not narrow and is_gutter(cur, o):
                     # a gutter: pieces further along lie beyond it too
                     break
                 cur = [min(cur[0], o[0]), min(cur[1], o[1]), max(cur[2], o[2]), max(cur[3], o[3])]
@@ -317,6 +329,114 @@ def _join(boxes: list[list[int]], pitch: float, is_gutter) -> list[list[int]]:
             out.append(cur)
         boxes = out
     return boxes
+
+
+def page_gutters(ink: np.ndarray, boxes: list[list[int]], pitch: float, xh: float) -> list[tuple]:
+    """White channels that run down a good part of the page between text on
+    both sides: (x0, x1, y0, y1) of each. Judged over long stretches of the
+    page at once, so the first and last rows of two columns (where a head
+    or a full-width heading over them leaves the line-by-line test too
+    little to go by) are cut like the rest. The page is looked at in bands;
+    a channel must line up through bands covering a third of the text."""
+    wide = [b for b in boxes if b[2] - b[0] > 6 * xh]
+    if len(wide) < 6:
+        return []
+    H, W = ink.shape
+    top, bot = min(b[1] for b in wide), max(b[3] for b in wide)
+    n_bands = 9
+    edges = np.linspace(top, bot, n_bands + 1).astype(int)
+    k = max(1, int(0.15 * pitch))
+    m = int(3 * pitch)
+    runs_per_band = []
+    for y0, y1 in zip(edges, edges[1:]):
+        band = ink[y0:y1]
+        rows = band.any(1)
+        runs = []
+        if rows.sum() >= 0.25 * (y1 - y0):  # (a band with text in it)
+            frac = np.convolve((band[rows] > 0).mean(0), np.ones(k) / k, "same")
+            white = frac < 0.03
+            x = 0
+            while x < W:
+                if not white[x]:
+                    x += 1
+                    continue
+                a = x
+                while x < W and white[x]:
+                    x += 1
+                if x - a >= 0.8 * xh and a > 2 * xh and x < W - 2 * xh:
+                    # text on both sides in this band
+                    l = band[rows][:, max(0, a - m):a].any(1)
+                    r = band[rows][:, x:min(W, x + m)].any(1)
+                    if (l & r).sum() >= 0.15 * (y1 - y0):
+                        runs.append((a, x))
+        runs_per_band.append(runs)
+    out = []
+    used = set()
+    for i in range(n_bands):
+        for j, (a, b) in enumerate(runs_per_band[i]):
+            if (i, j) in used:
+                continue
+            chain, ca, cb = [i], a, b
+            missed = 0
+            for i2 in range(i + 1, n_bands):
+                nxt = [(j2, r) for j2, r in enumerate(runs_per_band[i2])
+                       if (i2, j2) not in used and min(cb, r[1]) - max(ca, r[0]) >= 0.5 * xh]
+                if not nxt:
+                    # one band may miss it (a heading across both columns)
+                    missed += 1
+                    if missed > 1:
+                        break
+                    continue
+                missed = 0
+                j2, r = max(nxt, key=lambda t: min(cb, t[1][1]) - max(ca, t[1][0]))
+                used.add((i2, j2))
+                ca, cb = max(ca, r[0]), min(cb, r[1])
+                chain.append(i2)
+            if len(chain) >= 3:
+                # a band at either end may hold the gutter's first or last
+                # rows under a head or over a foot that crosses it: take it
+                # in (cut_at_gutters still cuts only lines with no ink there)
+                out.append((ca, cb, int(edges[max(0, chain[0] - 1)]), int(edges[min(n_bands, chain[-1] + 2)])))
+    return out
+
+
+def cut_at_gutters(boxes: list[list[int]], ink: np.ndarray, pitch: float, xh: float) -> list[list[int]]:
+    """Cut every line that runs across a page gutter (page_gutters) where it
+    has no ink of its own in the gutter: two lines of two columns read as
+    one. A line with letters in the gutter (a heading set across both
+    columns) is left whole."""
+    gutters = page_gutters(ink, boxes, pitch, xh)
+    if not gutters:
+        return boxes
+    # the outer edges of the columns beside each gutter: a line of the
+    # columns starts or ends at one of them; a heading centred over both
+    # columns does neither, and stays whole
+    outer = {}
+    for a, b, y0, y1 in gutters:
+        near = [o for o in boxes if y0 <= (o[1] + o[3]) / 2 <= y1]
+        ls = [o[0] for o in near if o[2] <= a + 2]
+        rs = [o[2] for o in near if o[0] >= b - 2]
+        outer[(a, b)] = (np.percentile(ls, 10) if ls else None, np.percentile(rs, 90) if rs else None)
+    out = []
+    for bx in boxes:
+        parts = [bx]
+        for a, b, y0, y1 in gutters:
+            c0, c1 = outer[(a, b)]
+            nxt = []
+            for p in parts:
+                cy = (p[1] + p[3]) / 2
+                at_edge = (c0 is not None and abs(p[0] - c0) < 2 * pitch) or \
+                          (c1 is not None and abs(p[2] - c1) < 2 * pitch)
+                if p[0] < a and p[2] > b and y0 <= cy <= y1 and at_edge and not ink[p[1]:p[3], a:b].any():
+                    for q0, q1 in ((p[0], a), (b, p[2])):
+                        cols = np.nonzero(ink[p[1]:p[3], q0:q1].any(0))[0]
+                        if len(cols):
+                            nxt.append([q0 + int(cols[0]), p[1], q0 + int(cols[-1]) + 1, p[3]])
+                else:
+                    nxt.append(p)
+            parts = nxt
+        out += parts
+    return out
 
 
 def clean_ink(ink: np.ndarray, gray: np.ndarray) -> np.ndarray:
@@ -390,6 +510,7 @@ def find_lines(ink: np.ndarray, xh: float | None = None) -> tuple[list[Line], li
             boxes.append(b)
     boxes = [b for b in boxes if b[2] - b[0] >= 1.2 * xh and b[3] - b[1] < 4 * pitch]
     boxes = join_pieces(boxes, pitch, ink)
+    boxes = cut_at_gutters(boxes, ink, pitch, xh)
     lines = [Line(b, L.body_height(ink, b), b[3] - b[1]) for b in boxes]
     lines.sort(key=lambda l: (l.bbox[1], l.bbox[0]))
     return lines, rules, xh
@@ -502,16 +623,34 @@ def _levels(blocks: list[Block]) -> list[float]:
 
 
 def mark_head_foot(blocks: list[Block], H: int) -> None:
+    """Running head: short blocks above the text near the top of the page;
+    foot: one line under it near the bottom. Not a head, though above the
+    first block of three lines: the first line of a column (it sits a line
+    space over the column and runs its width), or a heading in larger type
+    under the head row (a chapter's title at the top of its first page)."""
     body = [b for b in blocks if len(b.lines) >= 3]
     if not body:
         return
     top = min(b.bbox[1] for b in body)
     bot = max(b.bbox[3] for b in body)
+    size = float(np.median([l.body for b in body for l in b.lines]))
+    cands = [b for b in blocks if len(b.lines) <= 2 and b.bbox[3] <= top + 2 and b.bbox[1] < 0.15 * H]
+    row0 = min((b.bbox[1] for b in cands), default=0)
     for b in blocks:
         if len(b.lines) > 2:
             continue
         x0, y0, x1, y1 = b.bbox
-        if y1 <= top + 2 and y0 < 0.15 * H:
+        if b in cands:
+            first_row = y0 <= row0 + 1.2 * (y1 - y0)
+            if not first_row and b.size > 1.15 * size:
+                continue  # a heading, below the head row
+            under = [o for o in body if o.bbox[1] >= y1 - 2 and _ov(x0, x1, *o.edges()) > 0.5 * (x1 - x0)]
+            if under and not first_row:
+                u = min(under, key=lambda o: o.bbox[1])
+                c0, c1 = u.edges()
+                gap = u.bbox[1] - y1
+                if gap < 1.2 * u.pitch and (x1 - x0) > 0.7 * (c1 - c0) and 0.8 < b.size / u.size < 1.25:
+                    continue  # the first line of that column
             b.role = "head"
         elif y0 >= bot - 2 and y1 > 0.85 * H and len(b.lines) == 1:
             b.role = "foot"
@@ -535,8 +674,14 @@ def talmud_streams(body: list[Block]) -> bool:
         _, my0, _, my1 = m.bbox
         mx0, mx1 = ex[id(m)]
         tol = 0.02 * (mx1 - mx0) + 5
-        left = [b for b in tall if b is not m and ex[id(b)][1] <= mx0 + tol and _ov(b.bbox[1], b.bbox[3], my0, my1) > 0.3 * (my1 - my0)]
-        right = [b for b in tall if b is not m and ex[id(b)][0] >= mx1 - tol and _ov(b.bbox[1], b.bbox[3], my0, my1) > 0.3 * (my1 - my0)]
+        # a commentary beside it for a good part of its height, or for most
+        # of its own (a short Tosafot that ends high up beside the Gemara)
+        def beside(b):
+            ov = _ov(b.bbox[1], b.bbox[3], my0, my1)
+            return ov > 0.3 * (my1 - my0) or ov > 0.7 * (b.bbox[3] - b.bbox[1])
+
+        left = [b for b in tall if b is not m and ex[id(b)][1] <= mx0 + tol and beside(b)]
+        right = [b for b in tall if b is not m and ex[id(b)][0] >= mx1 - tol and beside(b)]
         if not left or not right:
             continue
         nl = max(left, key=lambda b: ex[id(b)][1])

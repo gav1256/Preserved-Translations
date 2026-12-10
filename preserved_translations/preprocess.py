@@ -70,7 +70,12 @@ def find_gutter(im: Image.Image) -> int | None:
     text; it only counts as a fold if text lies on both sides of it, and, if
     the blank there is narrow, if a page's width of text lies on both sides
     (the white channel between two text columns of one page is not a fold).
+    A portrait image is one page: two pages side by side are always wider
+    than tall, and the blank between two columns of one page would
+    otherwise pass for a fold (vFlat and scanner pages come one per image).
     """
+    if im.height > 1.1 * im.width:
+        return None
     w0 = 800
     g = np.array(im.convert("L").resize((w0, max(1, int(w0 * im.height / im.width)))), dtype=np.float32)
     h, w = g.shape
