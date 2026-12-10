@@ -1,9 +1,12 @@
 """Makes right-to-left text work on Mac and Windows.
 
 Pillow lays out Hebrew with libraqm, which it bundles, but raqm needs the
-FriBiDi library, which Pillow's Mac and Windows wheels do not include. The
-packaged app ships FriBiDi next to its other files; here it is loaded early,
-so that raqm finds it already loaded. Run before any text is drawn."""
+FriBiDi library, which Pillow's Mac and Windows wheels do not include, and
+which Pillow opens by bare file name when its font module first loads. The
+packaged app ships FriBiDi next to its other files. On Windows, loading it
+first is enough (a DLL already loaded is found by name). On macOS, dlopen of
+a bare name looks in the current folder, so Pillow's font module is imported
+while that folder is current. Run before Pillow's ImageFont is first used."""
 from __future__ import annotations
 
 import ctypes
@@ -27,7 +30,15 @@ def load_fribidi() -> bool:
                 try:
                     mode = getattr(ctypes, "RTLD_GLOBAL", 0)
                     ctypes.CDLL(str(p), mode=mode)
-                    return True
                 except OSError:
                     continue
+                if sys.platform == "darwin" and "PIL._imagingft" not in sys.modules:
+                    import os
+                    cwd = os.getcwd()
+                    try:
+                        os.chdir(p.parent)
+                        import PIL._imagingft  # noqa: F401  (finds libfribidi.0.dylib here)
+                    finally:
+                        os.chdir(cwd)
+                return True
     return False
