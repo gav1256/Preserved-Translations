@@ -5,6 +5,7 @@ import argparse
 from pathlib import Path
 
 from .extract import extract
+from .facing import facing, to_facing_pdf
 from .render import render, to_pdf
 from .translate import translate
 
@@ -39,6 +40,16 @@ def main(argv=None):
         if name == "render":
             s.add_argument("-o", "--work", type=Path, required=True)
         s.add_argument("--pdf", type=Path, default=None, help="also write all pages into this PDF")
+        s.add_argument("--direction", default="auto", choices=["auto", "rtl", "ltr"],
+                       help="script direction of the translation (auto: from its letters)")
+        s.add_argument("--facing", action="store_true",
+                       help="bilingual facing-page edition (ArtScroll style): each book page, cut "
+                            "from its spread, faces its translated twin; --pdf writes this edition")
+        s.add_argument("--spreads", action="store_true",
+                       help="with --facing: one image per opening, both pages side by side")
+        s.add_argument("--book-dir", default="auto", choices=["auto", "rtl", "ltr"],
+                       help="with --facing: reading direction of the original book; rtl puts the "
+                            "original on the right page (auto: from the source text)")
     a = ap.parse_args(argv)
 
     if a.cmd in ("extract", "run"):
@@ -54,8 +65,13 @@ def main(argv=None):
         if missing:
             print(f"{len(missing)} pages have no translation yet in {a.work/'translations'}")
     if a.cmd in ("render", "run"):
-        pages = render(a.work)
-        if a.pdf:
+        pages = render(a.work, direction=a.direction)
+        if a.facing:
+            pages, rtl = facing(a.work, book_dir=a.book_dir, spreads=a.spreads)
+            if a.pdf and pages:
+                to_facing_pdf(pages, a.pdf, rtl, a.spreads)
+                print("wrote", a.pdf)
+        elif a.pdf:
             to_pdf(pages, a.pdf)
             print("wrote", a.pdf)
 

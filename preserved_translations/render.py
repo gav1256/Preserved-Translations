@@ -12,10 +12,14 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 FONT_DIRS = [Path("/usr/share/fonts/truetype/culmus"), Path("/usr/share/fonts/truetype/noto"),
+             Path("/usr/share/fonts/truetype/liberation"), Path("/usr/share/fonts/truetype/dejavu"),
              Path(__file__).parent / "fonts"]
 FONTS = {
     "regular": ["FrankRuehlCLM-Medium.ttf", "NotoSerifHebrew-Regular.ttf"],
     "bold": ["FrankRuehlCLM-Bold.ttf", "NotoSerifHebrew-Bold.ttf"],
+    # Latin type for translations into a left-to-right language (Hebrew -> English)
+    "lregular": ["LiberationSerif-Regular.ttf", "NotoSerif-Regular.ttf", "DejaVuSerif.ttf"],
+    "lbold": ["LiberationSerif-Bold.ttf", "NotoSerif-Bold.ttf", "DejaVuSerif-Bold.ttf"],
 }
 _font_cache: dict = {}
 
@@ -33,8 +37,18 @@ def font(style: str, size: int) -> ImageFont.FreeTypeFont:
             if key in _font_cache:
                 break
         else:
-            raise FileNotFoundError(f"no Hebrew {style} font found; install culmus or noto fonts")
+            raise FileNotFoundError(f"no {style} font found; install culmus/noto (Hebrew) "
+                                    f"or liberation/dejavu (Latin) fonts")
     return _font_cache[key]
+
+
+HEB_LETTER = re.compile(r"[\u0590-\u05FF]")
+
+
+def rtl_text(texts) -> bool:
+    """Is this text mostly right-to-left (Hebrew letters outnumber Latin)?"""
+    t = " ".join(x for x in texts if x)
+    return len(HEB_LETTER.findall(t)) > len(re.findall(r"[A-Za-z]", t))
 
 
 # ---------------------------------------------------------------- handwriting
@@ -312,6 +326,7 @@ def draw_line(draw, line, x_right, width, y, size, color, justify, sp):
     underline(draw, placed, y, size, gap)
 
 
+K_LTR = 1.5  # English em-size relative to the height of a Hebrew word
 INK = (28, 32, 60)  # dark blue-black, like a ballpoint pen
 
 
@@ -332,8 +347,109 @@ def underline(draw, placed, y, size, gap):
         draw.line(pts, fill=INK, width=th, joint="curve")
 
 
+# ------------------------------------------------- left-to-right translations
+def lfont(st: str, size: int, word: str = "") -> ImageFont.FreeTypeFont:
+    """Latin type for a left-to-right translation; Hebrew words in it (quoted
+    verses, terms) keep the Hebrew face."""
+    st = st.split("_")[0]
+    return font(st if HEB_LETTER.search(word) else "l" + st, size)
+
+
+def _strip_punct(word: str) -> tuple[str, str, str]:
+    core = word.strip(PUNCT)
+    if not core:
+        return word, "", ""
+    i = word.index(core)
+    return word[:i], core, word[i + len(core):]
+
+
+def word_width_ltr(w: str, st: str, size: int) -> float:
+    pre, core, post = split_sup(w)
+    sf = lfont(st, max(6, int(size * 0.6)))
+    d = "rtl" if HEB_LETTER.search(core) else "ltr"
+    return (lfont(st, size, core).getlength(core, direction=d) if core else 0) + \
+        (sf.getlength(pre) if pre else 0) + (sf.getlength(post) if post else 0)
+
+
+def _draw_core_ltr(draw, core, st, x, y, size, color):
+    f = lfont(st, size, core)
+    d = "rtl" if HEB_LETTER.search(core) else "ltr"
+    draw.text((x, y), core, font=f, fill=color, direction=d, anchor="ls")
+    return f.getlength(core, direction=d)
+
+
+def draw_word_ltr(draw, w, st, x_left, y, size, color):
+    """Draw one token whose left edge is x_left; returns its width."""
+    pre, core, post = split_sup(w)
+    sf = lfont(st, max(6, int(size * 0.6)))
+    x = x_left
+    if pre:
+        draw.text((x, y - size * 0.35), pre, font=sf, fill=color, anchor="ls")
+        x += sf.getlength(pre)
+    if core:
+        x += _draw_core_ltr(draw, core, st, x, y, size, color)
+    if post:
+        draw.text((x, y - size * 0.35), post, font=sf, fill=color, anchor="ls")
+        x += sf.getlength(post)
+    return x - x_left
+
+
+def draw_line_ltr(draw, line, x_left, width, y, size, color, justify, sp):
+    """The mirror of draw_line, for English (or any left-to-right) text that may
+    quote Hebrew: a run of Hebrew words reads right to left inside the line, and
+    only the punctuation at the run's two edges belongs to the English."""
+    groups = []
+    for w, st, ww in line:
+        heb = bool(HEB_LETTER.search(w))
+        if groups and heb and groups[-1][0] == "rtl":
+            groups[-1][1].append((w, st, ww))
+        else:
+            groups.append(("rtl" if heb else "ltr", [(w, st, ww)]))
+    natural = sum(ww for _, _, ww in line) + sp * (len(line) - 1)
+    gaps = len(line) - 1
+    extra = (width - natural) / gaps if justify and gaps and natural > 0.8 * width else 0
+    gap = sp + extra
+    x = x_left
+    placed = []
+    for kind, items in groups:
+        if kind == "ltr":
+            for w, st, ww in items:
+                draw_word_ltr(draw, w, st, x, y, size, color)
+                placed.append((x, x + ww, st))
+                x += ww + gap
+            continue
+        words = [w for w, _, _ in items]
+        pre, _, _ = _strip_punct(words[0])
+        _, _, post = _strip_punct(words[-1])
+        words[0] = words[0][len(pre):]
+        if post:
+            words[-1] = words[-1][:-len(post)]
+        st0 = items[0][1]
+        if pre:
+            f = lfont(st0, size)
+            draw.text((x, y), pre, font=f, fill=color, anchor="ls")
+            x += f.getlength(pre)
+        widths = [lfont(st, size, vt).getlength(vt, direction="rtl") for (_, st, _), vt in zip(items, words)]
+        xr = x + sum(widths) + gap * (len(items) - 1)
+        for (w, st, _), vt, vw in zip(items, words, widths):  # first word at the run's right
+            draw.text((xr - vw, y), vt, font=lfont(st, size, vt), fill=color, direction="rtl", anchor="ls")
+            placed.append((xr - vw, xr, st))
+            xr -= vw + gap
+        x += sum(widths) + gap * (len(items) - 1)
+        if post:
+            f = lfont(items[-1][1], size)
+            draw.text((x, y), post, font=f, fill=color, anchor="ls")
+            x += f.getlength(post)
+        x += gap
+    underline(draw, placed, y, size, gap)
+
+
 def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
-            x_right: int | None = None, align: str = "right", obstacles: np.ndarray | None = None):
+            x_right: int | None = None, align: str = "right", obstacles: np.ndarray | None = None,
+            ltr: bool = False, x_left: int | None = None):
+    """Set seg["he"] (the translation, whatever its language) in the segment's
+    box. ltr=True sets a left-to-right translation (e.g. Hebrew -> English):
+    lines start at x_left and align "left" is ragged right."""
     text = (seg.get("he") or "").strip()
     if not text:
         return
@@ -341,6 +457,10 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
     x0, y0, x1, y1 = seg["bbox"]
     if x_right:
         x1 = x_right
+    if x_left is not None:
+        x0 = x_left
+    wwidth = word_width_ltr if ltr else word_width
+    spfont = (lambda sz: lfont("regular", sz)) if ltr else (lambda sz: font("regular", sz))
     width = x1 - x0
     n_src = len(lines)
     diffs = sorted(b["bbox"][3] - a["bbox"][3] for a, b in zip(lines, lines[1:]))
@@ -356,7 +476,10 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
         if not any(min(l["bbox"][3], o["bbox"][3]) - max(l["bbox"][1], o["bbox"][1])
                    > 0.5 * (l["bbox"][3] - l["bbox"][1]) for o in lines[:i]):
             rows += 1
-    k = 1.75  # Hebrew em-size relative to the height of an English word with ascenders
+    # em-size relative to the source's word height: Hebrew set over English
+    # (word boxes with ascenders), or English set over Hebrew (letters about
+    # cap height, few ascenders)
+    k = K_LTR if ltr else 1.75
     size = max(8, int(base * k * seg.get("scale", 1.0)))
     # a tab sends what follows to the far left (e.g. page numbers in a contents list)
     tail = None
@@ -398,7 +521,7 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
 
     def layout(size):
         line_pitch = max(pitch * size / (base * k * seg.get("scale", 1.0)), size * 0.95) if n_src > 1 else size * 1.25
-        sp = font("regular", size).getlength(" ")
+        sp = spfont(size).getlength(" ")
         out, y = [], first_base
         for pi, words in enumerate(paragraphs):
             if pi:
@@ -406,7 +529,7 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
             cur, cur_w = [], 0.0
             xl, xr = extent(y)
             for w, st in words:
-                ww = word_width(w, st, size)
+                ww = wwidth(w, st, size)
                 if cur and cur_w + sp + ww > xr - xl:
                     out.append((cur, False, xl, xr, y))
                     y += line_pitch
@@ -430,12 +553,24 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
     draw = ImageDraw.Draw(img)
     for l, last, xl, xr, y in laid:
         width = xr - xl
+        justify = not last and n_src > 1 and align != "center"
+        natural = sum(ww for _, _, ww in l) + sp * (len(l) - 1)
+        if ltr:
+            if align == "center":
+                xl = xl + (width - natural) / 2
+            elif align == "right":
+                xl = xr - natural
+            draw_line_ltr(draw, l, xl, width, y, size, color, justify, sp)
+            continue
         if align == "center":
-            natural = sum(ww for _, _, ww in l) + sp * (len(l) - 1)
             xr = xr - (width - natural) / 2
-        draw_line(draw, l, xr, width, y, size, color,
-                  justify=not last and n_src > 1 and align != "center", sp=sp)
-    if tail and laid:
+        draw_line(draw, l, xr, width, y, size, color, justify=justify, sp=sp)
+    if tail and laid and ltr:  # page numbers of a contents line go to the far right
+        words = parse_runs(tail)
+        natural = sum(word_width_ltr(w, st, size) for w, st in words) + sp * (len(words) - 1)
+        draw_line_ltr(draw, [(w, st, word_width_ltr(w, st, size)) for w, st in words],
+                      x1 - natural, natural, first_base, size, color, False, sp)
+    elif tail and laid:
         tl, _ = wrap(parse_runs(tail), size, x1 - x0)
         if tl:
             natural = sum(ww for _, _, ww in tl[0]) + sp * (len(tl[0]) - 1)
@@ -494,6 +629,21 @@ def mirror_alignment(seg, segs, page_w):
     return col_right, "right"
 
 
+def mirror_alignment_ltr(seg, segs, page_w):
+    """Hebrew is set ragged-left; English ragged-right. Returns (x_left, align):
+    a short right-aligned Hebrew line becomes a left-aligned English one at its
+    column's left edge, and centred headings stay centred."""
+    x_right, align = mirror_alignment(seg, segs, page_w)
+    x0, y0, x1, y1 = seg["bbox"]
+    if align == "center":
+        return x0, "center"
+    tol = 0.02 * page_w
+    h = y1 - y0
+    same_right = [o for o in segs if abs(o["bbox"][2] - x1) < tol and
+                  (o is seg or min(abs(o["bbox"][1] - y1), abs(y0 - o["bbox"][3])) < max(h, 150))]
+    return min(o["bbox"][0] for o in same_right), "left"
+
+
 def obstacle_mask(rgb: np.ndarray, segments: list[dict]) -> np.ndarray:
     """Photos, diagrams and rules: anything that is not plain paper and not text."""
     g = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
@@ -510,29 +660,37 @@ def obstacle_mask(rgb: np.ndarray, segments: list[dict]) -> np.ndarray:
     return m.astype(bool)
 
 
-def typeset_rotated(img: Image.Image, seg: dict, color):
+def typeset_rotated(img: Image.Image, seg: dict, color, ltr: bool = False):
     """A label set along a slant or upright (map/painting labels): the words are
     laid out on one line, turned by seg["rotate"] degrees (counter-clockwise)
     and centred on the segment's box."""
-    size = int(seg.get("base", 30) * 1.75 * seg.get("scale", 1.0))
-    words = [(w, "regular", word_width(w, "regular", size)) for w in seg["he"].split()]
-    sp = font("regular", size).getlength(" ")
+    size = int(seg.get("base", 30) * (K_LTR if ltr else 1.75) * seg.get("scale", 1.0))
+    ww_fn = word_width_ltr if ltr else word_width
+    words = [(w, "regular", ww_fn(w, "regular", size)) for w in seg["he"].split()]
+    sp = (lfont if ltr else font)("regular", size).getlength(" ")
     natural = sum(ww for _, _, ww in words) + sp * (len(words) - 1)
     pad = size // 2
     layer = Image.new("RGBA", (int(natural) + 2 * pad, int(size * 1.6)), (0, 0, 0, 0))
-    draw_line(ImageDraw.Draw(layer), words, natural + pad, natural, int(size * 1.15), size,
-              tuple(color), False, sp)
+    if ltr:
+        draw_line_ltr(ImageDraw.Draw(layer), words, pad, natural, int(size * 1.15), size,
+                      tuple(color), False, sp)
+    else:
+        draw_line(ImageDraw.Draw(layer), words, natural + pad, natural, int(size * 1.15), size,
+                  tuple(color), False, sp)
     layer = layer.rotate(seg["rotate"], resample=Image.BICUBIC, expand=True)
     x0, y0, x1, y1 = seg["bbox"]
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     img.paste(layer, (int(cx - layer.width / 2), int(cy - layer.height / 2)), layer)
 
 
-def render_page(image: Path, layout: dict, out: Path):
+def render_page(image: Path, layout: dict, out: Path, ltr: bool | None = None):
+    """ltr: set the translation left to right (None: decide from its script)."""
     rgb = np.array(Image.open(image).convert("RGB"))
     # any segment that received a translation is replaced, whatever its kind;
     # an empty translation just erases the segment (OCR noise, merged pieces)
     segs = [s for s in layout["segments"] if s.get("he") is not None]
+    if ltr is None:
+        ltr = bool(segs) and not rtl_text(s["he"] for s in segs)
     colors = {s["id"]: text_color(rgb, s) for s in segs}
     keep = ink_mask(rgb)
     # coloured *print* (e.g. orange titles on a cover) is not handwriting: inside a
@@ -569,7 +727,20 @@ def render_page(image: Path, layout: dict, out: Path):
     for s in segs:
         if s.get("rotate") is not None:
             if s["he"]:
-                typeset_rotated(img, s, colors[s["id"]])
+                typeset_rotated(img, s, colors[s["id"]], ltr)
+            continue
+        free = s.get("free", s["he"].startswith("**איור"))
+        if ltr:
+            xl, align = mirror_alignment_ltr(s, allsegs, rgb.shape[1])
+            if s.get("align") == "center":
+                xl, align = s["bbox"][0], "center"
+            if opts.get("align") in ("right", "left"):
+                # one column of notes: every note starts at the column's left edge
+                tol = 0.02 * rgb.shape[1]
+                xl = min(o["bbox"][0] for o in allsegs if abs(o["bbox"][2] - s["bbox"][2]) < tol)
+                align = "left"
+            typeset(img, s, colors[s["id"]], room_below(s, allsegs, rgb.shape[0]), s.get("x1"),
+                    align, None if free else obstacles, ltr=True, x_left=xl)
             continue
         xr, align = mirror_alignment(s, allsegs, rgb.shape[1])
         if s.get("x1"):
@@ -582,7 +753,7 @@ def render_page(image: Path, layout: dict, out: Path):
             xr = max(o["bbox"][2] for o in allsegs if abs(o["bbox"][0] - s["bbox"][0]) < tol)
             align = "right"
         typeset(img, s, colors[s["id"]], room_below(s, allsegs, rgb.shape[0]), xr, align,
-                None if s.get("free", s["he"].startswith("**איור")) else obstacles)
+                None if free else obstacles)
     res = np.array(img)
     res[keep] = rgb[keep]  # handwriting/colour marks back on top
     Image.fromarray(res).save(out, quality=92)
@@ -652,7 +823,9 @@ def apply_translations(layout: dict, tr: dict):
             s["he"] = val
 
 
-def render(work: Path, out_dir: Path | None = None) -> list[Path]:
+def render(work: Path, out_dir: Path | None = None, direction: str = "auto") -> list[Path]:
+    """direction: "rtl" / "ltr" for the translation's script, or "auto" to
+    decide on each page from the translated text."""
     out_dir = out_dir or work / "out"
     out_dir.mkdir(parents=True, exist_ok=True)
     done = []
@@ -663,7 +836,8 @@ def render(work: Path, out_dir: Path | None = None) -> list[Path]:
             tr = json.loads(tp.read_text())
             apply_translations(layout, tr)
         o = out_dir / (lp.stem + ".jpg")
-        render_page(work / "pages" / layout["image"], layout, o)
+        render_page(work / "pages" / layout["image"], layout, o,
+                    None if direction == "auto" else direction == "ltr")
         done.append(o)
         print("rendered", o.name, flush=True)
     return done
