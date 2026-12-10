@@ -59,9 +59,10 @@ def head_pieces():
 
 
 def test_page_numbers():
-    for t in ("164", "2b", "[12]", "xiv", "XIV", "iv.", "**7**"):
+    for t in ("164", "2b", "[12]", "xiv", "XIV", "iv.", "**7**", "יז", "ב.", "ב:", "קכג", "טו", "ט\"ז", "[מ]"):
         assert S.is_page_number(t), t
-    for t in ("Sukkah", "Chapter 2", "A", "I", "a", "2020-21", "civil", "ill", "lic", "Mill", "vix"):
+    for t in ("Sukkah", "Chapter 2", "A", "I", "a", "2020-21", "civil", "ill", "lic", "Mill", "vix",
+              "פרק", "כל", "יה", "ברכות", "שבת"):
         assert not S.is_page_number(t), t
 
 

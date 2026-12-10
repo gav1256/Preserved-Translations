@@ -45,6 +45,11 @@ _ROMAN = r"(?:x{0,3}(?:ix|iv|v?i{0,3})|c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3}
 # "I" or "C" is a word or an initial more often than a page number)
 PAGE_NO = re.compile(r"[\[(]?(\d{1,4}[a-z]?|(?=[ivxlc])" + _ROMAN + r"|(?=[IVXLC]{2})" + _ROMAN.upper() + r")[\]).:]?")
 HEBREW = re.compile(r"[\u0590-\u05ff]")
+# a Hebrew page or daf number: letters in the order of their values
+# (hundreds, tens, ones: "קכג", "יז", "טו", "ב"), maybe with a geresh or
+# gershayim, or the amud's dot or colon ("ב.", "ב:"); a word ("פרק", "כל")
+# has its letters out of that order
+HEB_NO = re.compile(r"[\[(]?(?:ת{0,2}[קרש]?[יכלמנסעפצ]?[א-ט]?|ת{0,2}[קרש]?ט[וז])[\]).:]?")
 
 
 def _plain(text: str) -> str:
@@ -52,7 +57,13 @@ def _plain(text: str) -> str:
 
 
 def is_page_number(text: str) -> bool:
-    return bool(PAGE_NO.fullmatch(_plain(text)))
+    t = _plain(text)
+    if PAGE_NO.fullmatch(t):
+        return True
+    letters = re.sub(r"[^\u05d0-\u05ea]", "", t)
+    # (a gematria of 4 letters at most; "יה" and "יו" are written "טו", "טז")
+    bare = re.sub("['\"\u05f3\u05f4]", "", t)  # geresh and gershayim
+    return bool(letters) and len(letters) <= 4 and letters not in ("יה", "יו") and bool(HEB_NO.fullmatch(bare))
 
 
 def _height(seg: dict) -> float:
