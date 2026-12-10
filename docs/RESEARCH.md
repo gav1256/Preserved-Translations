@@ -156,9 +156,8 @@ Tested on the seven sample photos (Hebrew single pages and spreads, the
 Sukkah daf, Sefer HaMakneh) and pages of the English sample book. Known
 limits: the fold of a spread photographed at an angle with a dark spine is
 often not found (each page is then read as part of one wide page; scanning
-single pages, as the scanner app does, avoids this); Rashi script is read
-poorly by tesseract's Hebrew model, and the DictaRashi model cannot be
-downloaded in this sandbox (`--tessdata-dir` takes it where it can).
+single pages, as the scanner app does, avoids this). Rashi script is now
+read with DictaRashi (section 3).
 
 ### 3. Text recognition
 
@@ -167,13 +166,42 @@ downloaded in this sandbox (`--tessdata-dir` takes it where it can).
   * Pointed verses: tesseract's Hebrew model is trained on unpointed text.
     Removing the small marks before OCR (adopted, `strip_points`) raised
     Hebrew word F1 from 0.54 to 0.87.
-  * `tessdata_best` models are more accurate than the packaged `fast`
-    ones; `--tessdata-dir` lets the pipeline use them, or any other model.
-  * **DictaRashi** (Dicta, 2026) [15]: a tesseract model for Rashi script,
-    0.86% CER against about 34% for stock tesseract Hebrew and better than
-    the frontier LLMs tested. Free for non-commercial use. It plugs straight
-    in with `--tessdata-dir` and `--langs eng+heb+<model>`, and is the right
-    choice for Torah books with Rashi-script commentary.
+  * `tessdata_best` models: the packaged models are the `fast` ones.
+    Measured on the eval set with extractor 3, `best` raises English word F1
+    (0.973 -> 0.980 on pp34-35, 0.970 -> 0.971 on pp56-57) but lowers the
+    re-read Hebrew verses (0.92 -> 0.73 with `best` heb, 0.87 with `best` eng
+    and `fast` heb), so the default stays `fast`. A folder of models is used
+    with `--tessdata-dir`, which until this change was silently ignored (it
+    came after the config names, where tesseract reads it as a config file).
+  * **DictaRashi** (Dicta, 2026) [15], adopted (`rashi.py`, `--rashi`): a
+    tesseract LSTM model fine-tuned from `heb` on 1.34 M corrected lines of
+    Rashi script from 118 books. Dicta's test set (1,120 lines): 0.62% CER,
+    against 2.99% for the best of 31 other public tesseract Hebrew models and
+    2.70% for the best of 8 frontier LLMs. CC BY-NC 4.0 (free commercial
+    licences for small businesses on request), so it is downloaded on first
+    use from a pinned commit and checked by SHA-256, never shipped here. It
+    is a 3 MB model that runs on the CPU in tesseract 5; no GPU needed.
+    For Hebrew books, the lines of every commentary stream (Rashi, Tosafot,
+    margin notes) are re-read one at a time (`--psm 13`, as Dicta measured
+    it), all lines of a page in one tesseract process. A line keeps the new
+    reading unless the old one scores clearly better, by confidence cut down
+    for characters that cannot be in Rashi script (`heb` reads Rashi aleph
+    and shin as "6" and "5" and is often sure of it); `--rashi all` always
+    takes it, `--rashi off` skips it. On the Sukkah daf photo: 198 of 233
+    commentary lines changed; mean line confidence went from 45 to 66
+    (Rashi), 42 to 69 (Tosafot) and 32 to 59 (margin notes), and spot checks
+    read correctly, e.g. "כדשכמן כפרק ס"כ (יףקן" became "אמות כדאשכתן בפרק
+    יוה"כ (יומא דף". About 2 s extra a daf. Mirrored brackets in its output
+    are turned back when that balances them (rule taken from the
+    ShuirimTranslator extractor). DictaRashi is worse than `heb` on pointed
+    verses (0.946 -> 0.915 with extractor 2), so it is not used for those.
+    The photo is 2576 px across a whole daf, so Rashi letters are 10-20 px
+    high; lines that still read badly are mostly lines cut wrongly or too
+    small. Single-page scans at full resolution should do much better.
+  * Verse pieces (extractor 3): a pointed verse is often found as several
+    boxes. Boxes on the same or next line and close together are now read
+    again as one box, which recovers the words between them: Hebrew verse
+    F1 on pp56-57 0.874 -> 0.923 (extractor 2: 0.946).
 * **Kraken / eScriptorium**: trainable line recognisers with right-to-left
   support; the route for manuscripts and handwriting, where a few dozen
   corrected pages train a model for one hand.
@@ -217,7 +245,8 @@ downloaded in this sandbox (`--tessdata-dir` takes it where it can).
    boxes inside them: fixes captions, text over pictures and footnotes.
 2. LaMa inpainting for text over pictures and banners.
 3. UVDoc as a second dewarper for pages with little text or strong folds.
-4. DictaRashi or Kraken models when a book has Rashi script or handwriting.
+4. Kraken models when a book has handwriting (DictaRashi is in place for
+   Rashi script).
 
 ## References
 
