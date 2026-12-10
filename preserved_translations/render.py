@@ -452,7 +452,7 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
     lines start at x_left and align "left" is ragged right."""
     text = (seg.get("he") or "").strip()
     if not text:
-        return
+        return []
     lines = seg["lines"]
     x0, y0, x1, y1 = seg["bbox"]
     if x_right:
@@ -522,6 +522,16 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
                 run_start = None
         return x0 + best[0], x0 + best[1]
 
+    def free_row(y, line_pitch):
+        """Extent at baseline y, moving down past rows where other text
+        leaves less than a third of the width free (overlapping boxes)."""
+        for _ in range(4):
+            xl, xr = extent(y)
+            if xr - xl >= 0.34 * (x1 - x0) or y > bottom_limit:
+                return xl, xr, y
+            y += line_pitch
+        return xl, xr, y
+
     def layout(size):
         line_pitch = max(pitch * size / (base * k * seg.get("scale", 1.0)), size * 0.95) if n_src > 1 else size * 1.25
         sp = spfont(size).getlength(" ")
@@ -530,13 +540,13 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
             if pi:
                 y += line_pitch * seg.get("para_gap", 0.4)
             cur, cur_w = [], 0.0
-            xl, xr = extent(y)
+            xl, xr, y = free_row(y, line_pitch)
             for w, st in words:
                 ww = wwidth(w, st, size)
                 if cur and cur_w + sp + ww > xr - xl:
                     out.append((cur, False, xl, xr, y))
                     y += line_pitch
-                    xl, xr = extent(y)
+                    xl, xr, y = free_row(y, line_pitch)
                     cur, cur_w = [], 0.0
                 cur.append((w, st, ww))
                 cur_w += (sp if len(cur) > 1 else 0) + ww
@@ -557,7 +567,12 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
         if not laid or (laid[-1][4] + slack <= bottom_limit and not too_wide) or size <= 8:
             break
         size -= 1
+    seg["_size"] = size  # what it came to, for the facing edition's choice of pages
+    seg["_nominal"] = max(8, int(base * k * seg.get("scale", 1.0)))
     draw = ImageDraw.Draw(img)
+    drawn = []
+    for l, last, xl, xr, y in laid:
+        drawn.append((int(xl), int(y - 0.8 * size), int(xr), int(y + 0.3 * size)))
     for l, last, xl, xr, y in laid:
         width = xr - xl
         justify = not last and n_src > 1 and align != "center"
@@ -582,6 +597,7 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
         if tl:
             natural = sum(ww for _, _, ww in tl[0]) + sp * (len(tl[0]) - 1)
             draw_line(draw, tl[0], x0 + natural, x1 - x0, first_base, size, color, False, sp)
+    return drawn
 
 
 def text_color(rgb: np.ndarray, seg: dict):
@@ -750,10 +766,44 @@ def render_page(image: Path, layout: dict, out: Path, ltr: bool | None = None):
         for s in group:
             s.setdefault("base", b)
             s.setdefault("para_gap", 0.0)
+    # text still on the page while a segment is set: the source lines of the
+    # segments not set yet (and of kept ones), and the translations already
+    # set. A translation steers round them, so where OCR boxes overlap
+    # (busy pages) two translations are never drawn over each other.
+    H, W = rgb.shape[:2]
+    pending = np.zeros((H, W), np.uint8)
+
+    def line_boxes(sg):
+        for ln in sg["lines"]:
+            a, b, c, d = ln["bbox"]
+            pad = int(0.15 * ln["height"])
+            yield max(0, b - pad), min(H, d + pad), max(0, a - pad), min(W, c + pad)
+
+    for sg in allsegs:
+        for b, d, a, c in line_boxes(sg):
+            pending[b:d, a:c] += 1
+    drawn_mask = np.zeros((H, W), bool)
+    counted = {id(sg) for sg in allsegs}
+
+    def blocked_for(sg, free):
+        own = np.zeros((H, W), np.uint8)
+        for b, d, a, c in line_boxes(sg):
+            own[b:d, a:c] += 1
+        m = (pending > own) | drawn_mask
+        return m if free else m | obstacles
+
+    def done(sg, rects):
+        if id(sg) in counted:
+            for b, d, a, c in line_boxes(sg):
+                pending[b:d, a:c] -= 1
+        for a, b, c, d in rects or []:
+            drawn_mask[max(0, b):max(0, d), max(0, a):max(0, c)] = True
+
     for s in segs:
         if s.get("rotate") is not None:
             if s["he"]:
                 typeset_rotated(img, s, colors[s["id"]], ltr)
+            done(s, [])
             continue
         free = s.get("free", s["he"].startswith("**איור"))
         span = row_span(s, allsegs, rgb.shape[1])
@@ -767,8 +817,8 @@ def render_page(image: Path, layout: dict, out: Path, ltr: bool | None = None):
                 tol = 0.02 * rgb.shape[1]
                 xl = min(o["bbox"][0] for o in allsegs if abs(o["bbox"][2] - s["bbox"][2]) < tol)
                 align = "left"
-            typeset(img, s, colors[s["id"]], room_below(s, allsegs, rgb.shape[0]), s.get("x1"),
-                    align, None if free else obstacles, ltr=True, x_left=xl, span=span)
+            done(s, typeset(img, s, colors[s["id"]], room_below(s, allsegs, rgb.shape[0]), s.get("x1"),
+                            align, blocked_for(s, free), ltr=True, x_left=xl, span=span))
             continue
         xr, align = mirror_alignment(s, allsegs, rgb.shape[1])
         xr = min(xr, int(span[1]))  # not over text beside it on the same row
@@ -781,11 +831,17 @@ def render_page(image: Path, layout: dict, out: Path, ltr: bool | None = None):
             tol = 0.02 * rgb.shape[1]
             xr = max(o["bbox"][2] for o in allsegs if abs(o["bbox"][0] - s["bbox"][0]) < tol)
             align = "right"
-        typeset(img, s, colors[s["id"]], room_below(s, allsegs, rgb.shape[0]), xr, align,
-                None if free else obstacles, span=span)
+        done(s, typeset(img, s, colors[s["id"]], room_below(s, allsegs, rgb.shape[0]), xr, align,
+                        blocked_for(s, free), span=span))
     res = np.array(img)
     res[keep] = rgb[keep]  # handwriting/colour marks back on top
     Image.fromarray(res).save(out, quality=92)
+    # how far each translation had to shrink to fit its place: the facing
+    # edition moves a page that is too tight onto pages of running text
+    fit = {s["id"]: {"size": s["_size"], "nominal": s["_nominal"], "chars": len(s["he"]),
+                     "body": float(np.median([l.get("body") or 0.6 * l["height"] for l in s["lines"]])),
+                     "bbox": s["bbox"]} for s in segs if s.get("_size")}
+    out.with_suffix(".fit.json").write_text(json.dumps(fit))
 
 
 def apply_translations(layout: dict, tr: dict):

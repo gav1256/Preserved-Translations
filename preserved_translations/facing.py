@@ -29,7 +29,7 @@ import json
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from . import preprocess
 from .render import rtl_text
@@ -71,12 +71,250 @@ def _fit_height(im: Image.Image, h: int) -> Image.Image:
     return im.resize((max(1, round(im.width * h / im.height)), h), Image.LANCZOS)
 
 
+# ---------------------------------------------------------------- running pages
+
+# A translation set back in place has only the room the source text had.
+# English needs far more room than the terse Aramaic of a Gemara page, and the
+# in-place render shrinks it until it fits, below what can be read. Such a
+# page is given instead as running text over as many facing pages as it
+# needs, with the original repeated opposite each one and a thin line in the
+# margin beside the source lines that the facing page translates (as ArtScroll
+# marks its Gemara pages). The line is drawn only on white paper beside the
+# text, never over it.
+
+TIGHT_XHEIGHT = 0.0042   # English x-height below this share of the page height ...
+TIGHT_SHARE = 0.35       # ... for this share of a page's translated text: too tight
+X_HEIGHT = 0.47          # x-height of the serif face, per unit of type size
+MARK_COLOR = (60, 110, 190)
+
+
+def page_is_tight(fit: dict, x_range: tuple[int, int], page_h: int) -> bool:
+    """Did the in-place render (fit: its .fit.json) have to set this book
+    page's translation too small to read?"""
+    a, b = x_range
+    tot = small = 0
+    for f in fit.values():
+        cx = (f["bbox"][0] + f["bbox"][2]) / 2
+        if not a <= cx < b:
+            continue
+        tot += f["chars"]
+        if X_HEIGHT * f["size"] < TIGHT_XHEIGHT * page_h:
+            small += f["chars"]
+    return tot > 0 and small > TIGHT_SHARE * tot
+
+
+def _passages(lay: dict, x_range: tuple[int, int]) -> tuple[list[dict], list[str]]:
+    """The translated text of one book page in reading order: per paragraph
+    its stream's label, its text and its source lines. Running heads and
+    page numbers come back apart."""
+    a, b = x_range
+    segs = [s for s in lay["segments"] if a <= (s["bbox"][0] + s["bbox"][2]) / 2 < b]
+    heads = [s["he"].strip() for s in segs if s.get("role") in ("head", "foot") and (s.get("he") or "").strip()]
+    by_para: dict[str, list[dict]] = {}
+    for s in segs:
+        if s.get("role") in ("head", "foot") or s.get("kind") == "skip":
+            continue
+        by_para.setdefault(s.get("para") or s["id"], []).append(s)
+    labels = {}
+    order = []
+    for st in lay.get("streams", []):
+        for pid in st["paragraphs"]:
+            if pid in by_para and pid not in labels:
+                labels[pid] = st.get("label", "")
+                order.append(pid)
+    order += [pid for pid in by_para if pid not in labels]  # older layouts: no streams
+    out = []
+    for pid in order:
+        ss = by_para[pid]
+        text = " ".join((s.get("he") if s.get("he") is not None else s.get("text", "")).strip() for s in ss)
+        text = " ".join(text.split())
+        if not text:
+            continue
+        lines = [l["bbox"] for s in ss for l in s["lines"]]
+        out.append({"label": labels.get(pid, ""), "text": text, "lines": lines,
+                    "role": ss[0].get("role", "")})
+    return out, heads
+
+
+STREAM_TITLES = {
+    "central text": "Main text",
+    "commentary column (right side)": "Commentary, right column",
+    "commentary column (left side)": "Commentary, left column",
+}
+
+
+def _stream_title(label: str) -> str:
+    if label in STREAM_TITLES:
+        return STREAM_TITLES[label]
+    return label[:1].upper() + label[1:] if label else ""
+
+
+def running_pages(lay: dict, original: Image.Image, x_range: tuple[int, int]) -> list[tuple[Image.Image, Image.Image]]:
+    """(original with the margin line, page of running translation) for each
+    of the facing pages one book page needs."""
+    from .render import (draw_line, draw_line_ltr, font, lfont, parse_runs, rtl_text, word_width,
+                         word_width_ltr)
+
+    a, b = x_range
+    W, H = b - a, original.height
+    passages, heads = _passages(lay, x_range)
+    if not passages:
+        return []
+    ltr = not rtl_text(p["text"] for p in passages)
+    wwidth = word_width_ltr if ltr else word_width
+    size = max(12, int(0.0112 * H))
+    lead = 1.32 * size
+    mx, top, bottom = 0.09 * W, 0.075 * H, H - 0.07 * H
+    width = W - 2 * mx
+    sp = (lfont if ltr else font)("regular", size).getlength(" ")
+
+    # lay the words out: (page, kind, words, y offsets later); each passage
+    # remembers where its words went, to mark its source lines
+    pages: list[list[tuple]] = [[]]
+    y = top + size
+    cover = []  # per passage: [(page, first word, last word)]
+    prev_label = None
+
+    def new_page():
+        nonlocal y
+        pages.append([])
+        y = top + size
+
+    for pi, p in enumerate(passages):
+        title = _stream_title(p["label"])
+        if title and title != prev_label:
+            if y > top + size:
+                y += 0.5 * lead
+            if y + 2.5 * lead > bottom:
+                new_page()
+            pages[-1].append(("title", [(title, "bold", wwidth(title, "bold", int(size * 0.9)))], y, False))
+            y += 1.25 * lead
+        prev_label = title
+        words = [(w, st, wwidth(w, st, size)) for w, st in parse_runs(p["text"])]
+        cur, cur_w, n_done, spans = [], 0.0, 0, []
+        start_page, start_word = len(pages) - 1, 0
+        indent = 1.6 * size if pages[-1] and pages[-1][-1][0] != "title" else 0.0
+        for i, (w, st, ww) in enumerate(words):
+            room = width - (indent if n_done == 0 else 0)
+            if cur and cur_w + sp + ww > room:
+                if y > bottom:
+                    spans.append((start_page, start_word, i - len(cur)))
+                    new_page()
+                    start_page, start_word = len(pages) - 1, i - len(cur)
+                pages[-1].append(("line", cur, y, n_done == 0 and indent))
+                y += lead
+                n_done += len(cur)
+                cur, cur_w = [], 0.0
+            cur.append((w, st, ww))
+            cur_w += (sp if len(cur) > 1 else 0) + ww
+        if cur:
+            if y > bottom:
+                spans.append((start_page, start_word, len(words) - len(cur)))
+                new_page()
+                start_page, start_word = len(pages) - 1, len(words) - len(cur)
+            pages[-1].append(("last", cur, y, n_done == 0 and indent))
+            y += lead
+        spans.append((start_page, start_word, len(words)))
+        cover.append((len(words), spans))
+        y += 0.35 * lead
+    pages = [pg for pg in pages if pg]
+
+    out = []
+    n = len(pages)
+    for j, items in enumerate(pages):
+        im = Image.new("RGB", (W, H), (255, 255, 255))
+        d = ImageDraw.Draw(im)
+        color = (25, 25, 25)
+        if heads:
+            ht = " \u00b7 ".join(heads)
+            hs = int(size * 0.8)
+            hw = wwidth(ht, "regular", hs)
+            hx = (W - hw) / 2
+            if ltr:
+                draw_line_ltr(d, [(ht, "regular", hw)], hx, hw, top - 0.9 * lead, hs, (110, 110, 110), False, sp)
+            else:
+                draw_line(d, [(ht, "regular", hw)], hx + hw, hw, top - 0.9 * lead, hs, (110, 110, 110), False, sp)
+        for kind, line, yy, ind in items:
+            if kind == "title":
+                ts = int(size * 0.9)
+                tw = line[0][2]
+                if ltr:
+                    draw_line_ltr(d, line, mx, tw, yy, ts, (70, 70, 70), False, sp)
+                else:
+                    draw_line(d, line, W - mx, tw, yy, ts, (70, 70, 70), False, sp)
+                continue
+            ind = ind or 0.0
+            if ltr:
+                draw_line_ltr(d, line, mx + ind, width - ind, yy, size, color, kind == "line", sp)
+            else:
+                draw_line(d, line, W - mx - ind, width - ind, yy, size, color, kind == "line", sp)
+        if n > 1:
+            ft = f"({j + 1} / {n})"
+            fs = int(size * 0.75)
+            fw = wwidth(ft, "regular", fs)
+            (draw_line_ltr if ltr else draw_line)(d, [(ft, "regular", fw)], (W - fw) / 2 if ltr else (W + fw) / 2,
+                                                   fw, H - 0.035 * H, fs, (120, 120, 120), False, sp)
+        orig = original.crop((a, 0, b, H)).copy()
+        if n > 1:
+            marks = []
+            for p, (nw, spans) in zip(passages, cover):
+                for pg, w0, w1 in spans:
+                    if pg == j and w1 > w0:
+                        k0 = int(len(p["lines"]) * w0 / max(1, nw))
+                        k1 = max(k0 + 1, int(round(len(p["lines"]) * w1 / max(1, nw))))
+                        marks += p["lines"][k0:k1]
+            _mark(orig, [[x0 - a, y0, x1 - a, y1] for x0, y0, x1, y1 in marks], rtl=not ltr)
+        out.append((orig, im))
+    return out
+
+
+def _mark(im: Image.Image, lines: list[list[int]], rtl: bool) -> None:
+    """A thin line in the margin beside the given source lines, on the side
+    where they start (the right for Hebrew), or on the other side where
+    that is not free paper. Each line gets its piece, in the nearest white
+    beside it (a photographed column is not quite straight), and the pieces
+    of lines one under the other meet, so they read as one line."""
+    if not lines:
+        return
+    W, H = im.size
+    ink = np.asarray(im.convert("L")) < 150
+    bw = max(3, int(0.0035 * W))
+    reach = max(12, int(0.03 * W))
+    lines = sorted(lines, key=lambda l: (l[1], l[0]))
+    d = ImageDraw.Draw(im)
+    for i, (x0, y0, x1, y1) in enumerate(lines):
+        h = max(4, y1 - y0)
+        # reach down to the next marked line of the same column
+        below = [l for l in lines[i + 1:] if min(l[2], x1) - max(l[0], x0) > 0.3 * min(l[2] - l[0], x1 - x0)
+                 and 0 <= l[1] - y1 < 1.2 * h]
+        yb = below[0][1] if below else y1
+        free = ink[y0:yb].mean(0) < 0.004 if yb > y0 else np.ones(W, bool)
+
+        def channel(start, step):
+            x = start
+            while 0 <= x and x + bw + 2 <= W and abs(x - start) <= reach:
+                if free[max(0, x - 1):x + bw + 1].all():
+                    return x
+                x += step
+            return None
+
+        right, left = channel(x1 + 2, 1), channel(x0 - 2 - bw, -1)
+        x = (right if right is not None else left) if rtl else (left if left is not None else right)
+        if x is not None:
+            d.rectangle([x, y0, x + bw - 1, yb], fill=MARK_COLOR)
+
+
 def facing(work: Path, out_dir: Path | None = None, book_dir: str = "auto",
-           spreads: bool = False, translated_dir: Path | None = None) -> tuple[list[Path], bool]:
+           spreads: bool = False, translated_dir: Path | None = None,
+           overflow: str = "auto") -> tuple[list[Path], bool]:
     """Write the facing-page edition of a work folder whose pages have been
     rendered (work/out/). Returns (images in order, source_is_rtl).
 
     book_dir: "rtl" / "ltr" for the original's reading direction, or "auto".
+    overflow: "auto" gives a book page whose translation had to be set too
+    small in place as running text over several facing pages, the original
+    repeated opposite each with a margin line beside what it covers;
+    "always" does that for every page, "never" keeps every page in place.
     """
     from .render import apply_translations  # same options as the in-place render
 
@@ -104,9 +342,19 @@ def facing(work: Path, out_dir: Path | None = None, book_dir: str = "auto",
         tr = Image.open(tp).convert("RGB")
         if tr.size != orig.size:
             tr = tr.resize(orig.size, Image.LANCZOS)
+        fp = tp.with_suffix(".fit.json")
+        fit = json.loads(fp.read_text()) if fp.exists() else {}
         for k, (a, b) in enumerate(book_pages(orig.width, fold_of(lay, orig), rtl)):
             box = (a, 0, b, orig.height)
-            pairs.append((stem, k, orig.crop(box), tr.crop(box)))
+            if overflow == "always" or (overflow == "auto" and page_is_tight(fit, (a, b), orig.height)):
+                run = running_pages(lay, orig, (a, b))
+                if run:
+                    print(f"{stem}: page {k + 1} too tight in place: running text over "
+                          f"{len(run)} facing page(s)", flush=True)
+                    for j, (o, t) in enumerate(run):
+                        pairs.append((stem, f"{k + 1}-{j + 1}" if len(run) > 1 else k + 1, o, t))
+                    continue
+            pairs.append((stem, k + 1, orig.crop(box), tr.crop(box)))
     if not pairs:
         return [], rtl
 
@@ -120,12 +368,12 @@ def facing(work: Path, out_dir: Path | None = None, book_dir: str = "auto",
             sp = Image.new("RGB", (left.width + right.width, H), (255, 255, 255))
             sp.paste(left, (0, 0))
             sp.paste(right, (left.width, 0))
-            p = out_dir / f"{stem}_{k + 1}.jpg"
+            p = out_dir / f"{stem}_{k}.jpg"
             sp.save(p, quality=92)
             out.append(p)
         else:
             for tag, im in (("a", o), ("b", t)):  # a = original, b = translation
-                p = out_dir / f"{stem}_{k + 1}{tag}.jpg"
+                p = out_dir / f"{stem}_{k}{tag}.jpg"
                 im.save(p, quality=92)
                 out.append(p)
     print(f"facing edition: {len(pairs)} book pages, original on the "

@@ -50,6 +50,11 @@ def main(argv=None):
         s.add_argument("--book-dir", default="auto", choices=["auto", "rtl", "ltr"],
                        help="with --facing: reading direction of the original book; rtl puts the "
                             "original on the right page (auto: from the source text)")
+        s.add_argument("--overflow", default="auto", choices=["auto", "always", "never"],
+                       help="with --facing: a page whose translation had to be set too small in "
+                            "place (a Gemara page) becomes running text over several facing pages, "
+                            "with a margin line on the original beside what each one covers "
+                            "(auto: only those pages)")
     a = ap.parse_args(argv)
 
     if a.cmd in ("extract", "run"):
@@ -67,7 +72,7 @@ def main(argv=None):
     if a.cmd in ("render", "run"):
         pages = render(a.work, direction=a.direction)
         if a.facing:
-            pages, rtl = facing(a.work, book_dir=a.book_dir, spreads=a.spreads)
+            pages, rtl = facing(a.work, book_dir=a.book_dir, spreads=a.spreads, overflow=a.overflow)
             if a.pdf and pages:
                 to_facing_pdf(pages, a.pdf, rtl, a.spreads)
                 print("wrote", a.pdf)

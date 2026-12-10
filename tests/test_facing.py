@@ -123,3 +123,61 @@ def test_row_span_stops_at_text_beside():
     below = {"bbox": [50, 300, 950, 330]}
     lo, hi = R.row_span(seg, [seg, left, below], 1000)
     assert 350 < lo <= 400 and hi == 970
+
+
+def test_overlapping_boxes_are_not_drawn_over_each_other():
+    """Two segments whose OCR boxes overlap (busy pages): the second
+    translation steers round the first instead of being drawn over it."""
+    im = Image.new("RGB", (800, 600), (250, 250, 250))
+    lines_a = [{"bbox": [100, 100 + 40 * i, 700, 130 + 40 * i], "text": "", "height": 30} for i in range(3)]
+    lines_b = [{"bbox": [100, 180 + 40 * i, 700, 210 + 40 * i], "text": "", "height": 30} for i in range(3)]
+    a = {"id": "a", "kind": "text", "bbox": [100, 100, 700, 210], "lines": lines_a, "text": "",
+         "he": "A long English translation that needs every row of its box and more " * 2}
+    b = {"id": "b", "kind": "text", "bbox": [100, 180, 700, 290], "lines": lines_b, "text": "",
+         "he": "Another translation that starts where the first box still is"}
+    mask_b = np.zeros((600, 800), bool)
+    drawn_a = R.typeset(im, a, (0, 0, 0), None, None, "left", None, ltr=True, x_left=100)
+    for x0, y0, x1, y1 in drawn_a:
+        mask_b[y0:y1, x0:x1] = True
+    drawn_b = R.typeset(im, b, (0, 0, 0), None, None, "left", mask_b, ltr=True, x_left=100)
+    for x0, y0, x1, y1 in drawn_b:
+        assert not mask_b[y0 + 2:y1 - 2, x0:x1].any()
+
+
+def test_tight_page_becomes_running_pages_with_margin_marks(tmp_path):
+    """A page whose translation is far longer than its source: the facing
+    edition gives it as running text over several pages, and each repeat
+    of the original has a margin line beside the lines that page covers."""
+    W2, H2 = 600, 800
+    im = Image.new("RGB", (W2, H2), (255, 255, 255))
+    d = ImageDraw.Draw(im)
+    segs, paras = [], []
+    for i in range(12):
+        y = 60 + i * 55
+        d.rectangle([150, y, 450, y + 20], fill=(20, 20, 20))  # a line of print
+        sid = f"s{i + 1}"
+        segs.append({"id": sid, "kind": "text", "bbox": [150, y, 450, y + 20], "text": "x", "role": "",
+                     "para": f"p{i + 1}", "stream": "0:0",
+                     "lines": [{"bbox": [150, y, 450, y + 20], "text": "x", "height": 20}],
+                     "he": " ".join(["word"] * 120)})
+        paras.append(f"p{i + 1}")
+    lay = {"image": "p.png", "segments": segs, "streams": [{"id": "0:0", "label": "central text",
+                                                              "paragraphs": paras}]}
+    fit = {s["id"]: {"size": 6, "nominal": 30, "chars": 600, "bbox": s["bbox"]} for s in segs}
+    assert F.page_is_tight(fit, (0, W2), H2)
+    assert not F.page_is_tight({k: dict(v, size=30) for k, v in fit.items()}, (0, W2), H2)
+    run = F.running_pages(lay, im, (0, W2))
+    assert len(run) > 1
+    marked = []
+    for orig, page in run:
+        o = np.array(orig).astype(int)
+        blue = (o[..., 2] > 150) & (o[..., 0] < 120)
+        assert blue.any()
+        # the line is drawn beside the print, never on it
+        assert not blue[:, 150:451].any()
+        marked.append(set(np.where(blue.any(1))[0]))
+        assert (np.array(page.convert("L")) < 100).any()  # text on the facing page
+    # the pages go down the original in order (a paragraph split between two
+    # pages is marked on both)
+    assert 65 in marked[0] and 65 not in marked[-1]
+    assert 60 + 11 * 55 + 10 in marked[-1] and 60 + 11 * 55 + 10 not in marked[0]
