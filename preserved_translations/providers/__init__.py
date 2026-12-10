@@ -23,4 +23,8 @@ def get_provider(name: str, **kw):
     if name == "manual":
         from .manual import ManualProvider
         return ManualProvider(**kw)
-    raise ValueError(f"unknown provider {name!r} (anthropic, openai, manual)")
+    from .llm import BACKENDS
+    if name in BACKENDS:  # text-only back-ends: local models, xAI, Gemini, OpenRouter, ...
+        from .chat_provider import ChatProvider
+        return ChatProvider(name, **kw)
+    raise ValueError(f"unknown provider {name!r} (anthropic, openai, manual, {', '.join(BACKENDS)})")

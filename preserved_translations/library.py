@@ -1,0 +1,264 @@
+"""The book library used by the desktop app and the MCP server.
+
+    <library>/
+      <book-id>/
+        book.json      title, language, source, settings (written by us)
+        source/        the imported package, unpacked as it came
+        work/          the pipeline's work folder: pages/, layout/, translations/, out/
+
+Books come in as a Sefer Scanner package (a .zip, or the unzipped folder),
+a PDF, or a set of page images. Package format: docs/BOOK-PACKAGE.md.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import stat
+import time
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".heic"}
+MAX_UNPACKED = 8 * 1024 ** 3      # refuse zips that unpack to more than 8 GB
+MAX_FILES = 20000
+
+
+def default_root() -> Path:
+    env = os.environ.get("PRESERVED_TRANSLATIONS_LIBRARY")
+    if env:
+        return Path(env).expanduser()
+    try:
+        from platformdirs import user_documents_dir
+        return Path(user_documents_dir()) / "Preserved Translations"
+    except ImportError:
+        return Path.home() / "Documents" / "Preserved Translations"
+
+
+def slugify(s: str) -> str:
+    s = re.sub(r"[^\w\-]+", "-", s.strip(), flags=re.U).strip("-").lower()
+    return s[:60] or "book"
+
+
+class PackageError(ValueError):
+    pass
+
+
+def safe_unzip(zp: Path, dest: Path) -> None:
+    """Unzip, refusing paths that leave dest, links, and zip bombs."""
+    with zipfile.ZipFile(zp) as z:
+        infos = z.infolist()
+        if len(infos) > MAX_FILES:
+            raise PackageError(f"{zp.name}: too many files ({len(infos)})")
+        if sum(i.file_size for i in infos) > MAX_UNPACKED:
+            raise PackageError(f"{zp.name}: unpacks to more than {MAX_UNPACKED // 1024 ** 3} GB")
+        root = dest.resolve()
+        for i in infos:
+            name = i.filename.replace("\\", "/")
+            parts = PurePosixPath(name).parts
+            if name.startswith("/") or ".." in parts or (parts and ":" in parts[0]):
+                raise PackageError(f"{zp.name}: unsafe path in zip: {i.filename}")
+            if stat.S_ISLNK(i.external_attr >> 16):
+                raise PackageError(f"{zp.name}: zip contains a link: {i.filename}")
+            if parts and (parts[0] == "__MACOSX" or parts[-1] == ".DS_Store"):
+                continue
+            target = (root / name).resolve()
+            if root not in target.parents and target != root:
+                raise PackageError(f"{zp.name}: unsafe path in zip: {i.filename}")
+            if i.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(i) as src, open(target, "wb") as out:
+                shutil.copyfileobj(src, out, 1 << 20)
+
+
+def _natural(p: Path):
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", p.name)]
+
+
+def find_package_root(folder: Path) -> Path:
+    """The folder holding book.json (the zip may or may not wrap it in <slug>/)."""
+    if (folder / "book.json").exists():
+        return folder
+    hits = sorted(p.parent for p in folder.rglob("book.json"))
+    if hits:
+        return min(hits, key=lambda p: len(p.parts))
+    subs = [p for p in folder.iterdir() if p.is_dir() and p.name != "__MACOSX"]
+    files = [p for p in folder.iterdir() if p.is_file()]
+    return subs[0] if len(subs) == 1 and not files else folder
+
+
+def read_package(root: Path) -> dict:
+    """Title, language and the ordered page files (or a PDF) of an unpacked package."""
+    meta = {}
+    bj = root / "book.json"
+    if bj.exists():
+        try:
+            meta = json.loads(bj.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+            raise PackageError(f"book.json is not valid JSON: {e}") from None
+        if meta.get("format_version", 1) > 1:
+            raise PackageError(f"package format version {meta['format_version']} is newer than this app "
+                               "understands; update Preserved Translations")
+    pages: list[Path] = []
+    for entry in sorted(meta.get("pages") or [], key=lambda e: e.get("page", 0)):
+        f = entry.get("file")
+        if not f:
+            continue
+        p = (root / f).resolve()
+        if root.resolve() not in p.parents:
+            raise PackageError(f"book.json points outside the package: {f}")
+        if p.exists():
+            pages.append(p)
+    if not pages:
+        d = root / "pages" if (root / "pages").is_dir() else root
+        pages = sorted((p for p in d.iterdir() if p.suffix.lower() in IMAGE_EXT), key=_natural)
+    pdfs = sorted(root.glob("*.pdf"), key=_natural)
+    if not pages and not pdfs:
+        raise PackageError("no page images or PDF found in the package")
+    return {
+        "title": meta.get("title") or root.name,
+        "language": meta.get("language") or "",
+        "reading_direction": meta.get("reading_direction") or "",
+        "pages": pages,
+        "pdf": pdfs[0] if pdfs else None,
+        "dpi": int(meta.get("dpi") or 300),
+        "meta": meta,
+    }
+
+
+@dataclass
+class Book:
+    root: Path
+
+    @property
+    def id(self) -> str:
+        return self.root.name
+
+    @property
+    def info(self) -> dict:
+        p = self.root / "book.json"
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+
+    def save_info(self, **changes) -> dict:
+        info = {**self.info, **changes}
+        (self.root / "book.json").write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
+        return info
+
+    @property
+    def title(self) -> str:
+        return self.info.get("title") or self.id
+
+    @property
+    def work(self) -> Path:
+        return self.root / "work"
+
+    def inputs(self) -> list[Path]:
+        """What the extract step reads: page images already copied into work/pages/, or the PDF."""
+        info = self.info
+        if info.get("input") == "pdf":
+            return [self.root / "source" / info["pdf"]]
+        return [self.work / "pages" / n for n in info.get("page_files", [])]
+
+    def status(self) -> dict:
+        w = self.work
+        names = lambda d, ext: {p.stem for p in (w / d).glob(ext)} if (w / d).is_dir() else set()
+        layouts, trs, outs = names("layout", "*.json"), names("translations", "*.json"), names("out", "*.jpg")
+        n = len(self.info.get("page_files", [])) or len(layouts)
+        pdf = self.output_pdf()
+        return {"id": self.id, "title": self.title, "pages": n, "extracted": len(layouts),
+                "translated": len(trs & layouts), "rendered": len(outs & layouts),
+                "pdf": str(pdf) if pdf.exists() else None,
+                "language": self.info.get("language", ""), "target": self.info.get("target", "Hebrew")}
+
+    def output_pdf(self) -> Path:
+        return self.root / f"{slugify(self.title)}-translated.pdf"
+
+
+class Library:
+    def __init__(self, root: Path | None = None):
+        self.root = Path(root) if root else default_root()
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def books(self) -> list[Book]:
+        bs = [Book(p) for p in self.root.iterdir() if (p / "book.json").exists()]
+        return sorted(bs, key=lambda b: b.info.get("added", ""), reverse=True)
+
+    def get(self, book_id: str) -> Book:
+        p = (self.root / book_id).resolve()
+        if p.parent != self.root.resolve() or not (p / "book.json").exists():
+            raise KeyError(f"no book {book_id!r} in the library")
+        return Book(p)
+
+    def _new_dir(self, title: str) -> Path:
+        base = slugify(title)
+        p, n = self.root / base, 2
+        while p.exists():
+            p, n = self.root / f"{base}-{n}", n + 1
+        p.mkdir(parents=True)
+        return p
+
+    def import_path(self, src: Path, title: str | None = None) -> Book:
+        """Import a Sefer Scanner package (.zip or folder), a PDF, or one image."""
+        src = Path(src)
+        if not src.exists():
+            raise FileNotFoundError(src)
+        if src.suffix.lower() == ".pdf" or src.suffix.lower() in IMAGE_EXT:
+            return self.import_files([src], title)
+        staging = self.root / f".importing-{os.getpid()}-{int(time.time() * 1000)}"
+        staging.mkdir()
+        try:
+            if src.is_dir():
+                shutil.copytree(src, staging / "pkg")
+            elif zipfile.is_zipfile(src):
+                safe_unzip(src, staging / "pkg")
+            else:
+                raise PackageError(f"{src.name}: not a book package (.zip), folder, PDF or image")
+            root = find_package_root(staging / "pkg")
+            pkg = read_package(root)
+            book_dir = self._new_dir(title or pkg["title"])
+            shutil.move(str(root), book_dir / "source")
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        shutil.rmtree(staging, ignore_errors=True)
+        pkg = read_package(book_dir / "source")
+        return self._finish(Book(book_dir), title or pkg["title"], pkg, origin=src.name)
+
+    def import_files(self, files: list[Path], title: str | None = None) -> Book:
+        files = [Path(f) for f in files]
+        title = title or files[0].stem
+        book_dir = self._new_dir(title)
+        (book_dir / "source").mkdir()
+        for f in files:
+            shutil.copy2(f, book_dir / "source" / f.name)
+        pkg = read_package(book_dir / "source")
+        return self._finish(Book(book_dir), title, pkg, origin=files[0].name)
+
+    def _finish(self, book: Book, title: str, pkg: dict, origin: str) -> Book:
+        pages_dir = book.work / "pages"
+        pages_dir.mkdir(parents=True, exist_ok=True)
+        page_files = []
+        if pkg["pages"]:
+            # the extract step turns images upright in place, so it works on copies
+            width = max(3, len(str(len(pkg["pages"]))))
+            for i, p in enumerate(pkg["pages"], 1):
+                name = f"p{i:0{width}d}{p.suffix.lower()}"
+                shutil.copy2(p, pages_dir / name)
+                page_files.append(name)
+            book.save_info(input="pages")
+        else:
+            book.save_info(input="pdf", pdf=pkg["pdf"].relative_to(book.root / "source").as_posix())
+        book.save_info(title=title, language=pkg["language"], reading_direction=pkg["reading_direction"],
+                       dpi=pkg["dpi"], page_files=page_files, origin=origin,
+                       made_by=pkg["meta"].get("made_by", ""),
+                       target="English" if pkg["language"] == "he" else "Hebrew",
+                       pages_are_single=bool(pkg["meta"].get("pages_are_single")) and bool(page_files),
+                       added=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        return book
+
+    def delete(self, book_id: str) -> None:
+        shutil.rmtree(self.get(book_id).root)

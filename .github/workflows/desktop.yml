@@ -1,0 +1,83 @@
+name: Desktop app
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    paths: ["preserved_translations/**", "packaging/**", "requirements*.txt", ".github/workflows/desktop.yml"]
+  pull_request:
+    paths: ["preserved_translations/**", "packaging/**", "requirements*.txt", ".github/workflows/desktop.yml"]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python packages
+        run: pip install -r requirements-desktop.txt pyinstaller pytest
+
+      - name: Hebrew fonts (Noto Serif Hebrew, SIL Open Font License)
+        shell: bash
+        run: |
+          mkdir -p preserved_translations/fonts
+          base=https://github.com/notofonts/notofonts.github.io/raw/main/fonts/NotoSerifHebrew/hinted/ttf
+          for f in NotoSerifHebrew-Regular.ttf NotoSerifHebrew-Bold.ttf; do
+            curl -fsSL -o preserved_translations/fonts/$f $base/$f
+            python -c "from PIL import ImageFont; ImageFont.truetype('preserved_translations/fonts/$f', 20)"
+          done
+
+      - name: FriBiDi for right-to-left text (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install fribidi
+          mkdir -p packaging/native
+          cp "$(brew --prefix fribidi)/lib/libfribidi.0.dylib" packaging/native/
+      - name: FriBiDi for right-to-left text (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          C:/msys64/usr/bin/bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-fribidi"
+          mkdir -p packaging/native
+          cp C:/msys64/ucrt64/bin/libfribidi-0.dll packaging/native/fribidi.dll
+
+      - name: Tests (no OCR on the build machines)
+        shell: bash
+        run: |
+          mkdir -p preserved_translations/lib && cp packaging/native/* preserved_translations/lib/
+          python -m pytest -q tests
+          python -m preserved_translations.desktop selftest
+
+      - name: Build
+        run: pyinstaller --noconfirm packaging/PreservedTranslations.spec
+
+      - name: Check the built app (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          app="dist/Preserved Translations.app/Contents/MacOS/Preserved Translations"
+          "$app" selftest
+          python packaging/smoke_mcp.py "$app" mcp
+          ditto -c -k --keepParent "dist/Preserved Translations.app" PreservedTranslations-mac.zip
+      - name: Check the built app (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          "dist/Preserved Translations/pt-mcp.exe" selftest
+          python packaging/smoke_mcp.py "dist/Preserved Translations/pt-mcp.exe"
+          7z a PreservedTranslations-windows.zip "./dist/Preserved Translations"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PreservedTranslations-${{ runner.os }}
+          path: PreservedTranslations-*.zip
+      - name: Attach to the release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: PreservedTranslations-*.zip

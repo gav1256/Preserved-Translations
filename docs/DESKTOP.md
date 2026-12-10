@@ -1,0 +1,91 @@
+# Desktop app (Mac and Windows)
+
+A window around the pipeline: a library of books, one-click steps, and a
+choice of who does the translating.
+
+```
+pip install -r requirements-desktop.txt
+python -m preserved_translations app
+```
+
+Ready-made builds: the "Desktop app" GitHub Action builds
+`PreservedTranslations-mac.zip` and `PreservedTranslations-windows.zip`
+(Actions → Desktop app → Run workflow, or push a `v*` tag for a release).
+The builds include the Hebrew font and the right-to-left text library. They are
+not signed yet: on a Mac, right-click the app → Open the first time; on
+Windows, "More info → Run anyway".
+
+**Tesseract OCR must be installed separately** (the app tells you if it is
+missing): Mac `brew install tesseract tesseract-lang`; Windows, the installer
+from <https://github.com/UB-Mannheim/tesseract/wiki> with Hebrew ticked. If it
+lives somewhere unusual, set its path in Settings → Folders.
+
+## Using it
+
+1. **Import book…** (or drop files on the window): a Sefer Scanner `.zip`, a
+   PDF, or page images. See [BOOK-PACKAGE.md](BOOK-PACKAGE.md).
+2. **Read pages (OCR)**: our OCR and layout step finds every text block.
+3. **Translate**: only the *text* of each block goes to the model, never the
+   page image. The model's answer is checked against the block ids.
+4. **Make translated PDF**: the translation is typeset back into each page.
+
+"Translate into" is per book (Hebrew books default to English). Each book's
+files are in `Documents/Preserved Translations/<book>/`.
+
+## Who translates (Settings → Translator)
+
+| Choice | What you need | Notes |
+|---|---|---|
+| Claude (Anthropic API key) | key from console.anthropic.com | best Hebrew quality; pay per use |
+| ChatGPT models (OpenAI API key) | key from platform.openai.com | pay per use |
+| Grok (xAI API key) | key from console.x.ai | pay per use |
+| Gemini, OpenRouter | their API key | OpenRouter: many models behind one key |
+| Local model: Ollama / LM Studio | the program running with a model loaded | free and private; nothing leaves the computer. Small models translate Hebrew much worse; use the largest your computer runs |
+| Other OpenAI-compatible server | its address | e.g. llama.cpp server, vLLM, a company gateway |
+| Claude or ChatGPT desktop app (MCP) | your Claude or ChatGPT membership | see below |
+| By hand | nothing | edit `work/translations/*.json` |
+
+API keys are kept in the system keychain (Keychain on Mac, Credential
+Manager on Windows), never in a settings file. "Test connection" lists the
+models the server offers.
+
+## Using a Claude, ChatGPT or Grok membership
+
+A membership (Claude Pro/Max, ChatGPT Plus/Pro, SuperGrok) is not an API key,
+and other apps can't simply borrow it:
+
+* **Claude**: Anthropic's consumer terms forbid using a Claude Free/Pro/Max
+  login in any other product (clarified February 2026). API keys are the
+  allowed way for apps.
+* **ChatGPT**: OpenAI's "Sign in with ChatGPT" lets Plus/Pro users spend their
+  plan in other apps, but only in apps OpenAI has approved as partners
+  (September 2026). This app is not one, so it can't offer that button.
+* **Grok**: a SuperGrok or X Premium membership does not include the API;
+  the xAI API is billed separately.
+
+The allowed way is the other direction: **the chat app uses this translator
+as a tool**, through MCP (Model Context Protocol). The Claude or ChatGPT
+desktop app starts `preserved_translations mcp`, asks it for the text of the
+next pages, translates the text itself under your membership, and sends each
+page's translation back. Our app then renders the PDF.
+
+* **Claude Desktop** (any plan): Settings → Claude / ChatGPT (MCP) → "Add
+  Preserved Translations to Claude Desktop", restart Claude, then ask
+  *"Translate the book <title> with Preserved Translations."*
+* **ChatGPT desktop app**: add a STDIO MCP server with the command the app
+  shows (Settings → MCP servers). OpenAI's pages differ on which plans allow
+  custom MCP tools in chats; try it on yours.
+* **ChatGPT on the web, Grok connectors**: these only reach servers on the
+  internet. `python -m preserved_translations mcp --http 8765` serves the same
+  tools at a secret URL for a tunnel (e.g. Cloudflare Tunnel, or OpenAI's
+  Secure MCP Tunnel); it leaves out the tool that imports files. For advanced
+  users.
+
+A membership has usage limits, so a long book may take several sessions; the
+tool always continues from the first untranslated page.
+
+## MCP tools
+
+`list_books`, `import_book` (local only), `read_pages`,
+`get_pages_to_translate` (text of up to 5 pages plus the instructions),
+`save_translation` (checked against the page's segment ids), `render_book`.

@@ -1,0 +1,137 @@
+"""The pipeline steps for one library book, shared by the desktop app and the
+MCP server: read the pages (OCR + layout), translate, put the translation back
+into the pages and write the PDF."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from pathlib import Path
+
+from .library import Book
+
+
+def find_tesseract(extra: str | None = None) -> str | None:
+    """Path of the tesseract program; adds its folder to PATH so extract.py finds it."""
+    cands = [extra] if extra else []
+    cands += [shutil.which("tesseract"),
+              r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+              r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+              "/opt/homebrew/bin/tesseract", "/usr/local/bin/tesseract", "/usr/bin/tesseract"]
+    for c in cands:
+        if c and Path(c).is_file():
+            d = str(Path(c).parent)
+            if d not in os.environ.get("PATH", "").split(os.pathsep):
+                os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
+            return c
+    return None
+
+
+def check_setup(tesseract: str | None = None) -> list[str]:
+    """Problems that stop the pipeline on this computer, in plain words."""
+    problems = []
+    t = find_tesseract(tesseract)
+    if not t:
+        problems.append("Tesseract OCR is not installed. Mac: `brew install tesseract tesseract-lang`. "
+                        "Windows: install it from https://github.com/UB-Mannheim/tesseract/wiki and tick "
+                        "Hebrew under additional languages.")
+    else:
+        import subprocess
+        try:
+            langs = subprocess.run([t, "--list-langs"], capture_output=True, text=True, timeout=30).stdout.split()
+        except (OSError, subprocess.SubprocessError):
+            langs = []
+        for need in ("eng", "heb"):
+            if need not in langs:
+                problems.append(f"Tesseract has no '{need}' language data; install the {need} traineddata.")
+    from .native import load_fribidi
+    load_fribidi()
+    from PIL import features
+    if not features.check("raqm"):
+        problems.append("Right-to-left text support (FriBiDi) is missing, so Hebrew would come out in the "
+                        "wrong order. Mac: `brew install fribidi`. The packaged app includes it.")
+    try:
+        from .render import font
+        font("regular", 20)
+    except FileNotFoundError:
+        problems.append("No Hebrew font found: put NotoSerifHebrew-Regular.ttf and -Bold.ttf "
+                        "(or Culmus FrankRuehlCLM) in preserved_translations/fonts/.")
+    return problems
+
+
+def extract_book(book: Book, dpi: int | None = None, langs: str = "eng+heb") -> list[Path]:
+    """OCR + layout for every page not read yet. Pages from Sefer Scanner are
+    already flat single pages, so they are not split at a fold or dewarped again."""
+    from . import extract as ex
+    info = book.info
+    if not info.get("pages_are_single"):
+        return ex.extract(book.inputs(), book.work, dpi or min(300, info.get("dpi", 200)), langs)
+    layout_dir = book.work / "layout"
+    layout_dir.mkdir(parents=True, exist_ok=True)
+    out = []
+    for img in book.inputs():
+        lp = layout_dir / (img.stem + ".json")
+        if not lp.exists():
+            ex.upright(img)
+            data = ex.analyse_v2(img, langs, gutter=0)  # 0 = one page, no fold
+            data["curl"] = []
+            data["source"] = img.name
+            lp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+            print(f"extracted {img.name}: {len(data['segments'])} segments", flush=True)
+        out.append(lp)
+    return out
+
+
+def translate_book(book: Book, provider: str, **kw) -> list[str]:
+    """Translates every page that has no translation yet; returns pages still missing."""
+    from .translate import translate
+    if provider not in ("manual",):
+        kw.setdefault("tgt", book.info.get("target", "Hebrew"))
+    else:
+        kw = {}
+    return translate(book.work, provider, **kw)
+
+
+def render_book(book: Book) -> Path:
+    from .native import load_fribidi
+    load_fribidi()
+    from .render import render, to_pdf
+    pages = render(book.work)
+    if not pages:
+        raise RuntimeError("nothing to render: read the pages first")
+    pdf = book.output_pdf()
+    to_pdf(pages, pdf)
+    return pdf
+
+
+def pages_to_translate(book: Book) -> list[str]:
+    w = book.work
+    have = {p.stem for p in (w / "translations").glob("*.json")} if (w / "translations").is_dir() else set()
+    return [p.stem for p in sorted((w / "layout").glob("*.json")) if p.stem not in have]
+
+
+def page_segments(book: Book, page: str) -> list[dict]:
+    """The text the model translates for one page: segment id, kind, box and OCR text."""
+    from .prompt import user_payload
+    lp = book.work / "layout" / f"{page}.json"
+    if not lp.exists():
+        raise KeyError(f"page {page!r} has not been read yet")
+    return user_payload(json.loads(lp.read_text(encoding="utf-8")))
+
+
+def save_translation(book: Book, page: str, translation: dict) -> int:
+    """Stores a page's translation after checking it names only real segments."""
+    lp = book.work / "layout" / f"{page}.json"
+    if not lp.exists():
+        raise KeyError(f"page {page!r} has not been read yet")
+    ids = {s["id"] for s in json.loads(lp.read_text(encoding="utf-8"))["segments"]}
+    bad = [k for k in translation if k not in ids and not k.startswith(("_", "+"))]
+    if bad:
+        raise ValueError(f"unknown segment ids for page {page}: {', '.join(bad[:10])}")
+    for k, v in translation.items():
+        if isinstance(v, dict) and any(m not in ids for m in v.get("merge", [])):
+            raise ValueError(f"segment {k} merges an unknown segment id")
+    out = book.work / "translations"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"{page}.json").write_text(json.dumps(translation, ensure_ascii=False, indent=1), encoding="utf-8")
+    return len(translation)

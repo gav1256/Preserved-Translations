@@ -1,0 +1,33 @@
+"""Makes right-to-left text work on Mac and Windows.
+
+Pillow lays out Hebrew with libraqm, which it bundles, but raqm needs the
+FriBiDi library, which Pillow's Mac and Windows wheels do not include. The
+packaged app ships FriBiDi next to its other files; here it is loaded early,
+so that raqm finds it already loaded. Run before any text is drawn."""
+from __future__ import annotations
+
+import ctypes
+import sys
+from pathlib import Path
+
+NAMES = {"darwin": ["libfribidi.0.dylib", "libfribidi.dylib"],
+         "win32": ["fribidi.dll", "fribidi-0.dll", "libfribidi-0.dll"]}
+DIRS = {"darwin": ["/opt/homebrew/lib", "/usr/local/lib", "/opt/local/lib"],
+        "win32": [r"C:\msys64\ucrt64\bin", r"C:\msys64\mingw64\bin"]}
+
+
+def load_fribidi() -> bool:
+    if sys.platform not in NAMES:
+        return True  # Linux: the system library is found as usual
+    here = [Path(getattr(sys, "_MEIPASS", "")), Path(sys.executable).parent, Path(__file__).parent / "lib"]
+    for d in [*here, *map(Path, DIRS[sys.platform])]:
+        for n in NAMES[sys.platform]:
+            p = d / n
+            if p.is_file():
+                try:
+                    mode = getattr(ctypes, "RTLD_GLOBAL", 0)
+                    ctypes.CDLL(str(p), mode=mode)
+                    return True
+                except OSError:
+                    continue
+    return False
