@@ -1,0 +1,932 @@
+"""Reading order, paragraphs and continuity (extractor 3).
+
+OCR engines hand back lines grouped in their own way, which on anything but a
+plain one-column page does not say how the text is *read*: which column comes
+first (right-to-left books start on the right), which small-type column is a
+commentary that runs on its own beside the main text (Rashi and Tosafot round
+the Gemara, margin notes, footnotes), where a paragraph really ends, and
+whether the last paragraph of a page goes on over the page.
+
+This module works from the ink, not from OCR, so it holds for scripts OCR
+reads badly (Rashi script) as well:
+
+1. find_lines(): text lines from the ink: letters smeared sideways into
+   lines, never across a white channel that runs down several lines (a
+   column gutter), lines that touch split at the emptiest row.
+2. build_blocks(): lines stacked in one column with the same type size form a
+   block (a piece of a column).
+3. streams: blocks are grouped by type size; a size that sits on both sides
+   of larger type (the commentaries round the Gemara) is split by side.
+   Each stream is read on its own, block by block, in reading order
+   (order_blocks: the column rules of Breuel, 2002, for either direction).
+4. paragraphs(): within a stream, a new paragraph starts after a short last
+   line, at an indented line, after extra space, or at a heading; a
+   paragraph that reaches the foot of one column and goes on at the head of
+   the next stays one paragraph.
+5. link_pages(): the last paragraph of a stream that is still open at the end
+   of a page (its last line is full and has no closing stop) joins the first
+   paragraph of the matching stream on the next page when that one does not
+   start fresh. Consecutive pages are on opposite sides of the spine, so a
+   commentary on the right of one page continues on the left of the next.
+
+Each paragraph becomes one or more segments (one per column piece), so the
+renderer still fills one box at a time, while the translator gets whole
+paragraphs in reading order (see translate.py).
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+import cv2
+import numpy as np
+
+from . import layout as L
+from .preprocess import paper_mask  # noqa: F401  (used by extract)
+
+RTL_LANGS = {"hebrew", "yiddish", "aramaic", "ladino", "judeo-arabic", "arabic", "persian", "farsi", "urdu"}
+SCRIPTS = {
+    "rtl_hebrew": re.compile(r"[֐-׿יִ-ﭏ]"),
+    "arabic": re.compile(r"[؀-ۿ]"),
+    "latin": re.compile(r"[A-Za-zÀ-ɏ]"),
+}
+CLOSING = (".", ":", "׃", "!", "?", ".\"", ".”", ":\"")
+
+
+def direction_of(lang: str) -> str:
+    return "rtl" if lang.strip().lower() in RTL_LANGS else "ltr"
+
+
+def script_of(lang: str) -> re.Pattern:
+    l = lang.strip().lower()
+    if l in {"arabic", "persian", "farsi", "urdu"}:
+        return SCRIPTS["arabic"]
+    if l in RTL_LANGS:
+        return SCRIPTS["rtl_hebrew"]
+    return SCRIPTS["latin"]
+
+
+# ---------------------------------------------------------------- lines
+
+@dataclass
+class Line:
+    bbox: list[int]
+    body: float          # type size: height of the middle 80% of the ink
+    height: int          # box height
+    text: str = ""
+    conf: float = 0.0
+    words: list = field(default_factory=list)
+
+
+def letter_height(ink: np.ndarray) -> float:
+    n, _, st, _ = cv2.connectedComponentsWithStats(ink, 8)
+    hs = st[1:, cv2.CC_STAT_HEIGHT]
+    ws = st[1:, cv2.CC_STAT_WIDTH]
+    ok = (hs >= 5) & (hs < ink.shape[0] / 25) & (ws < 6 * hs) & (ws > 0.15 * hs)
+    return float(np.median(hs[ok])) if ok.sum() > 20 else 20.0
+
+
+def _split_tall(ink: np.ndarray, box, pitch: float) -> list[list[int]]:
+    """Two lines that touch (an ascender meeting a descender) come out as one
+    tall component: cut it at the emptiest rows, one cut per extra line."""
+    x0, y0, x1, y1 = box
+    h = y1 - y0
+    n = max(2, int(round(h / pitch)))
+    if h < 1.25 * pitch:
+        return [box]
+    prof = (ink[y0:y1, x0:x1] > 0).sum(1).astype(float)
+    prof = np.convolve(prof, np.ones(3) / 3, "same")
+    cuts = []
+    for k in range(1, n):
+        c = int(k * h / n)
+        lo, hi = max(1, c - int(0.3 * pitch)), min(h - 1, c + int(0.3 * pitch))
+        if hi <= lo:
+            continue
+        c = lo + int(np.argmin(prof[lo:hi]))
+        # a real gap between two lines: few pixels of ink on that row (an
+        # ascender or descender), against a full line's worth in the bodies
+        if prof[c] < 0.25 * np.percentile(prof, 75):
+            cuts.append(c)
+    if not cuts:
+        return [box]
+    out, a = [], 0
+    for c in cuts + [h]:
+        sub = ink[y0 + a:y0 + c, x0:x1]
+        cols = np.nonzero(sub.any(0))[0]
+        rows = np.nonzero(sub.any(1))[0]
+        if len(cols) and len(rows):
+            out.append([x0 + int(cols[0]), y0 + a + int(rows[0]), x0 + int(cols[-1]) + 1, y0 + a + int(rows[-1]) + 1])
+        a = c
+    return out
+
+
+def _split_gaps(ink: np.ndarray, box, gap: int) -> list[list[int]]:
+    """Cut a box at every run of empty columns wider than gap."""
+    x0, y0, x1, y1 = box
+    col = ink[y0:y1, x0:x1].any(0)
+    out, start, run = [], None, 0
+    for i, c in enumerate(list(col) + [False] * (gap + 1)):
+        if c:
+            if start is None:
+                start = i
+            run, end = 0, i + 1
+        elif start is not None:
+            run += 1
+            if run > gap:
+                out.append([x0 + start, y0, x0 + end, y1])
+                start = None
+    return out or [list(box)]
+
+
+def _is_column_gap(ink: np.ndarray, a: int, b: int, y0: int, y1: int, pitch: float,
+                   reach: float = 5.0) -> bool:
+    """Is the white between x=a and x=b on the row y0..y1 a column gutter?
+    Take the rows a few lines above and below that have text on both sides
+    of it; if, somewhere between a and b, (nearly) none of them has ink, the
+    white runs down the page: a gutter. A wide word space has letters of
+    the lines above and below in it."""
+    H, W = ink.shape
+    r0, r1 = max(0, int(y0 - reach * pitch)), min(H, int(y1 + reach * pitch))
+    m = int(3 * pitch)
+    left = ink[r0:r1, max(0, a - m):a].any(1)
+    right = ink[r0:r1, b:min(W, b + m)].any(1)
+    rows = left & right
+    if rows.sum() < 1.5 * pitch or b - a < 2:
+        return False
+    mid = ink[r0:r1, a:b][rows] > 0
+    frac = mid.mean(0)
+    # a few columns wide, to step over a stray speck
+    k = max(1, int(0.15 * pitch))
+    if len(frac) > k:
+        frac = np.convolve(frac, np.ones(k) / k, "valid")
+    return float(frac.min()) < 0.04
+
+
+def join_pieces(boxes: list[list[int]], pitch: float, ink: np.ndarray) -> list[list[int]]:
+    """Join pieces of one line that the smear left apart, when the white
+    between them is a word space and not a column gutter."""
+    boxes = [list(b) for b in boxes]
+    changed = True
+    while changed:
+        changed = False
+        order = sorted(range(len(boxes)), key=lambda i: boxes[i][0])
+        used = [False] * len(boxes)
+        out = []
+        for i in order:
+            if used[i]:
+                continue
+            cur = boxes[i]
+            for j in order:
+                if used[j] or j == i or boxes[j][0] < cur[2] - 0.5 * pitch:
+                    continue
+                o = boxes[j]
+                hmin = min(cur[3] - cur[1], o[3] - o[1])
+                hmax = max(cur[3] - cur[1], o[3] - o[1])
+                vov = min(cur[3], o[3]) - max(cur[1], o[1])
+                gap = o[0] - cur[2]
+                if vov < 0.5 * hmin or hmax > 2.6 * hmin or gap > 6 * hmax:
+                    continue
+                if gap > 0.4 * hmax and _is_column_gap(ink, cur[2], o[0], max(cur[1], o[1]),
+                                                       min(cur[3], o[3]), pitch):
+                    # a gutter: pieces further along lie beyond it too
+                    break
+                cur = [min(cur[0], o[0]), min(cur[1], o[1]), max(cur[2], o[2]), max(cur[3], o[3])]
+                used[j] = True
+                changed = True
+            used[i] = True
+            out.append(cur)
+        boxes = out
+    return boxes
+
+
+def clean_ink(ink: np.ndarray, gray: np.ndarray) -> np.ndarray:
+    """Drop what the threshold found that is not print: faint marks (the
+    edge of the paper, the shadow of the next page, show-through) and long
+    thin upright strokes (page edges, column rules), which would otherwise
+    tie the lines beside them together."""
+    n, lab, st, _ = cv2.connectedComponentsWithStats(ink, 8)
+    if n < 3:
+        return ink
+    darkest = np.full(n, 255, np.int32)
+    np.minimum.at(darkest, lab.ravel(), gray.ravel().astype(np.int32))
+    area = st[:, cv2.CC_STAT_AREA].astype(float)
+    order = np.argsort(darkest[1:])
+    cum = np.cumsum(area[1:][order])
+    ink_level = float(darkest[1:][order][np.searchsorted(cum, cum[-1] / 2)])
+    paper = float(np.percentile(gray, 90))
+    cut = (ink_level + paper) / 2
+    xh = letter_height(ink)
+    keep = np.ones(n, bool)
+    keep[0] = False
+    keep[1:] &= darkest[1:] <= cut
+    w, h = st[:, cv2.CC_STAT_WIDTH], st[:, cv2.CC_STAT_HEIGHT]
+    keep[1:] &= ~((h[1:] > 8 * xh) & (w[1:] < 0.6 * xh))
+    return np.where(keep[lab], ink, 0).astype(ink.dtype)
+
+
+def find_lines(ink: np.ndarray, xh: float | None = None) -> tuple[list[Line], list[list[int]], float]:
+    """Text lines of a binarised page (ink = 255). Returns (lines, rules, xh):
+    rules are thin horizontal strokes (separators above footnotes, ornaments)."""
+    xh = xh or letter_height(ink)
+    H, W = ink.shape
+    # letters and word spaces smeared into lines; a column gutter is wider
+    # than a word space, so columns stay apart here; wider word spaces
+    # (justified lines, large type) are bridged below, unless they line up
+    # with breaks in the lines above and below (then it is a gutter)
+    k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(3, int(0.6 * xh)) | 1, 1))
+    smear = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, k)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(smear, 8)
+    raw, rules = [], []
+    for i in range(1, n):
+        x, y, w, h, area = st[i]
+        if w < 1.2 * xh and h < 2 * xh:
+            continue  # specks, a lone point or stop
+        if h < 0.45 * xh and w > 4 * xh:
+            rules.append([int(x), int(y), int(x + w), int(y + h)])
+            continue
+        fill = (ink[y:y + h, x:x + w] > 0).mean()
+        if fill < 0.04:
+            continue  # frames, borders
+        raw.append([int(x), int(y), int(x + w), int(y + h)])
+    # pitch of ordinary lines, to recognise two lines stuck together
+    hs = np.array([b[3] - b[1] for b in raw if b[2] - b[0] > 6 * xh]) if raw else np.array([])
+    pitch = float(np.median(hs)) if len(hs) else 1.6 * xh
+    boxes = []
+    for b in raw:
+        h = b[3] - b[1]
+        w = b[2] - b[0]
+        if h > 1.25 * pitch and w > 4 * xh:
+            # lines stuck together by ascenders and descenders, or a picture:
+            # text splits at the white between its lines, a picture does not
+            parts = _split_tall(ink, b, pitch)
+            if len(parts) == 1 and h > 3 * pitch:
+                continue
+            # a cut row can run across a gutter (the lines of two columns
+            # were tied together somewhere): cut it at its gaps again, and
+            # let join_pieces decide which gaps are word spaces
+            for part in parts:
+                boxes += _split_gaps(ink, part, int(0.6 * xh))
+        else:
+            boxes.append(b)
+    boxes = [b for b in boxes if b[2] - b[0] >= 1.2 * xh and b[3] - b[1] < 4 * pitch]
+    boxes = join_pieces(boxes, pitch, ink)
+    lines = [Line(b, L.body_height(ink, b), b[3] - b[1]) for b in boxes]
+    lines.sort(key=lambda l: (l.bbox[1], l.bbox[0]))
+    return lines, rules, xh
+
+
+# ---------------------------------------------------------------- blocks
+
+@dataclass
+class Block:
+    lines: list[Line]
+    level: int = -1
+    lane: str = ""
+    role: str = ""       # head / foot / heading
+
+    @property
+    def bbox(self):
+        b = [l.bbox for l in self.lines]
+        return [min(x[0] for x in b), min(x[1] for x in b), max(x[2] for x in b), max(x[3] for x in b)]
+
+    @property
+    def size(self) -> float:
+        """Type size: median over the lines of the geometric mean of the
+        letter-body height and the line box height (the box tells apart type
+        whose bodies are alike but whose ascenders and descenders differ,
+        such as Rashi script beside square letters)."""
+        return float(np.median([l.body for l in self.lines]))
+
+    @property
+    def pitch(self) -> float:
+        """Distance from line to line (one line: its height and a bit)."""
+        if len(self.lines) < 2:
+            return 1.25 * self.lines[0].height
+        return float(np.median(np.diff([l.bbox[1] for l in self.lines])))
+
+    def edges(self) -> tuple[float, float]:
+        """Column edges: where most lines start and end (short or indented
+        lines do not move them)."""
+        xs0 = [l.bbox[0] for l in self.lines]
+        xs1 = [l.bbox[2] for l in self.lines]
+        if len(self.lines) < 3:
+            return float(min(xs0)), float(max(xs1))
+        return float(np.percentile(xs0, 20)), float(np.percentile(xs1, 80))
+
+
+def _ov(a0, a1, b0, b1) -> float:
+    return min(a1, b1) - max(a0, b0)
+
+
+def build_blocks(lines: list[Line]) -> list[Block]:
+    """Stack lines into column pieces: a line joins the block whose last line
+    sits just above it, over the same span, in the same type size."""
+    blocks: list[Block] = []
+    for ln in sorted(lines, key=lambda l: (l.bbox[1], l.bbox[0])):
+        x0, y0, x1, y1 = ln.bbox
+        best, best_d = None, 1e9
+        for b in blocks:
+            last = b.lines[-1]
+            bx0, _, bx1, _ = b.bbox
+            if len(b.lines) >= 2:
+                bx0, bx1 = b.edges()
+            w = min(x1 - x0, bx1 - bx0)
+            if w <= 0 or _ov(x0, x1, bx0, bx1) < 0.5 * w:
+                continue
+            if len(b.lines) >= 2 and (x1 - x0) > 1.6 * (bx1 - bx0):
+                continue  # a full-width line under one column
+            if _ov(x0, x1, last.bbox[0], last.bbox[2]) <= 0:
+                continue
+            h = max(ln.height, last.height)
+            gap = y0 - last.bbox[3]
+            # a short lone line (a running head, a title) joins only text set
+            # close under it; otherwise the usual line spacing
+            lone_short = len(b.lines) == 1 and (last.bbox[2] - last.bbox[0]) < 0.6 * (x1 - x0)
+            limit = 0.8 * h if lone_short else 1.3 * h
+            if gap < -0.4 * h or gap > limit:
+                continue
+            r = ln.body / max(1.0, last.body)
+            if not 0.72 < r < 1.38:
+                continue
+            if gap < best_d:
+                best, best_d = b, gap
+        if best is None:
+            blocks.append(Block([ln]))
+        else:
+            best.lines.append(ln)
+    return blocks
+
+
+LEVEL_STEP = 1.18  # sizes further apart than this are different kinds of text
+
+
+def _levels(blocks: list[Block]) -> list[float]:
+    """Type sizes of the running text, largest first: cluster the line sizes
+    of blocks of three or more lines; a size needs a fair share of the
+    lines to count (a few large lines are headings, not a stream)."""
+    big = [b for b in blocks if len(b.lines) >= 3] or blocks
+    sizes = sorted((b.size, len(b.lines)) for b in big)
+    if not sizes:
+        return []
+    groups = [[sizes[0]]]
+    for s, n in sizes[1:]:
+        if s / groups[-1][-1][0] > LEVEL_STEP:
+            groups.append([(s, n)])
+        else:
+            groups[-1].append((s, n))
+    total = sum(n for _, n in sizes)
+    keep = [g for g in groups if sum(n for _, n in g) >= max(6, 0.08 * total)]
+    if not keep:
+        keep = [max(groups, key=lambda g: sum(n for _, n in g))]
+    return [float(np.median([s for s, n in g for _ in range(n)])) for g in keep][::-1]
+
+
+def mark_head_foot(blocks: list[Block], H: int) -> None:
+    body = [b for b in blocks if len(b.lines) >= 3]
+    if not body:
+        return
+    top = min(b.bbox[1] for b in body)
+    bot = max(b.bbox[3] for b in body)
+    for b in blocks:
+        if len(b.lines) > 2:
+            continue
+        x0, y0, x1, y1 = b.bbox
+        if y1 <= top + 2 and y0 < 0.15 * H:
+            b.role = "head"
+        elif y0 >= bot - 2 and y1 > 0.85 * H and len(b.lines) == 1:
+            b.role = "foot"
+
+
+def talmud_streams(body: list[Block]) -> bool:
+    """The Talmud page (and books set like it: a central text with
+    commentaries wrapped round it): a column of larger, more widely spaced
+    type with columns of smaller type on both sides at the same height.
+    Type size alone does not separate them reliably (Rashi script has letter
+    bodies like square type), line spacing and position do. Sets level 0 =
+    central text, 1 = commentaries (lane = side), 2 = narrow outer margin
+    columns (lane = side). Returns False, changing nothing, on other pages."""
+    tall = [b for b in body if len(b.lines) >= 6]
+    if len(tall) < 3:
+        return False
+    # column edges where most lines are (a few lines that ran across a
+    # narrow gutter do not widen a column)
+    ex = {id(b): b.edges() for b in body}
+    for m in sorted(tall, key=lambda b: -len(b.lines)):
+        _, my0, _, my1 = m.bbox
+        mx0, mx1 = ex[id(m)]
+        tol = 0.02 * (mx1 - mx0) + 5
+        left = [b for b in tall if b is not m and ex[id(b)][1] <= mx0 + tol and _ov(b.bbox[1], b.bbox[3], my0, my1) > 0.3 * (my1 - my0)]
+        right = [b for b in tall if b is not m and ex[id(b)][0] >= mx1 - tol and _ov(b.bbox[1], b.bbox[3], my0, my1) > 0.3 * (my1 - my0)]
+        if not left or not right:
+            continue
+        nl = max(left, key=lambda b: ex[id(b)][1])
+        nr = min(right, key=lambda b: ex[id(b)][0])
+        if not (m.pitch > 1.08 * nl.pitch and m.pitch > 1.08 * nr.pitch):
+            continue
+        # found: classify every block
+        cx0, cx1 = mx0, mx1
+        cw = np.median([b.bbox[2] - b.bbox[0] for b in (nl, nr)])
+        for b in body:
+            x0, x1 = ex[id(b)]
+            w = x1 - x0
+            inside = _ov(x0, x1, cx0, cx1) > 0.6 * min(w, cx1 - cx0)
+            if inside and (len(b.lines) < 3 or b.pitch > 0.92 * m.pitch):
+                b.level, b.lane = 0, ""
+                if len(b.lines) <= 3 and b.size > 1.22 * m.size:
+                    b.role = "heading"
+                continue
+            side = "right" if (x0 + x1) / 2 > (cx0 + cx1) / 2 else "left"
+            if w < 0.5 * cw and (x1 < ex[id(nl)][0] + tol or x0 > ex[id(nr)][1] - tol):
+                b.level, b.lane = 2, side
+            else:
+                b.level, b.lane = 1, side
+        return True
+    return False
+
+
+def assign_streams(blocks: list[Block], direction: str) -> str:
+    """Give each block a level (type size rank, 0 = largest running text) and
+    a lane ('' or the side, 'right'/'left', when one size sits on both sides
+    of larger type, as commentaries do round the Gemara)."""
+    body = [b for b in blocks if not b.role]
+    if talmud_streams(body):
+        return "talmud"
+    levels = _levels(body)
+    if not levels:
+        return "plain"
+    for b in body:
+        ratios = [abs(np.log(b.size / lv)) for lv in levels]
+        b.level = int(np.argmin(ratios))
+        # a short block clearly larger than its level, over a block of
+        # running text: a heading of that text
+        if len(b.lines) <= 4 and b.size > 1.22 * levels[b.level]:
+            b.role = "heading"
+    for lv in range(len(levels)):
+        mine = [b for b in body if b.level == lv and b.role != "heading"]
+        bigger = [b for b in body if b.level < lv and b.role != "heading" and len(b.lines) >= 3]
+        if not mine or not bigger:
+            continue
+        split = False
+        for m in bigger:
+            mx0, my0, mx1, my1 = m.bbox
+            side_l = any(_ov(b.bbox[1], b.bbox[3], my0, my1) > 0 and b.bbox[2] <= mx0 + 5 for b in mine)
+            side_r = any(_ov(b.bbox[1], b.bbox[3], my0, my1) > 0 and b.bbox[0] >= mx1 - 5 for b in mine)
+            if side_l and side_r:
+                split = True
+                break
+        if not split:
+            continue
+        core = np.median([(b.bbox[0] + b.bbox[2]) / 2 for b in bigger])
+        for b in mine:
+            b.lane = "right" if (b.bbox[0] + b.bbox[2]) / 2 > core else "left"
+    # headings belong to the stream of the text right under them
+    for h in [b for b in body if b.role == "heading"]:
+        hx0, hy0, hx1, hy1 = h.bbox
+        under = [b for b in body if b.role != "heading" and b.bbox[1] >= hy1 - 2
+                 and _ov(hx0, hx1, b.bbox[0], b.bbox[2]) > 0]
+        if under:
+            u = min(under, key=lambda b: b.bbox[1])
+            h.level, h.lane = u.level, u.lane
+    return "plain"
+
+
+def order_blocks(blocks: list[Block], direction: str) -> list[Block]:
+    """Reading order of the blocks of one stream (Breuel 2002, "two
+    geometric rules"): a comes before b if they overlap horizontally and a is
+    above; or if a lies wholly before b in the reading direction and nothing
+    between them vertically spans both. Ties go to the higher block."""
+    n = len(blocks)
+    bb = [b.bbox for b in blocks]
+
+    def before_x(a, b):  # a wholly before b along the line direction
+        return a[0] >= b[2] - 3 if direction == "rtl" else a[2] <= b[0] + 3
+
+    after = [set() for _ in range(n)]
+    for i in range(n):
+        for j in range(n):
+            if i == j:
+                continue
+            a, b = bb[i], bb[j]
+            if _ov(a[0], a[2], b[0], b[2]) > 0:
+                if (a[1] + a[3]) / 2 < (b[1] + b[3]) / 2:
+                    after[i].add(j)
+            elif before_x(a, b):
+                ylo, yhi = min(a[1], b[1]), max(a[3], b[3])
+                blocked = False
+                for k in range(n):
+                    if k in (i, j):
+                        continue
+                    c = bb[k]
+                    if c[1] >= min(a[3], b[3]) - 2 and c[3] <= yhi + 2 and c[1] > ylo and \
+                            _ov(c[0], c[2], a[0], a[2]) > 0 and _ov(c[0], c[2], b[0], b[2]) > 0:
+                        # c spans both and lies below the top one: a separator
+                        if c[1] > min(a[1], b[1]):
+                            blocked = True
+                            break
+                if not blocked and not (a[1] > b[3]):
+                    after[i].add(j)
+    indeg = [0] * n
+    for i in range(n):
+        for j in after[i]:
+            indeg[j] += 1
+    order, ready = [], [i for i in range(n) if indeg[i] == 0]
+    while ready:
+        ready.sort(key=lambda i: (bb[i][1], -bb[i][2] if direction == "rtl" else bb[i][0]))
+        i = ready.pop(0)
+        order.append(i)
+        for j in after[i]:
+            indeg[j] -= 1
+            if indeg[j] == 0:
+                ready.append(j)
+    if len(order) < n:  # a cycle (crooked photo): fall back to top-down
+        rest = sorted(set(range(n)) - set(order), key=lambda i: (bb[i][1], bb[i][0]))
+        order += rest
+    return [blocks[i] for i in order]
+
+
+# ---------------------------------------------------------------- paragraphs
+
+def _line_flags(block: Block, direction: str):
+    """Per line: (indented at the start, ends short, extra space above)."""
+    out = []
+    hs = [l.height for l in block.lines]
+    h = float(np.median(hs))
+    gaps = [b.bbox[1] - a.bbox[3] for a, b in zip(block.lines, block.lines[1:])]
+    g0 = float(np.median(gaps)) if gaps else 0.0
+    n = len(block.lines)
+    for i, l in enumerate(block.lines):
+        x0, _, x1, _ = l.bbox
+        # the column's edges near this line (photos curve and lean, and a
+        # column can widen further down, so the block's own edges mislead)
+        near = [block.lines[j] for j in range(max(0, i - 3), min(n, i + 4)) if j != i]
+        if len(near) >= 2:
+            c0 = float(np.percentile([o.bbox[0] for o in near], 25))
+            c1 = float(np.percentile([o.bbox[2] for o in near], 75))
+        else:
+            c0, c1 = block.edges()
+        start_in = (c1 - x1) if direction == "rtl" else (x0 - c0)
+        end_in = (x0 - c0) if direction == "rtl" else (c1 - x1)
+        indent = start_in > 0.9 * h
+        short = end_in > 1.6 * h
+        space = i > 0 and gaps[i - 1] > g0 + 0.45 * h
+        out.append((indent, short, space))
+    return out
+
+
+def paragraphs(stream_blocks: list[Block], direction: str,
+               end_marks: tuple = ()) -> list[list[tuple[Block, Line]]]:
+    """Split the lines of a stream, read in order, into paragraphs. end_marks:
+    stops that close a paragraph in this kind of book when they end a line
+    (':' in Hebrew Torah literature), read from the OCR text."""
+    paras: list[list[tuple[Block, Line]]] = []
+    prev_short = True
+    for b in stream_blocks:
+        flags = _line_flags(b, direction)
+        if b.role == "heading":
+            paras.append([(b, l) for l in b.lines])
+            prev_short = True
+            continue
+        for i, (l, (indent, short, space)) in enumerate(zip(b.lines, flags)):
+            centred = indent and short
+            new = not paras or prev_short or indent or space or centred
+            if i == 0 and len(b.lines) == 1 and paras and not prev_short and not indent:
+                new = False
+            if new:
+                paras.append([])
+            paras[-1].append((b, l))
+            prev_short = short or centred or (bool(end_marks) and l.text.rstrip().endswith(end_marks))
+    return paras
+
+
+# ---------------------------------------------------------------- page analysis
+
+def _word_rows(words: list[dict]) -> list[list[dict]]:
+    """Words of one line box in rows, top first. A box normally holds one
+    row; two rows end up in one box when a drop capital or a tall picture
+    ties them together, and their words must not be read interleaved."""
+    if len(words) < 2:
+        return [list(words)]
+    hs = sorted(int(w["height"]) for w in words)
+    tol = 0.5 * hs[len(hs) // 2]
+    rows: list[list[dict]] = []
+    for w in sorted(words, key=lambda w: int(w["top"]) + int(w["height"]) / 2):
+        cy = int(w["top"]) + int(w["height"]) / 2
+        if rows:
+            r = rows[-1]
+            mid = np.mean([int(v["top"]) + int(v["height"]) / 2 for v in r])
+            if cy - mid <= tol:
+                r.append(w)
+                continue
+        rows.append([w])
+    return rows
+
+
+VOWEL = re.compile(r"[aeiouyAEIOUY]")
+
+
+def _real_word(text: str, conf: float, script: re.Pattern) -> bool:
+    """A word OCR is sure of in this script: 3+ letters, most of the word,
+    and for Latin a vowel (Hebrew misread as Latin gives "TT Pp Wr")."""
+    t = "".join(script.findall(text))
+    if len(t) < 3 or conf < 80 or len(t) < 0.6 * len(text.strip("()[],.;:\"'“”‘’")):
+        return False
+    return bool(VOWEL.search(t)) if re.match(r"[A-Za-z]", t) else True
+
+
+def attach_words(lines: list[Line], words: list[dict], direction: str) -> None:
+    """Hang OCR words (tesseract TSV rows) on the lines that hold them."""
+    for w in words:
+        x0, y0 = int(w["left"]), int(w["top"])
+        x1, y1 = x0 + int(w["width"]), y0 + int(w["height"])
+        area = max(1, (x1 - x0) * (y1 - y0))
+        best, best_a = None, 0.0
+        for l in lines:
+            a = max(0, _ov(x0, x1, l.bbox[0], l.bbox[2])) * max(0, _ov(y0, y1, l.bbox[1], l.bbox[3]))
+            if a > best_a:
+                best, best_a = l, a
+        if best is not None and best_a > 0.4 * area:
+            best.words.append(w)
+    for l in lines:
+        ws = []
+        for row in _word_rows(l.words):
+            ws += sorted(row, key=lambda w: int(w["left"]), reverse=direction == "rtl")
+        l.text = " ".join(w["text"] for w in ws)
+        l.conf = float(np.mean([float(w["conf"]) for w in ws])) if ws else 0.0
+
+
+def orphan_lines(ink: np.ndarray, lines: list[Line], words: list[dict], direction: str) -> list[Line]:
+    """Words OCR read where no text line was found: labels inside a diagram
+    or a photo (the ink there is one big picture). They become lines of
+    their own, grouped as OCR grouped them, so they are translated too."""
+    got = {id(w) for l in lines for w in l.words}
+    groups: dict[tuple, list[dict]] = {}
+    for w in words:
+        if id(w) in got or float(w.get("conf", 0)) < 40 or len(w["text"].strip()) < 2:
+            continue
+        key = (w.get("block_num"), w.get("par_num"), w.get("line_num"))
+        groups.setdefault(key, []).append(w)
+    out = []
+    for ws in groups.values():
+        box = [min(int(w["left"]) for w in ws), min(int(w["top"]) for w in ws),
+               max(int(w["left"]) + int(w["width"]) for w in ws),
+               max(int(w["top"]) + int(w["height"]) for w in ws)]
+        if box[2] <= box[0] or box[3] <= box[1]:
+            continue
+        conf = float(np.mean([float(w["conf"]) for w in ws]))
+        # at the very edge of the photo, or an unsure scrap where the ink
+        # was dropped as off the paper or too faint: noise. Words OCR is sure
+        # of are kept even then (labels printed light or in colour)
+        H, W = ink.shape
+        if box[0] < 0.01 * W or box[2] > 0.99 * W:
+            continue
+        if conf < 80 and ((ink[box[1]:box[3], box[0]:box[2]] > 0).mean() < 0.05 or
+                          (len(ws) == 1 and conf < 70)):
+            continue
+        ln = Line(box, L.body_height(ink, box), box[3] - box[1])
+        ln.words = ws
+        ws = sorted(ws, key=lambda w: int(w["left"]), reverse=direction == "rtl")
+        ln.text = " ".join(w["text"] for w in ws)
+        ln.conf = float(np.mean([float(w["conf"]) for w in ws]))
+        out.append(ln)
+    return out
+
+
+def analyse_page(ink: np.ndarray, words: list[dict], direction: str, src_script: re.Pattern,
+                 keep_script: re.Pattern, x_offset: int = 0, page: int = 0,
+                 end_marks: tuple = ()) -> dict:
+    """Streams, paragraphs and segments of ONE page (a half of a spread is
+    passed on its own). Boxes are shifted by x_offset into photo coordinates."""
+    H, W = ink.shape
+    lines, rules, xh = find_lines(ink)
+    attach_words(lines, words, direction)
+    lines += orphan_lines(ink, lines, words, direction)
+    blocks = build_blocks(lines)
+    mark_head_foot(blocks, H)
+    page_kind = assign_streams(blocks, direction)
+    streams: dict[tuple, list[Block]] = {}
+    for b in blocks:
+        if b.role in ("head", "foot") or b.level < 0:
+            continue
+        streams.setdefault((b.level, b.lane), []).append(b)
+
+    def sh(box):
+        return [box[0] + x_offset, box[1], box[2] + x_offset, box[3]]
+
+    def line_dict(l: Line):
+        return {"bbox": sh(l.bbox), "text": l.text, "conf": round(l.conf, 1), "height": int(l.height),
+                "body": round(l.body, 1)}
+
+    def kind_of(l: Line) -> str:
+        """'keep' for a line already in the target script (a quoted verse,
+        printed as it is), else 'text'. Pointed Hebrew is often read partly
+        as Latin junk ("TPT PIB WS"), so a line counts as source text only if
+        it has words OCR is sure of in the source script."""
+        if keep_script is src_script or not l.words:
+            return "text"
+        n_keep = len(keep_script.findall(l.text))
+        n_src = len(src_script.findall(l.text))
+        if n_keep < 3 or n_keep < 0.3 * (n_keep + n_src):
+            return "text"
+        real = sum(1 for w in l.words if _real_word(w["text"], float(w["conf"]), src_script))
+        n_keep_words = sum(1 for w in l.words if len(keep_script.findall(w["text"])) >= 2)
+        if real >= 3 or (real >= 2 and real >= n_keep_words):
+            return "text"
+        return "keep"
+
+    segments, paras_out, stream_out = [], [], []
+    # streams in reading order: larger type first, then by side in reading direction
+    keys = sorted(streams, key=lambda k: (k[0], {"right": 0, "left": 1, "": 0}[k[1]] if direction == "rtl"
+                                          else {"left": 0, "right": 1, "": 0}[k[1]]))
+    for (lv, lane) in keys:
+        sid = f"{page}:{lv}{lane[:1]}"
+        ordered = order_blocks(streams[(lv, lane)], direction)
+        st = {"id": sid, "page": page, "level": lv, "lane": lane,
+              "label": stream_label(page_kind, lv, lane),
+              "size": round(float(np.median([l.body for b in streams[(lv, lane)] for l in b.lines])), 1),
+              "pitch": round(float(np.median([b.pitch for b in streams[(lv, lane)]])), 1),
+              "paragraphs": []}
+        for para in paragraphs(ordered, direction, end_marks):
+            pid = f"p{len(paras_out) + 1}"
+            # one segment per column piece, and a new one where the text
+            # switches between source-language lines and lines already in
+            # the target language (a quoted verse is kept as printed)
+            pieces: list[list[tuple[Block, Line]]] = []
+            kinds: list[str] = []
+            prev_kind = None
+            for b, l in para:
+                k = kind_of(l)
+                # an unsure line right under a verse is the verse's garbled tail
+                if k == "text" and prev_kind == "keep" and l.conf < 75:
+                    k = "keep"
+                if pieces and pieces[-1][0][0] is b and k == prev_kind:
+                    pieces[-1].append((b, l))
+                else:
+                    pieces.append([(b, l)])
+                    kinds.append(k)
+                prev_kind = k
+            seg_ids = []
+            for k, piece in enumerate(pieces):
+                ls = [l for _, l in piece]
+                text = " ".join(l.text for l in ls if l.text).replace("- ", "")
+                seg = {"id": "", "kind": kinds[k],
+                       "bbox": sh([min(l.bbox[0] for l in ls), min(l.bbox[1] for l in ls),
+                                   max(l.bbox[2] for l in ls), max(l.bbox[3] for l in ls)]),
+                       "lines": [line_dict(l) for l in ls], "text": text, "he": None,
+                       "role": piece[0][0].role if piece[0][0].role == "heading" else "",
+                       "para": pid, "stream": sid, "part": k}
+                segments.append(seg)
+                seg_ids.append(seg)
+            first_b, first_l = para[0]
+            last_b, last_l = para[-1]
+            f_flags = _line_flags(first_b, direction)[first_b.lines.index(first_l)]
+            l_flags = _line_flags(last_b, direction)[last_b.lines.index(last_l)]
+            last_text = last_l.text.strip()
+            paras_out.append({
+                "id": pid, "stream": sid, "segs": seg_ids,
+                "heading": first_b.role == "heading",
+                # could this paragraph be the rest of one from the page before?
+                "starts_fresh": bool(first_b.role == "heading" or f_flags[0]),
+                # does it run on past the end of this page?
+                "open_end": bool(not l_flags[1] and not last_text.endswith(CLOSING + tuple(end_marks))
+                                 and first_b.role != "heading"),
+            })
+            st["paragraphs"].append(pid)
+        # only the first paragraph of a stream can continue an earlier page,
+        # only the last can run on to the next
+        for i, pid in enumerate(st["paragraphs"]):
+            p = paras_out[int(pid[1:]) - 1]
+            p["first_in_stream"] = i == 0
+            p["last_in_stream"] = i == len(st["paragraphs"]) - 1
+            # a break was found before / after it on this page
+            if i > 0:
+                p["starts_fresh"] = True
+            if i < len(st["paragraphs"]) - 1:
+                p["open_end"] = False
+        stream_out.append(st)
+    # running heads and page numbers: translated too, each on its own
+    hf = [b for b in blocks if b.role in ("head", "foot")]
+    if hf:
+        sid = f"{page}:h"
+        st = {"id": sid, "page": page, "level": -1, "lane": "", "size": 0.0, "pitch": 0.0,
+              "label": "running head / page number", "paragraphs": []}
+        for b in sorted(hf, key=lambda b: (b.bbox[1], -b.bbox[2] if direction == "rtl" else b.bbox[0])):
+            pid = f"p{len(paras_out) + 1}"
+            text = " ".join(l.text for l in b.lines if l.text)
+            # a verse set above the text can look like a running head: keep
+            # it when most of its letters are in kept lines
+            n = {"keep": 0, "text": 0}
+            for l in b.lines:
+                n[kind_of(l)] += len(l.text)
+            seg = {"id": "", "kind": "keep" if n["keep"] > n["text"] else "text",
+                   "bbox": sh(b.bbox), "lines": [line_dict(l) for l in b.lines], "text": text,
+                   "he": None, "role": b.role, "para": pid, "stream": sid, "part": 0}
+            segments.append(seg)
+            paras_out.append({"id": pid, "stream": sid, "segs": [seg], "heading": False, "role": b.role,
+                              "starts_fresh": True, "open_end": False,
+                              "first_in_stream": False, "last_in_stream": False})
+            st["paragraphs"].append(pid)
+        stream_out.append(st)
+    return {"segments": segments, "paragraphs": paras_out, "streams": stream_out, "kind": page_kind,
+            "rules": [sh(r) for r in rules], "xh": round(xh, 1)}
+
+
+def stream_label(page_kind: str, level: int, lane: str) -> str:
+    """Plain words for the translator about what a stream is."""
+    side = f" ({lane} side)" if lane else ""
+    if page_kind == "talmud":
+        return ["central text", f"commentary column{side}", f"margin notes{side}"][min(level, 2)]
+    if level == 0:
+        return "main text"
+    return f"smaller type: notes or commentary{side}"
+
+
+# ---------------------------------------------------------------- across pages
+
+def _match_stream(st: dict, cands: list[dict]) -> dict | None:
+    """The stream on the next page that continues st: about the same type
+    size and, for side streams, the other side (the next page lies on the
+    other side of the spine)."""
+    mirror = {"right": "left", "left": "right", "": ""}
+    best, best_r = None, 0.2
+    for c in cands:
+        if st["size"] <= 0 or c["size"] <= 0:
+            continue
+        r = abs(np.log(c["size"] / st["size"]))
+        if st["lane"] and c["lane"] and c["lane"] != mirror[st["lane"]]:
+            continue
+        if r < best_r:
+            best, best_r = c, r
+    return best
+
+
+def link_pages(pages: list[dict]) -> list[tuple[str, str]]:
+    """pages: book pages in reading order, each {"key": unique page key,
+    "streams": [...], "paragraphs": {pid: para}}. Returns (from, to) pairs of
+    "<page key>/<pid>" for paragraphs that run over the page."""
+    links = []
+    for a, b in zip(pages, pages[1:]):
+        for st in a["streams"]:
+            if not st["paragraphs"]:
+                continue
+            last = a["paragraphs"][st["paragraphs"][-1]]
+            if not last.get("open_end"):
+                continue
+            nxt = _match_stream(st, [s for s in b["streams"] if s["paragraphs"]])
+            if not nxt:
+                continue
+            first = b["paragraphs"][nxt["paragraphs"][0]]
+            if first.get("starts_fresh"):
+                continue
+            links.append((f"{a['key']}/{last['id']}", f"{b['key']}/{first['id']}"))
+    return links
+
+
+# ---------------------------------------------------------------- splitting translations
+
+MARKS = ("**", "__")
+
+
+def split_text(text: str, weights: list[float]) -> list[str]:
+    """Share one paragraph's translation among the boxes it is set in, in
+    proportion to their room, breaking between words (at a sentence end when
+    one is near), and keeping **bold** / __underline__ runs closed in each box."""
+    if len(weights) <= 1:
+        return [text]
+    words = text.split(" ")
+    total = sum(weights) or 1.0
+    n = len(text)
+    pieces, start = [], 0
+    pos = [0]
+    for w in words:
+        pos.append(pos[-1] + len(w) + 1)
+    acc = 0.0
+    for wt in weights[:-1]:
+        acc += wt
+        target = n * acc / total
+        # candidate cut points: after word k (index into pos)
+        best, best_score = None, 1e18
+        for k in range(start + 1, len(words)):
+            d = abs(pos[k] - target)
+            if d > 0.2 * n + 20:
+                continue
+            prev = words[k - 1]
+            bonus = 0.5 if prev.endswith((".", ":", ";", "?", "!", ".”", ".\"")) else 1.0
+            score = d * bonus
+            if score < best_score:
+                best, best_score = k, score
+        if best is None:
+            best = min(len(words), max(start + 1, int(round(len(words) * acc / total))))
+        pieces.append(" ".join(words[start:best]))
+        start = best
+    pieces.append(" ".join(words[start:]))
+    # keep markup balanced in every piece
+    out, carry = [], []
+    for p in pieces:
+        p = "".join(carry) + p
+        carry = []
+        for m in MARKS:
+            if p.count(m) % 2:
+                p = p + m
+                carry.append(m)
+        out.append(p.strip())
+    return out

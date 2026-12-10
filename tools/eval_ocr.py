@@ -1,6 +1,6 @@
 """Score the extractor against hand-checked reference text.
 
-    python tools/eval_ocr.py path/to/manifest.json [--extractor 1 2]
+    python tools/eval_ocr.py path/to/manifest.json [--extractor 1 2 3]
 
 manifest.json lists pages: {"name", "pdf" (relative to the manifest), "page"
 (1-based), "en": reference English text file, "he": optional reference Hebrew
@@ -49,7 +49,9 @@ def run(img: Path, version: int) -> dict:
     if version == 1:
         return ex.analyse(img)
     info = ex.prepare(img)
-    return ex.analyse_v2(img, gutter=info["gutter"])
+    if version == 2:
+        return ex.analyse_v2(img, gutter=info["gutter"])
+    return ex.analyse_v3(img, gutter=info["gutter"])
 
 
 def main():

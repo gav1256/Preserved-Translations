@@ -19,8 +19,10 @@ def main(argv=None):
         s.add_argument("-o", "--work", type=Path, required=True)
         s.add_argument("--dpi", type=int, default=150)
         s.add_argument("--langs", default="eng+heb", help="tesseract languages present on the page")
-        s.add_argument("--extractor", type=int, default=2, choices=[1, 2],
-                       help="2 (default): split spreads, dewarp, lighting fix, better Hebrew; "
+        s.add_argument("--extractor", type=int, default=3, choices=[1, 2, 3],
+                       help="3 (default): extractor 2 plus reading order, columns and commentary "
+                            "streams, paragraphs and paragraphs that run over the page; "
+                            "2: split spreads, dewarp, lighting fix, better Hebrew, OCR's own grouping; "
                             "1: the original extractor, to reuse translations made with it")
         s.add_argument("--tessdata-dir", default=None,
                        help="folder with extra tesseract models, e.g. tessdata_best or DictaRashi")
@@ -33,7 +35,14 @@ def main(argv=None):
             s.add_argument("-o", "--work", type=Path, required=True)
         s.add_argument("--provider", default="anthropic", choices=["anthropic", "openai", "manual"])
         s.add_argument("--model", default=None)
-        s.add_argument("--target", default="Hebrew")
+        s.add_argument("--book-notes", default="",
+                       help="what the book is, in your words (added to work/book.json and sent with "
+                            "every request), e.g. 'Chassidic commentary on the weekly parsha'")
+    for name in ("extract", "translate", "run"):
+        s = sub.choices[name]
+        s.add_argument("--source", default=None,
+                       help="language of the book (default English; Hebrew books are read right to left)")
+        s.add_argument("--target", default="Hebrew", help="language to translate into")
     for name in ("render", "run"):
         s = sub.choices.get(name) or sub.add_parser(name)
         if name == "render":
@@ -43,14 +52,13 @@ def main(argv=None):
 
     if a.cmd in ("extract", "run"):
         extract(a.inputs, a.work, a.dpi, a.langs, version=a.extractor, dewarp=not a.no_dewarp,
-                tessdata=a.tessdata_dir, keep_lang=a.keep_lang)
+                tessdata=a.tessdata_dir, keep_lang=a.keep_lang, source=a.source or "English",
+                target=a.target)
     if a.cmd in ("translate", "run"):
-        kw = {"tgt": a.target}
+        kw = {}
         if a.model:
             kw["model"] = a.model
-        if a.provider == "manual":
-            kw = {}
-        missing = translate(a.work, a.provider, **kw)
+        missing = translate(a.work, a.provider, src=a.source, tgt=a.target, notes=a.book_notes, **kw)
         if missing:
             print(f"{len(missing)} pages have no translation yet in {a.work/'translations'}")
     if a.cmd in ("render", "run"):

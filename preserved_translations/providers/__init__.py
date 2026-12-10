@@ -1,5 +1,6 @@
-"""Translation back-ends. Each takes (page image, layout) and returns
-{segment_id: translation | {"he":..., "merge":[...]}}."""
+"""Translation back-ends. Each has complete(system, user) -> str: text in,
+text out (no page images; translate.py builds the request and reads the
+JSON answer). A new back-end only needs that method and a name below."""
 from __future__ import annotations
 
 import json
