@@ -159,3 +159,23 @@ def test_justified_heading_over_each_column_stays_in_its_column():
     order = [p["segs"][0]["bbox"] for p in main_paras(r)]
     # the right column (with its heading) is read before the left one
     assert order[0][0] >= 590
+
+
+def test_first_line_of_two_columns_under_full_width_text_is_cut_at_the_gutter():
+    """Two columns start under a paragraph set across the whole width. The
+    lines above run through the gutter, so the ink alone does not show it
+    on the columns' first line; the lines under it stand in two columns."""
+    ink = np.zeros((1400, 1100), np.uint8)
+    column(ink, 100, 1000, 100, 6)            # full width
+    for i in range(6):  # with letters, not a word space, over the gutter below
+        ink[100 + i * PITCH:100 + i * PITCH + XH, 490:550] = 255
+    # first lines of the columns: the gutter (500-540) is as wide as the
+    # word spaces of the text above
+    for x0, x1 in ((540, 1000), (100, 500)):
+        column(ink, x0, x1, 360, 12)
+        for i in range(12):  # a solid last word: no river of word spaces down the column
+            ink[360 + i * PITCH:360 + i * PITCH + XH, x1 - 60:x1] = 255
+    lines, _, _ = flow.find_lines(ink)
+    first = sorted((l.bbox for l in lines if 350 < l.bbox[1] < 380), key=lambda b: b[0])
+    assert len(first) == 2
+    assert first[0][2] <= 510 and first[1][0] >= 530

@@ -171,17 +171,44 @@ def _lines_run_through(boxes: list[list[int]], a: int, b: int, y0: int, y1: int,
     ink on only a few rows of each line, so a few lines can leave one.
     Counted in whole lines (the pieces the smear made), each line of the two
     columns beside a gutter stops at it."""
-    m = 3 * pitch
     near = [o for o in boxes if o[3] > y0 - reach * pitch and o[1] < y1 + reach * pitch
             and not (o[1] < y1 and o[3] > y0)]
+    cross, pairs = _cross_and_pairs(near, a, b, pitch)
+    return cross >= 2 and cross > 2 * pairs
+
+
+def _cross_and_pairs(near: list[list[int]], a: int, b: int, pitch: float,
+                     in_step: bool = True) -> tuple[int, int]:
+    """Of these lines: how many run through the white between x=a and x=b,
+    and on how many rows one line stops and another starts with white
+    between them that overlaps it (the two sides of a gutter). in_step:
+    the two lines of a pair must share their row; else they may be up to
+    about half a line apart (the lines of two columns need not keep in step)."""
+    m = 3 * pitch
     cross = sum(1 for o in near if o[0] <= a and o[2] >= b)
-    # rows where one line stops and another starts with white between them
-    # that overlaps this white: the two sides of a gutter
     pairs = sum(1 for l in near if a - m <= l[2] < b and
                 any(r[0] > l[2] and r[0] <= b + m and _ov(l[2], r[0], a, b) > 0 and
-                    min(l[3], r[3]) - max(l[1], r[1]) > 0.5 * min(l[3] - l[1], r[3] - r[1])
+                    (min(l[3], r[3]) - max(l[1], r[1]) > 0.5 * min(l[3] - l[1], r[3] - r[1]) if in_step
+                     else abs((l[1] + l[3]) - (r[1] + r[3])) < 0.6 * max(l[3] - l[1], r[3] - r[1]))
                     for r in near))
-    return cross >= 2 and cross > 2 * pairs
+    return cross, pairs
+
+
+def _columns_on_one_side(boxes: list[list[int]], a: int, b: int, y0: int, y1: int,
+                         pitch: float, reach: float = 8.0) -> bool:
+    """Do the lines just under (or just over) this row stand in two columns
+    either side of the white between x=a and x=b, none running through it?
+    Then the row is the first (or last) line of those columns, though text
+    set across the whole width on its other side hid the gutter from the
+    ink test."""
+    below = [o for o in boxes if y1 - 2 <= o[1] and o[3] <= y1 + reach * pitch]
+    above = [o for o in boxes if y0 - reach * pitch <= o[1] and o[3] <= y0 + 2]
+    for side, other in ((below, above), (above, below)):
+        cross, pairs = _cross_and_pairs(side, a, b, pitch, in_step=False)
+        o_cross, o_pairs = _cross_and_pairs(other, a, b, pitch, in_step=False)
+        if pairs >= 3 and 3 * cross <= pairs and o_cross >= 2 and o_pairs == 0:
+            return True
+    return False
 
 
 def join_pieces(boxes: list[list[int]], pitch: float, ink: np.ndarray) -> list[list[int]]:
@@ -192,11 +219,38 @@ def join_pieces(boxes: list[list[int]], pitch: float, ink: np.ndarray) -> list[l
     made: where whole lines run through that white, it is a word space (a
     heading set justified across its column, with only a line or two of text
     near it for the ink test to go by)."""
-    boxes = _join(boxes, pitch, lambda cur, o: _is_column_gap(
-        ink, cur[2], o[0], max(cur[1], o[1]), min(cur[3], o[3]), pitch))
-    lines = [list(b) for b in boxes]
-    return _join(boxes, pitch, lambda cur, o: not _lines_run_through(
-        lines, cur[2], o[0], min(cur[1], o[1]), max(cur[3], o[3]), pitch))
+    def ink_gutter(cur, o):
+        return _is_column_gap(ink, cur[2], o[0], max(cur[1], o[1]), min(cur[3], o[3]), pitch)
+
+    def passes(columns):
+        """columns(cur, o): a gutter by the lines found before, or None."""
+        first = _join(pieces, pitch, lambda cur, o: ink_gutter(cur, o) or bool(columns and columns(cur, o)))
+        lines = [list(b) for b in first]
+        return _join(first, pitch, lambda cur, o: not _lines_run_through(
+            lines, cur[2], o[0], min(cur[1], o[1]), max(cur[3], o[3]), pitch)
+            or bool(columns and columns(cur, o)))
+
+    pieces = [list(b) for b in boxes]
+    lines = passes(None)
+    # with whole lines to go by: a row the ink test let run across a gutter
+    # (text set across the full width over or under two columns hides it)
+    # is cut again where the lines just under or over it stand in two columns
+    if any(_columns_on_one_side(lines, p[2], q[0], min(p[1], q[1]), max(p[3], q[3]), pitch)
+           for p, q in _gaps(pieces, lines)):
+        found = lines
+        lines = passes(lambda cur, o: _columns_on_one_side(
+            found, cur[2], o[0], min(cur[1], o[1]), max(cur[3], o[3]), pitch))
+    return lines
+
+
+def _gaps(pieces: list[list[int]], lines: list[list[int]]):
+    """Neighbouring pieces that were joined into one line, with white between."""
+    for ln in lines:
+        inside = sorted((p for p in pieces if p[0] >= ln[0] and p[2] <= ln[2] and p[1] >= ln[1]
+                         and p[3] <= ln[3]), key=lambda p: p[0])
+        for p, q in zip(inside, inside[1:]):
+            if q[0] > p[2]:
+                yield p, q
 
 
 def _join(boxes: list[list[int]], pitch: float, is_gutter) -> list[list[int]]:
