@@ -116,7 +116,7 @@ def _passages(lay: dict, x_range: tuple[int, int]) -> tuple[list[dict], list[str
 
     # running head in reading order across the page (each word of it may be
     # a segment of its own), then the foot
-    rtl_src = lay.get("direction") == "rtl"
+    rtl_src = sizes.source_rtl(lay)
     hs = sorted((s for s in segs if s.get("role") == "head" and clean(s.get("he")).strip()),
                 key=lambda s: (s["bbox"][1] // 40, -s["bbox"][2] if rtl_src else s["bbox"][0]))
     heads = [clean(s["he"]).replace("**", "").strip() for s in hs]
@@ -205,7 +205,7 @@ def running_pages(lay: dict, original: Image.Image, x_range: tuple[int, int],
         y = top + size
 
     if src_rtl is None:
-        src_rtl = lay.get("direction") == "rtl"
+        src_rtl = sizes.source_rtl(lay)
     # a stream is titled by the commentary it names in its first words
     # ("[Rashi] ..."), else by where it stands; one stream needs no title
     titles = {}

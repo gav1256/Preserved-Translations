@@ -38,8 +38,13 @@ SHRINK = 0.8        # a segment shrinks to this share of its role's size, no fur
 HEADING_MAX = 1.3   # headings and running heads: at most this times the body size
 BOOK_SLACK = 1.1    # a page's body size may be this much over the book's usual one
 
-# a page number or letter: "164", "2b", "[12]", "xiv", "a"
-PAGE_NO = re.compile(r"[\[(]?(\d{1,4}[a-z]?|[ivxlc]{1,6}|[a-z])[\]).:]?")
+# a page number: "164", "2b", "[12]", "xiv", "XIV": a roman numeral as such,
+# so words made of the same letters ("civil", "ill") are not taken for one
+_ROMAN = r"(?:x{0,3}(?:ix|iv|v?i{0,3})|c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3}))"
+# lower case roman numerals, or upper case of two letters and more (a lone
+# "I" or "C" is a word or an initial more often than a page number)
+PAGE_NO = re.compile(r"[\[(]?(\d{1,4}[a-z]?|(?=[ivxlc])" + _ROMAN + r"|(?=[IVXLC]{2})" + _ROMAN.upper() + r")[\]).:]?")
+HEBREW = re.compile(r"[\u0590-\u05ff]")
 
 
 def _plain(text: str) -> str:
@@ -52,6 +57,33 @@ def is_page_number(text: str) -> bool:
 
 def _height(seg: dict) -> float:
     return float(np.median([l["height"] for l in seg["lines"]]))
+
+
+def source_rtl(layout: dict) -> bool:
+    """Was the page written right to left? The extractor's word for it, or
+    else the script of its source text (older layouts have no "direction")."""
+    if layout.get("direction") in ("rtl", "ltr"):
+        return layout["direction"] == "rtl"
+    text = "".join(s.get("text") or "" for s in layout["segments"] if s.get("kind") != "skip")
+    letters = sum(c.isalpha() for c in text)
+    return bool(letters) and len(HEBREW.findall(text)) > 0.5 * letters
+
+
+def fold(layout: dict, every: list[dict]) -> int:
+    """x of the fold of a photographed spread, or 0 for a single page: the
+    extractor's gutter, the page option, or, for a wide photo of a layout
+    that has neither, its middle (older extractors did not record one)."""
+    opts = layout.get("options") or {}
+    if "fold" in opts:
+        return int(opts["fold"] or 0)
+    if "gutter" in layout:
+        return int(layout["gutter"] or 0)
+    if any(isinstance(s.get("stream"), str) and ":" in s["stream"] for s in every):
+        return 0  # the streams say which page a segment is on
+    size = layout.get("size")
+    if size and size[0] > 1.15 * size[1]:
+        return size[0] // 2
+    return 0
 
 
 def _page_of(seg: dict, gutter: int) -> object:
@@ -76,8 +108,8 @@ def head_rows(layout: dict, segs: list[dict] | None = None) -> list[dict]:
     if segs is None:
         segs = [s for s in every if s.get("he")]
     heads = [s for s in segs if s.get("role") == "head" and _plain(s.get("he")) and s.get("rotate") is None]
-    rtl = layout.get("direction") == "rtl"
-    gutter = layout.get("gutter") or 0
+    rtl = source_rtl(layout)
+    gutter = fold(layout, every)
     page_w = (layout.get("size") or [max(s["bbox"][2] for s in every)])[0]
     by_page: dict = {}
     for s in heads:
@@ -148,7 +180,7 @@ def heading_rows(layout: dict, segs: list[dict]) -> list[list[dict]]:
     """Headings that OCR gave word by word: one-line heading segments of a
     stream that stand on one row with no more than a word gap between them,
     in the source's reading order. Only rows of two pieces and more."""
-    rtl = layout.get("direction") == "rtl"
+    rtl = source_rtl(layout)
     hs = [s for s in segs if s.get("role") == "heading" and len(s["lines"]) == 1 and _plain(s.get("he"))
           and s.get("rotate") is None]
     hs.sort(key=lambda s: s["bbox"][0])
@@ -267,6 +299,10 @@ def book_ratios(pages: list[tuple[dict, dict]]) -> dict:
     return {lv: float(np.median(r)) for lv, r in ratios.items()}
 
 
+def chars_of(page: str, chars: dict) -> int:
+    return sum(n for st, n in chars.items() if str(st).split(":")[0] == page)
+
+
 def role_targets(layout: dict, segs: list[dict], natural: dict, heads: list[dict] | None = None,
                  manual=(), book: dict | None = None) -> dict:
     """{segment id: (size to set it at, size it may shrink to)} for the
@@ -284,7 +320,7 @@ def role_targets(layout: dict, segs: list[dict], natural: dict, heads: list[dict
             if r and src > 0:
                 # (letter heights are whole pixels: within the slack, pages are left alone)
                 sizes[st] = (min(size, max(8.0, round(BOOK_SLACK * r * src))), src)
-    gutter = layout.get("gutter") or 0
+    gutter = fold(layout, [s for s in layout["segments"] if s.get("kind") != "skip"])
     # the main text of each book page: its level-0 stream, or the one with most text
     main: dict = {}
     chars: dict = {}
@@ -293,6 +329,18 @@ def role_targets(layout: dict, segs: list[dict], natural: dict, heads: list[dict
             chars[s["stream"]] = chars.get(s["stream"], 0) + len(s["he"])
     for st in sorted(sizes, key=lambda st: (levels.get(st, 0) != 0, -chars.get(st, 0))):
         main.setdefault(str(st).split(":")[0], sizes[st][0])
+    # a head or foot with no stream is known only by its side of the fold
+    # ("L"/"R"), or not at all on a single page: give those keys the size of
+    # the main text on that side, or of the page's only main text
+    side: dict = {}
+    for s in segs:
+        if s.get("stream") in sizes and s.get("role") not in ("head", "foot"):
+            side.setdefault(str(s["stream"]).split(":")[0], []).append((s["bbox"][0] + s["bbox"][2]) / 2)
+    for page, xs in side.items():
+        if gutter and page in main:
+            main.setdefault("L" if np.median(xs) < gutter else "R", main[page])
+    if len(set(main.values())) == 1 or (main and not gutter):
+        main.setdefault("", max(main.values()) if gutter else main[max(main, key=lambda p: chars_of(p, chars))])
     headings: dict = {}
     for s in segs:
         if s.get("role") == "heading" and s.get("stream") in sizes and s["id"] in natural and s["id"] not in manual:

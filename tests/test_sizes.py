@@ -59,9 +59,9 @@ def head_pieces():
 
 
 def test_page_numbers():
-    for t in ("164", "2b", "[12]", "xiv", "a", "**7**"):
+    for t in ("164", "2b", "[12]", "xiv", "XIV", "iv.", "**7**"):
         assert S.is_page_number(t), t
-    for t in ("Sukkah", "Chapter 2", "A", "I", "2020-21"):
+    for t in ("Sukkah", "Chapter 2", "A", "I", "a", "2020-21", "civil", "ill", "lic", "Mill", "vix"):
         assert not S.is_page_number(t), t
 
 
@@ -253,3 +253,50 @@ def test_render_measures_the_book_first(tmp_path):
         fit = json.loads((work / "out" / f"p{i}.fit.json").read_text())
         assert fit["s1"]["size"] == fit["s2"]["size"] == fit["s1"]["role_size"]
         assert fit["s1"]["alone"] > fit["s2"]["alone"]
+
+
+def test_older_layouts_without_direction_gutter_or_head_streams():
+    """Extractor 1 and 2 layouts: no "direction" (read from the source
+    script), no "gutter" on a wide spread photo (its middle is the fold), and
+    heads with no stream (still sized with the page's text)."""
+    he = "אבג"
+    segs = [seg("l1", [100, 60, 300, 100], he="Chapter", role="head", stream=None, height=40),
+            seg("l2", [350, 60, 550, 100], he="One", role="head", stream=None, height=40),
+            seg("r1", [1300, 60, 1500, 100], he="Laws", role="head", stream=None, height=40),
+            seg("r2", [1550, 60, 1750, 100], he="Prayer", role="head", stream=None, height=40)]
+    for s in segs:
+        s["text"] = he
+    lay = {"segments": segs, "size": [2000, 1400]}
+    rows = S.head_rows(lay)
+    assert sorted([s["id"] for s in r["pieces"]] for r in rows) == [["l2", "l1"], ["r2", "r1"]]
+    # one page, heads without a stream: sized from the body text
+    body = seg("b", [150, 200, 1050, 600], 8, he=SENTENCE * 12, stream="0:0")
+    head = seg("h", [400, 60, 800, 100], he="Running head", role="head", stream=None, height=40)
+    lay = {"segments": [head, body], "size": [1200, 1600], "direction": "rtl"}
+    plan = S.role_targets(lay, lay["segments"], {"h": 90, "b": 30})
+    assert plan["h"][0] == int(S.HEADING_MAX * 30)
+
+
+def test_hand_set_right_edge_and_uniform_pages_keep_their_size_rules(tmp_path, monkeypatch):
+    """A one-line segment whose right edge was set by hand does not run on to
+    its column's edge; a page with "uniform" notes is left to that option."""
+    short = seg("s", [150, 640, 400, 680], he="Short line", stream="0:0")
+    short["x1"] = 400
+    segs = [seg("b1", [150, 200, 1050, 600], 8, he=SENTENCE * 6), short]
+    img, lay = page(tmp_path, segs)
+    seen = {}
+    real = R.typeset
+
+    def spy(im, sg, *a, **kw):
+        seen[sg["id"]] = kw.get("widen_to")
+        return real(im, sg, *a, **kw)
+
+    monkeypatch.setattr(R, "typeset", spy)
+    R.render_page(img, lay, tmp_path / "o.jpg", ltr=True)
+    assert "s" in seen and seen["s"] is None
+    segs = [seg("a", [150, 200, 1050, 400], 4, he=SENTENCE * 3), seg("b", [150, 500, 600, 700], 4,
+                                                                    he=SENTENCE * 3, stream="0:1")]
+    img, lay = page(tmp_path, segs, name="u", options={"uniform": True})
+    rgb = np.array(Image.open(img).convert("RGB"))
+    _, _, _, _, manual = R._prepare(lay, rgb, True)
+    assert manual == {"a", "b"}

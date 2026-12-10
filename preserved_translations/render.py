@@ -611,7 +611,12 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
             if y not in forced or solid is None:
                 continue
             natural = sum(ww for _, _, ww in l) + sp * (len(l) - 1)
-            a = xl + (xr - xl - natural) / 2 if align == "center" else xl if ltr == (align != "right") else xr - natural
+            if align == "center":
+                a = xl + (xr - xl - natural) / 2
+                if center_x is not None and natural < xr - xl:  # as it is drawn
+                    a = min(max(center_x - natural / 2, xl), xr - natural)
+            else:
+                a = xl if ltr == (align != "right") else xr - natural
             if solid[max(0, int(y - 0.7 * size)):max(0, int(y + 0.2 * size)),
                      max(0, int(a)):max(0, int(a + natural))].any():
                 return True
@@ -856,6 +861,7 @@ def _prepare(layout: dict, rgb: np.ndarray, ltr: bool | None):
         for s in group:
             s.setdefault("base", b)
             s.setdefault("para_gap", 0.0)
+        manual |= {s["id"] for s in group}  # the page option's one size, not the roles'
     return segs, allsegs, opts, ltr, manual
 
 
@@ -951,7 +957,7 @@ def _set_segments(img, segs, allsegs, opts, obstacles, colors, ltr, plan=None, s
                 if s.get("role") not in ("head", "foot"):
                     # body text and headings: the role's leading, and a short
                     # line may use the width of its column
-                    kw.update(lead=sizes.LEAD, widen_to=_column_right(s, allsegs, span))
+                    kw.update(lead=sizes.LEAD, widen_to=None if s.get("x1") else _column_right(s, allsegs, span))
                     if s["id"] in plan:
                         kw["tight"] = sizes.TIGHT_LEAD
                 if s["id"] in plan:
