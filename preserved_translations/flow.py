@@ -495,12 +495,17 @@ def cut_at_gutters(boxes: list[list[int]], ink: np.ndarray, pitch: float, xh: fl
         near = [o for o in boxes if y0 <= (o[1] + o[3]) / 2 <= y1]
         ls = [o[0] for o in near if o[2] <= a + 2]
         rs = [o[2] for o in near if o[0] >= b - 2]
-        outer[(a, b)] = (np.percentile(ls, 10) if ls else None, np.percentile(rs, 90) if rs else None)
+        # (when every row was read across the gutter, the lines across it
+        # show the columns' outer edges as well)
+        cross = [o for o in near if o[0] < a and o[2] > b]
+        ls = ls or [o[0] for o in cross]
+        rs = rs or [o[2] for o in cross]
+        outer[(a, b, y0, y1)] = (np.percentile(ls, 10) if ls else None, np.percentile(rs, 90) if rs else None)
     out = []
     for bx in boxes:
         parts = [bx]
         for a, b, y0, y1 in gutters:
-            c0, c1 = outer[(a, b)]
+            c0, c1 = outer[(a, b, y0, y1)]
             nxt = []
             for p in parts:
                 cy = (p[1] + p[3]) / 2
@@ -509,7 +514,8 @@ def cut_at_gutters(boxes: list[list[int]], ink: np.ndarray, pitch: float, xh: fl
                 if p[0] < a and p[2] > b and y0 <= cy <= y1 and at_edge and not ink[p[1]:p[3], a:b].any():
                     for q0, q1 in ((p[0], a), (b, p[2])):
                         cols = np.nonzero(ink[p[1]:p[3], q0:q1].any(0))[0]
-                        if len(cols):
+                        # (a speck beyond the gutter is not a line)
+                        if len(cols) and cols[-1] + 1 - cols[0] >= 1.2 * xh:
                             nxt.append([q0 + int(cols[0]), p[1], q0 + int(cols[-1]) + 1, p[3]])
                 else:
                     nxt.append(p)
@@ -704,38 +710,41 @@ LEVEL_STEP = 1.18  # sizes further apart than this are different kinds of text
 def _levels(blocks: list[Block]) -> list[float]:
     """Type sizes of the running text, largest first: cluster the line sizes
     of blocks of three or more lines; a size needs a fair share of the
-    lines to count (a few large lines are headings, not a stream)."""
+    lines to count (a few large lines are headings, not a stream). Entries:
+    (size, lines, top, bottom) of each block."""
     big = [b for b in blocks if len(b.lines) >= 3] or blocks
-    sizes = sorted((b.size, len(b.lines)) for b in big)
+    sizes = sorted((b.size, len(b.lines), b.bbox[1], b.bbox[3]) for b in big)
     if not sizes:
         return []
     groups = [[sizes[0]]]
-    for s, n in sizes[1:]:
+    for e in sizes[1:]:
         # against the group's own size (by lines), not its largest member:
         # a block or two of short lines measured a bit large must not chain
         # the commentary's size up to the main text's
         g = groups[-1]
-        g_size = float(np.median([gs for gs, gn in g for _ in range(gn)]))
-        if s / g_size > LEVEL_STEP:
-            groups.append([(s, n)])
+        g_size = float(np.median([f[0] for f in g for _ in range(f[1])]))
+        if e[0] / g_size > LEVEL_STEP:
+            groups.append([e])
         else:
-            groups[-1].append((s, n))
-    total = sum(n for _, n in sizes)
+            g.append(e)
+    total = sum(e[1] for e in sizes)
 
     def n_of(g):
-        return sum(n for _, n in g)
+        return sum(e[1] for e in g)
 
     def size_of(g):
-        return float(np.median([s for s, n in g for _ in range(n)]))
+        return float(np.median([e[0] for e in g for _ in range(e[1])]))
     main = max(groups, key=n_of)
+    main_bottom = max(e[3] for e in main)
     # a size with few lines counts too when it is clearly smaller than the
-    # main text (a footnote or two at the foot of a page); a few large
-    # lines are headings
+    # main text and set below all of it (a footnote or two at the foot of
+    # a page; not a caption beside a figure); a few large lines are headings
     keep = [g for g in groups if n_of(g) >= max(6, 0.08 * total)
-            or (n_of(g) >= 3 and size_of(g) < size_of(main) / 1.3)]
+            or (n_of(g) >= 3 and size_of(g) < size_of(main) / 1.3
+                and min(e[2] for e in g) >= main_bottom - 5)]
     if not keep:
-        keep = [max(groups, key=lambda g: sum(n for _, n in g))]
-    return [float(np.median([s for s, n in g for _ in range(n)])) for g in keep][::-1]
+        keep = [main]
+    return [size_of(g) for g in keep][::-1]
 
 
 def mark_head_foot(blocks: list[Block], H: int) -> None:
@@ -1061,7 +1070,15 @@ def _line_beside(lines: list[Line], box: list[int]) -> Line | None:
         if _ov(box[1], box[3], l.bbox[1], l.bbox[3]) < 0.6 * min(h, lh) or h > 1.6 * lh:
             continue
         gap = max(box[0] - l.bbox[2], l.bbox[0] - box[2])
-        if gap <= 0.8 * lh and (best_gap is None or gap < best_gap):
+        if not -0.2 * lh <= gap <= 0.8 * lh or (best_gap is not None and gap >= best_gap):
+            continue
+        # not across a gutter: a line a few rows above or below the piece,
+        # over it but clear of this line, is the piece's own column
+        other = any(q is not l and not (q.bbox[1] < box[3] and q.bbox[3] > box[1])
+                    and min(abs(q.bbox[1] - box[3]), abs(box[1] - q.bbox[3])) < 3 * lh
+                    and _ov(q.bbox[0], q.bbox[2], box[0], box[2]) > 0
+                    and _ov(q.bbox[0], q.bbox[2], l.bbox[0], l.bbox[2]) <= 0 for q in lines)
+        if not other:
             best, best_gap = l, gap
     return best
 

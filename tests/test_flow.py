@@ -414,3 +414,18 @@ def test_small_note_size_is_a_level_of_its_own():
     def blk(size, n, y):
         return flow.Block([flow.Line([100, y + 30 * i, 1000, y + 30 * i + 25], size, 25) for i in range(n)])
     assert len(flow._levels([blk(20.0, 30, 0), blk(14.0, 3, 1000)])) == 2
+
+
+def test_word_beside_a_line_across_a_gutter_is_not_hung_on_it():
+    """A lone word at the edge of one column, a narrow gutter from a line of
+    the other: it has its own column's lines above it, so it is not added
+    to the other column's line."""
+    left = [flow.Line([100, 100 + 40 * i, 480, 125 + 40 * i], 20.0, 25) for i in range(4)]
+    right = flow.Line([500, 220, 900, 245], 20.0, 25)
+    word = {"left": 440, "top": 222, "width": 40, "height": 20, "text": "סוף.", "conf": 92,
+            "block_num": 1, "par_num": 1, "line_num": 1}
+    ink = np.zeros((400, 1000), np.uint8)
+    ink[222:242, 440:480] = 255
+    lines = left[:3] + [right]
+    out = flow.orphan_lines(ink, lines, [word], "rtl")
+    assert right.bbox == [500, 220, 900, 245] and len(out) == 1

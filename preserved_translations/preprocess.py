@@ -70,11 +70,16 @@ def find_gutter(im: Image.Image) -> int | None:
     text; it only counts as a fold if text lies on both sides of it, and, if
     the blank there is narrow, if a page's width of text lies on both sides
     (the white channel between two text columns of one page is not a fold).
-    A portrait image is one page: two pages side by side are always wider
+    A portrait page is one page: two pages side by side are always wider
     than tall, and the blank between two columns of one page would
     otherwise pass for a fold (vFlat and scanner pages come one per image).
     """
-    if im.height > 1.1 * im.width:
+    # (judged on the paper, not the photo: an open book can lie wide in
+    # the middle of an upright phone photo)
+    pm = paper_mask(np.array(im.convert("RGB")))
+    ys, xs = np.nonzero(pm)
+    ph, pw = (ys.max() - ys.min() + 1, xs.max() - xs.min() + 1) if len(xs) else (im.height, im.width)
+    if ph > 1.1 * pw:
         return None
     w0 = 800
     g = np.array(im.convert("L").resize((w0, max(1, int(w0 * im.height / im.width)))), dtype=np.float32)
