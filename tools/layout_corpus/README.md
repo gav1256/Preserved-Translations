@@ -23,18 +23,34 @@ them. Nothing from a book is kept in the repo: texts are fetched when
 
 ## Results (all 68 pages)
 
-| | first run | after this round's fixes |
-|---|---|---|
-| lines found | 97.6% | 97.7% |
-| lines read across a column gutter | 3.4% | 1.2% |
-| lines in the right stream | 87.6% | 96.1% |
-| reading order | 96.6% | 98.3% |
-| paragraph break F1 | 85.9 | 90.9 |
-| paragraph joined over a column break | 21% | 50% |
-| false headings (lines) | 152 | 52 |
-| running head words in reading order | 76.5% | 97.1% |
-| OCR character errors, square / Rashi script | 1.4% / 15.5% | 1.3% / 10.7% |
+| | first run | round 2 | round 3 (paragraph continuation) |
+|---|---|---|---|
+| lines found | 97.6% | 97.7% | 98.5% |
+| lines read across a column gutter | 3.4% | 1.2% | 1.3% |
+| lines in the right stream | 87.6% | 96.1% | 97.0% |
+| commentary streams split in two | | 6 of 114 | 1 of 114 |
+| reading order | 96.6% | 98.3% | 99.6% |
+| paragraph break F1 | 85.9 | 90.9 | 94.6 |
+| paragraph joined over a column break | 21% | 53% | 87% |
+| paragraph joined over a page break (recall) | | 25% | 95% |
+| false headings (lines) | 152 | 47 | 7 |
+| running head words in reading order | 76.5% | 97.1% | 97.1% |
+| OCR character errors, square / Rashi script | 1.4% / 15.5% | 1.3% / 10.8% | 0.4% / 9.8% |
 
-Still weak: paragraphs carried over a column or a page break (page links
-25% recall), headings in two-column pages, short commentary lines taken
-for headings on Chumash pages, and page numbers OCR drops (a lone digit).
+Round 2 is re-measured with the round 3 setup (Noto Rashi Hebrew Medium
+stands in for Regular where the font package lacks it), so it differs a
+little from the first report. On the real Messianic Temple pages
+(tools/eval_ocr.py) round 3 keeps English word F1 at 0.973 / 0.974 and
+raises Hebrew from 0.945 to 0.957.
+
+Round 3 fixes, all deterministic: a short last line split at a word space
+(lone word kept apart as a "column"); word spaces lining up over a few lines
+(a river) taken for a gutter; a bold seif letter dropped as a speck and read
+as a line of its own; a short commentary line measured large (brackets)
+starting a new block and a new stream level; levels chained from commentary
+to main text; paragraphs dropped after the first/last flags were set; two
+columns out of step; a rule under the running head hiding the gutter.
+
+Still weak: footnotes carried to the next page when the next page has too
+few note lines to make their own level (1 of 20 page links missed), headings
+in two-column pages, and page numbers OCR drops (a lone digit).

@@ -287,3 +287,107 @@ def test_portrait_image_is_one_page():
     im[100:1500, 100:500] = 0    # two columns of "text", a blank down the middle
     im[100:1500, 600:1000] = 0
     assert preprocess.find_gutter(Image.fromarray(im)) is None
+
+
+def _as_page(key, r):
+    return {"key": key, "streams": [s for s in r["streams"] if s["level"] >= 0],
+            "paragraphs": {p["id"]: p for p in r["paragraphs"]}}
+
+
+def test_short_last_line_between_indented_lines_stays_whole():
+    """A paragraph's two-word last line, between the indented first lines of
+    the paragraphs around it, is one line: the white between its words lines
+    up with nothing but the indents, and is not a gutter."""
+    ink = np.zeros((1400, 1100), np.uint8)
+    for i in range(12):
+        y = 100 + i * PITCH
+        if i in (4, 6):
+            draw_line(ink, 100, 940, y)                   # indented first lines (rtl)
+        elif i == 5:
+            ink[y:y + XH, 880:954] = 255                  # "lone word."
+            ink[y:y + XH, 966:1000] = 255                 # "word" at the column's start
+        else:
+            draw_line(ink, 100, 1000, y)
+    lines, _, _ = flow.find_lines(ink)
+    row = [l.bbox[0::2] for l in lines if abs(l.bbox[1] - (100 + 5 * PITCH)) < 5]
+    assert row == [[880, 1000]]
+
+
+def test_river_of_word_spaces_is_not_a_gutter():
+    """Word spaces that happen to line up over a few lines leave a white
+    channel a few pixels wide: not a gutter, so the last line stays whole."""
+    ink = np.zeros((400, 1100), np.uint8)
+    for i in range(4):
+        y = 100 + i * PITCH
+        # 14 px spaces, each a little further along: only 2 px of white
+        # line up through all four lines
+        ink[y:y + XH, 100:300 + 4 * i] = 255
+        ink[y:y + XH, 314 + 4 * i:1000] = 255
+    lines, _, _ = flow.find_lines(ink)
+    assert [l.bbox[0::2] for l in lines] == [[100, 1000]] * 4
+
+
+def test_seif_letter_read_apart_joins_its_line():
+    """OCR reads a bold seif letter that the line finder dropped as a speck:
+    it is hung on the line it starts, not made a line of its own."""
+    ln = flow.Line([100, 200, 800, 230], 20.0, 30)
+    word = {"left": 810, "top": 205, "width": 14, "height": 20, "text": "ז.", "conf": 92,
+            "block_num": 1, "par_num": 1, "line_num": 1}
+    ink = np.zeros((400, 1100), np.uint8)
+    ink[205:225, 810:824] = 255
+    out = flow.orphan_lines(ink, [ln], [word], "rtl")
+    assert out == [] and ln.bbox == [100, 200, 824, 230] and ln.text.startswith("ז.")
+
+
+def test_short_tail_of_other_size_stays_in_its_block():
+    """A paragraph's short last line that measures large (a citation in
+    brackets) stays in the block it ends, and the next line, in the
+    block's own size, follows it there."""
+    def ln(i, x0, body):
+        return flow.Line([x0, 100 + 36 * i, 1000, 100 + 36 * i + 30], body, 30)
+    lines = [ln(0, 300, 15.0), ln(1, 300, 15.0), ln(2, 300, 15.0), ln(3, 850, 25.0), ln(4, 300, 15.0)]
+    blocks = flow.build_blocks(lines)
+    assert len(blocks) == 1 and len(blocks[0].lines) == 5
+
+
+def test_levels_do_not_chain_up_to_the_main_text():
+    """Commentary blocks a little larger than most do not chain the
+    commentary's size up to the main text's."""
+    def blk(size, n, y):
+        return flow.Block([flow.Line([100, y + 30 * i, 1000, y + 30 * i + 25], size, 25) for i in range(n)])
+    blocks = [blk(15.0, 27, 0), blk(15.5, 14, 900), blk(16.0, 4, 1400), blk(17.0, 5, 1600),
+              blk(20.0, 11, 2000)]
+    assert len(flow._levels(blocks)) == 2
+
+
+def test_stream_ends_recomputed_after_a_paragraph_is_dropped():
+    """extract drops paragraphs OCR read nothing in: the one after a dropped
+    first paragraph becomes first, with its own start flag back."""
+    ps = [{"id": "p1", "segs": [{"text": "x", "lines": [{}]}], "starts_fresh": True, "open_end": False},
+          {"id": "p2", "segs": [{"text": "aa bb cc", "lines": [{}, {}]}], "starts_fresh": False,
+           "open_end": True}]
+    st = [{"id": "0:0", "level": 0, "paragraphs": ["p1", "p2"]}]
+    flow.mark_stream_ends(ps, st)
+    assert ps[1]["starts_fresh"] and not ps[0]["open_end"]
+    st[0]["paragraphs"] = ["p2"]
+    flow.mark_stream_ends(ps[1:], st)
+    assert ps[1]["first_in_stream"] and not ps[1]["starts_fresh"] and ps[1]["open_end"]
+
+
+def test_link_pages_skips_a_stray_scrap_after_the_last_paragraph():
+    """A lone word the layout put after the page's last paragraph does not
+    stop that paragraph from running on to the next page."""
+    a = analyse(page())
+    st = [s for s in a["streams"] if s["level"] == 0][0]
+    scrap = {"id": "p99", "stream": st["id"], "heading": False, "starts_fresh": True,
+             "open_end": True, "segs": [{"text": "ה'", "lines": [{}]}]}
+    a["paragraphs"].append(scrap)
+    st["paragraphs"].append("p99")
+    for p in a["paragraphs"]:
+        if p["id"] in st["paragraphs"]:
+            p.pop("own_starts_fresh", None), p.pop("own_open_end", None)
+    flow.mark_stream_ends(a["paragraphs"], a["streams"])
+    nxt = np.zeros((1400, 1100), np.uint8)
+    column(nxt, 100, 1000, 100, 20, short=(5,))
+    links = flow.link_pages([_as_page("a", a), _as_page("b", analyse(nxt))])
+    assert len(links) == 1 and not links[0][0].endswith("/p99")

@@ -151,6 +151,31 @@ def _is_column_gap(ink: np.ndarray, a: int, b: int, y0: int, y1: int, pitch: flo
     left = ink[r0:r1, max(0, a - m):a].any(1)
     right = ink[r0:r1, b:min(W, b + m)].any(1)
     rows = left & right
+    if rows.sum() < 1.5 * pitch:
+        # rows with text on both sides within half a line: the lines of two
+        # columns need not keep in step (after a heading or a blank line in
+        # one of them they sit half a line apart)
+        d = max(1, int(0.5 * pitch)) | 1
+        grow = np.ones(d)
+        rows = (np.convolve(left, grow, "same") > 0) & (np.convolve(right, grow, "same") > 0) & (left | right)
+    # a rule drawn across the columns (under a running head, over notes),
+    # even a slanting one, is not text in the gutter: a few rows whose ink
+    # runs unbroken through the whole white and on past both sides of it
+    # (words leave spaces; a band of letter height is a word, not a rule)
+    e = max(1, int(0.5 * pitch))
+    if a - e >= 0 and b + e <= W:
+        full = (ink[r0:r1, a - e:b + e] > 0).all(1)
+        i = 0
+        while i < len(full):
+            if not full[i]:
+                i += 1
+                continue
+            j = i
+            while j < len(full) and full[j]:
+                j += 1
+            if j - i <= 0.35 * pitch:
+                rows[i:j] = False
+            i = j
     if b - a < 2:
         return False
     if rows.sum() < 1.5 * pitch:
@@ -166,7 +191,19 @@ def _is_column_gap(ink: np.ndarray, a: int, b: int, y0: int, y1: int, pitch: flo
     k = max(1, int(0.15 * pitch))
     if len(frac) > k:
         frac = np.convolve(frac, np.ones(k) / k, "valid")
-    return float(frac.min()) < 0.04
+    white = frac < 0.04
+    if not white.any():
+        return False
+    if b - a >= 1.2 * pitch:
+        return True
+    # a white no wider than a word space must also leave a wide channel:
+    # word spaces that happen to line up over a few lines (a river) leave
+    # one a few pixels wide, a gutter one about a line's height wide
+    run = best = 0
+    for w in white:
+        run = run + 1 if w else 0
+        best = max(best, run)
+    return best + min(k, len(frac)) - 1 >= 0.65 * pitch
 
 
 def _lines_run_through(boxes: list[list[int]], a: int, b: int, y0: int, y1: int,
@@ -317,7 +354,7 @@ def _join(boxes: list[list[int]], pitch: float, is_gutter) -> list[list[int]]:
                 # a piece of a letter or two (a bold seif letter, a lone
                 # word) a word space from the rest is never a column of its own
                 # (same type size, and no more than a wide word space apart)
-                narrow = (min(cur[2] - cur[0], o[2] - o[0]) < 2.5 * hmax and gap < 0.5 * pitch
+                narrow = (min(cur[2] - cur[0], o[2] - o[0]) < 2.5 * hmax and gap < 0.75 * pitch
                           and vov > 0.8 * hmin)
                 if gap > 0.4 * hmax and not narrow and is_gutter(cur, o):
                     # a gutter: pieces further along lie beyond it too
@@ -559,6 +596,25 @@ def _ov(a0, a1, b0, b1) -> float:
     return min(a1, b1) - max(a0, b0)
 
 
+def _short_tail(b: "Block", ln: Line, gap: float) -> bool:
+    """A paragraph's short last line set in the block's own rhythm, whose
+    ink size says otherwise: a few letters, a citation in brackets or a
+    lone word measure taller or shorter than running text. It belongs to
+    the block when it starts at the block's edge, is no taller a box than
+    the block's lines and keeps the block's line spacing."""
+    if len(b.lines) < 2:
+        return False
+    x0, x1 = b.edges()
+    lx0, _, lx1, _ = ln.bbox
+    if lx1 - lx0 > 0.6 * (x1 - x0):
+        return False
+    hs = [l.height for l in b.lines]
+    gaps = [q.bbox[1] - p.bbox[3] for p, q in zip(b.lines, b.lines[1:])]
+    h, g = float(np.median(hs)), float(np.median(gaps))
+    at_edge = min(abs(lx0 - x0), abs(lx1 - x1)) < 0.6 * h
+    return at_edge and 0.8 * h <= ln.height <= 1.15 * h and abs(gap - g) < 0.35 * h
+
+
 def build_blocks(lines: list[Line]) -> list[Block]:
     """Stack lines into column pieces: a line joins the block whose last line
     sits just above it, over the same span, in the same type size."""
@@ -586,8 +642,10 @@ def build_blocks(lines: list[Line]) -> list[Block]:
             limit = 0.8 * h if lone_short else 1.3 * h
             if gap < -0.4 * h or gap > limit:
                 continue
-            r = ln.body / max(1.0, last.body)
-            if not 0.72 < r < 1.38:
+            # against the block's own size: its last line may be a short
+            # tail that measures large (_short_tail)
+            r = ln.body / max(1.0, float(np.median([l.body for l in b.lines])))
+            if not 0.72 < r < 1.38 and not _short_tail(b, ln, gap):
                 continue
             if gap < best_d:
                 best, best_d = b, gap
@@ -611,7 +669,12 @@ def _levels(blocks: list[Block]) -> list[float]:
         return []
     groups = [[sizes[0]]]
     for s, n in sizes[1:]:
-        if s / groups[-1][-1][0] > LEVEL_STEP:
+        # against the group's own size (by lines), not its largest member:
+        # a block or two of short lines measured a bit large must not chain
+        # the commentary's size up to the main text's
+        g = groups[-1]
+        g_size = float(np.median([gs for gs, gn in g for _ in range(gn)]))
+        if s / g_size > LEVEL_STEP:
             groups.append([(s, n)])
         else:
             groups[-1].append((s, n))
@@ -933,6 +996,23 @@ def attach_words(lines: list[Line], words: list[dict], direction: str) -> None:
         l.conf = float(np.mean([float(w["conf"]) for w in ws])) if ws else 0.0
 
 
+def _line_beside(lines: list[Line], box: list[int]) -> Line | None:
+    """The line that a small piece (narrower than a short word) sits beside
+    on its row, a word space or so from its start or end, if any."""
+    w, h = box[2] - box[0], box[3] - box[1]
+    if w > 2.5 * h:
+        return None
+    best, best_gap = None, None
+    for l in lines:
+        lh = l.bbox[3] - l.bbox[1]
+        if _ov(box[1], box[3], l.bbox[1], l.bbox[3]) < 0.6 * min(h, lh) or h > 1.6 * lh:
+            continue
+        gap = max(box[0] - l.bbox[2], l.bbox[0] - box[2])
+        if gap <= 0.8 * lh and (best_gap is None or gap < best_gap):
+            best, best_gap = l, gap
+    return best
+
+
 def orphan_lines(ink: np.ndarray, lines: list[Line], words: list[dict], direction: str) -> list[Line]:
     """Words OCR read where no text line was found: labels inside a diagram
     or a photo (the ink there is one big picture). They become lines of
@@ -960,6 +1040,20 @@ def orphan_lines(ink: np.ndarray, lines: list[Line], words: list[dict], directio
             continue
         if conf < 80 and ((ink[box[1]:box[3], box[0]:box[2]] > 0).mean() < 0.05 or
                           (len(ws) == 1 and conf < 70)):
+            continue
+        host = _line_beside(lines, box)
+        if host is not None:
+            # a letter or two a word space from a line (a bold seif letter
+            # "ז." at its start, a stop at its end) that the line finder took
+            # for a speck: part of that line, not a line of its own
+            host.bbox = [min(host.bbox[0], box[0]), min(host.bbox[1], box[1]),
+                         max(host.bbox[2], box[2]), max(host.bbox[3], box[3])]
+            host.words += ws
+            hw = []
+            for row in _word_rows(host.words):
+                hw += sorted(row, key=lambda w: int(w["left"]), reverse=direction == "rtl")
+            host.text = " ".join(w["text"] for w in hw)
+            host.conf = float(np.mean([float(w["conf"]) for w in hw]))
             continue
         ln = Line(box, L.body_height(ink, box), box[3] - box[1])
         ln.words = ws
@@ -1070,17 +1164,6 @@ def analyse_page(ink: np.ndarray, words: list[dict], direction: str, src_script:
                                  and first_b.role != "heading"),
             })
             st["paragraphs"].append(pid)
-        # only the first paragraph of a stream can continue an earlier page,
-        # only the last can run on to the next
-        for i, pid in enumerate(st["paragraphs"]):
-            p = paras_out[int(pid[1:]) - 1]
-            p["first_in_stream"] = i == 0
-            p["last_in_stream"] = i == len(st["paragraphs"]) - 1
-            # a break was found before / after it on this page
-            if i > 0:
-                p["starts_fresh"] = True
-            if i < len(st["paragraphs"]) - 1:
-                p["open_end"] = False
         stream_out.append(st)
     # running heads and page numbers: translated too, each on its own
     hf = [b for b in blocks if b.role in ("head", "foot")]
@@ -1105,8 +1188,48 @@ def analyse_page(ink: np.ndarray, words: list[dict], direction: str, src_script:
                               "first_in_stream": False, "last_in_stream": False})
             st["paragraphs"].append(pid)
         stream_out.append(st)
+    mark_stream_ends(paras_out, stream_out)
     return {"segments": segments, "paragraphs": paras_out, "streams": stream_out, "kind": page_kind,
             "rules": [sh(r) for r in rules], "xh": round(xh, 1)}
+
+
+def _stray(p: dict) -> bool:
+    """A paragraph of one line and less than two words: a lone word or
+    letter the layout could not place (a scrap at a column edge, a number
+    beside the text). It must not stand between a page's last paragraph and
+    the next page."""
+    segs = [sg for sg in p["segs"] if isinstance(sg, dict)]
+    if p.get("heading") or not segs:
+        return False
+    words = [w for sg in segs for w in (sg.get("text") or "").split() if len(w.strip(".,:;'\"()[]")) >= 2]
+    return sum(len(sg.get("lines", [])) for sg in segs) <= 1 and len(words) < 2
+
+
+def mark_stream_ends(paragraphs: list[dict], streams: list[dict]) -> None:
+    """Only the first paragraph of a stream can continue an earlier page,
+    only the last can run on to the next. Call again when paragraphs are
+    dropped (extract drops those OCR read nothing in). Stray scraps
+    (_stray) after the last real paragraph do not count as last. Each paragraph's
+    own flags (from its lines) are kept as own_starts_fresh/own_open_end;
+    starts_fresh/open_end also say whether a break was found before/after
+    it on this page."""
+    byid = {p["id"]: p for p in paragraphs}
+    for st in streams:
+        ids = [x for x in st["paragraphs"] if x in byid]
+        if not ids or st.get("level", 0) < 0:
+            continue
+        # (a one-word line at the top is often the end of the paragraph
+        # from the page before: only trailing scraps are skipped)
+        first = ids[0]
+        last = next((x for x in reversed(ids) if not _stray(byid[x])), ids[-1])
+        for x in ids:
+            p = byid[x]
+            p.setdefault("own_starts_fresh", p.get("starts_fresh", True))
+            p.setdefault("own_open_end", p.get("open_end", False))
+            p["first_in_stream"] = x == first
+            p["last_in_stream"] = x == last
+            p["starts_fresh"] = bool(p["own_starts_fresh"] or x != first)
+            p["open_end"] = bool(p["own_open_end"] and x == last)
 
 
 def stream_label(page_kind: str, level: int, lane: str) -> str:
@@ -1138,6 +1261,15 @@ def _match_stream(st: dict, cands: list[dict]) -> dict | None:
     return best
 
 
+def _stream_end(paras: dict, st: dict, flag: str, pos: int) -> dict:
+    """The stream's first or last paragraph as mark_stream_ends chose it
+    (stray scraps at the ends skipped); by position in older layouts."""
+    for x in st["paragraphs"]:
+        if paras[x].get(flag):
+            return paras[x]
+    return paras[st["paragraphs"][pos]]
+
+
 def link_pages(pages: list[dict]) -> list[tuple[str, str]]:
     """pages: book pages in reading order, each {"key": unique page key,
     "streams": [...], "paragraphs": {pid: para}}. Returns (from, to) pairs of
@@ -1147,13 +1279,13 @@ def link_pages(pages: list[dict]) -> list[tuple[str, str]]:
         for st in a["streams"]:
             if not st["paragraphs"]:
                 continue
-            last = a["paragraphs"][st["paragraphs"][-1]]
+            last = _stream_end(a["paragraphs"], st, "last_in_stream", -1)
             if not last.get("open_end"):
                 continue
             nxt = _match_stream(st, [s for s in b["streams"] if s["paragraphs"]])
             if not nxt:
                 continue
-            first = b["paragraphs"][nxt["paragraphs"][0]]
+            first = _stream_end(b["paragraphs"], nxt, "first_in_stream", 0)
             if first.get("starts_fresh"):
                 continue
             links.append((f"{a['key']}/{last['id']}", f"{b['key']}/{first['id']}"))
