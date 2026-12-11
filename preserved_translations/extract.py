@@ -410,6 +410,7 @@ def analyse_v3(img: Path, langs: str = "eng+heb", gutter: int | None = None,
             r["paragraphs"] = [para for para in r["paragraphs"] if para["id"] not in gone]
             for st in r["streams"]:
                 st["paragraphs"] = [x for x in st["paragraphs"] if x not in gone]
+            flow.mark_stream_ends(r["paragraphs"], r["streams"])
             # paragraph ids unique within the photo
             ren = {}
             for para in r["paragraphs"]:
