@@ -26,13 +26,13 @@ them. Nothing from a book is kept in the repo: texts are fetched when
 | | first run | round 2 | round 3 (paragraph continuation) |
 |---|---|---|---|
 | lines found | 97.6% | 97.7% | 98.5% |
-| lines read across a column gutter | 3.4% | 1.2% | 1.3% |
-| lines in the right stream | 87.6% | 96.1% | 97.0% |
+| lines read across a column gutter | 3.4% | 1.2% | 1.2% |
+| lines in the right stream | 87.6% | 96.1% | 97.1% |
 | commentary streams split in two | | 6 of 114 | 1 of 114 |
 | reading order | 96.6% | 98.3% | 99.6% |
 | paragraph break F1 | 85.9 | 90.9 | 94.6 |
 | paragraph joined over a column break | 21% | 53% | 87% |
-| paragraph joined over a page break (recall) | | 25% | 95% |
+| paragraph joined over a page break (recall) | | 25% | 100% (23 links for 20) |
 | false headings (lines) | 152 | 47 | 7 |
 | running head words in reading order | 76.5% | 97.1% | 97.1% |
 | OCR character errors, square / Rashi script | 1.4% / 15.5% | 1.3% / 10.8% | 0.4% / 9.8% |
@@ -49,8 +49,18 @@ Round 3 fixes, all deterministic: a short last line split at a word space
 as a line of its own; a short commentary line measured large (brackets)
 starting a new block and a new stream level; levels chained from commentary
 to main text; paragraphs dropped after the first/last flags were set; two
-columns out of step; a rule under the running head hiding the gutter.
+columns out of step; a rule under the running head hiding the gutter
+(and, for a head alone over the rule, the columns under it showing one);
+a few lines of notes too few to make a type-size level of their own.
 
-Still weak: footnotes carried to the next page when the next page has too
-few note lines to make their own level (1 of 20 page links missed), headings
-in two-column pages, and page numbers OCR drops (a lone digit).
+Gutter widths: the corpus has 50 px (two columns) and 30 px (Talmud)
+gutters. Generated at 12 to 20 px as well (0.4 to 0.7 of a line box), round
+3 reads as many or fewer lines across the gutter as round 2 down to 16 px
+and about the same below (12 px Talmud 17 lines of 373 against 18;
+14 px two columns 10 of 232 against 8).
+
+Still weak: three false page links, one on a Chumash page and two between
+Talmud commentary paragraphs that end on a full line (no rule can tell them
+from a continuing one; the generated Talmud pages are not consecutive, so
+in a real book such links may be right),
+headings in two-column pages, and page numbers OCR drops (a lone digit).

@@ -391,3 +391,26 @@ def test_link_pages_skips_a_stray_scrap_after_the_last_paragraph():
     column(nxt, 100, 1000, 100, 20, short=(5,))
     links = flow.link_pages([_as_page("a", a), _as_page("b", analyse(nxt))])
     assert len(links) == 1 and not links[0][0].endswith("/p99")
+
+
+def test_running_head_over_a_rule_over_two_columns_stays_whole():
+    """A running head centred over two columns, a rule under it: the word
+    space in the head that sits over the gutter is a word space (the
+    columns beyond the rule say nothing about the head's row)."""
+    ink = np.zeros((1400, 1100), np.uint8)
+    ink[60:60 + XH, 380:520] = 255                   # "running"
+    ink[60:60 + XH, 545:700] = 255                   # "head", 25 px on, over the gutter
+    ink[100:103, 100:1000] = 255                     # the rule
+    for x0, x1 in ((540, 1000), (100, 505)):
+        column(ink, x0, x1, 140, 20)
+    lines, _, _ = flow.find_lines(ink)
+    assert [l.bbox[0::2] for l in lines if l.bbox[1] < 90] == [[380, 700]]
+    assert all(l.bbox[2] - l.bbox[0] < 500 for l in lines if l.bbox[1] > 130)
+
+
+def test_small_note_size_is_a_level_of_its_own():
+    """Three lines of notes clearly smaller than the text are their own
+    level, though fewer than a stream usually needs."""
+    def blk(size, n, y):
+        return flow.Block([flow.Line([100, y + 30 * i, 1000, y + 30 * i + 25], size, 25) for i in range(n)])
+    assert len(flow._levels([blk(20.0, 30, 0), blk(14.0, 3, 1000)])) == 2

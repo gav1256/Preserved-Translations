@@ -152,19 +152,20 @@ def _is_column_gap(ink: np.ndarray, a: int, b: int, y0: int, y1: int, pitch: flo
     right = ink[r0:r1, b:min(W, b + m)].any(1)
     rows = left & right
     if rows.sum() < 1.5 * pitch:
-        # rows with text on both sides within half a line: the lines of two
-        # columns need not keep in step (after a heading or a blank line in
-        # one of them they sit half a line apart)
+        # rows with text on both sides within a quarter line: the lines of
+        # two columns need not keep in step (after a heading or a blank
+        # line in one of them they sit a little apart)
         d = max(1, int(0.5 * pitch)) | 1
         grow = np.ones(d)
         rows = (np.convolve(left, grow, "same") > 0) & (np.convolve(right, grow, "same") > 0) & (left | right)
     # a rule drawn across the columns (under a running head, over notes),
-    # even a slanting one, is not text in the gutter: a few rows whose ink
-    # runs unbroken through the whole white and on past both sides of it
-    # (words leave spaces; a band of letter height is a word, not a rule)
+    # even a slanting one: a few rows whose ink runs unbroken through the
+    # whole white and on past both sides of it (words leave spaces; a band
+    # of letter height is a word, not a rule)
     e = max(1, int(0.5 * pitch))
     if a - e >= 0 and b + e <= W:
         full = (ink[r0:r1, a - e:b + e] > 0).all(1)
+        any_ink = ink[r0:r1, max(0, a - m):min(W, b + m)].any(1)
         i = 0
         while i < len(full):
             if not full[i]:
@@ -175,6 +176,19 @@ def _is_column_gap(ink: np.ndarray, a: int, b: int, y0: int, y1: int, pitch: flo
                 j += 1
             if j - i <= 0.35 * pitch:
                 rows[i:j] = False
+                # a row alone on its side of the rule (a running head over
+                # two columns): the text beyond the rule (the columns under
+                # it) says nothing about the white in this row
+                # (the ends of a slanting rule reach a few rows past its
+                # band: those are not text)
+                # (y0..y1 is where the two pieces overlap: the row's own
+                # letters reach a little further)
+                sl = int(0.35 * pitch)
+                ry0, ry1 = max(0, y0 - r0 - 2 * sl), max(0, y1 - r0 + 2 * sl)
+                if r0 + j <= y0 and not any_ink[j + sl:ry0].any() and not any_ink[ry1:].any():
+                    rows[:j] = False
+                elif r0 + i >= y1 and not any_ink[:ry0].any() and not any_ink[ry1:max(ry1, i - sl)].any():
+                    rows[i:] = False
             i = j
     if b - a < 2:
         return False
@@ -198,12 +212,18 @@ def _is_column_gap(ink: np.ndarray, a: int, b: int, y0: int, y1: int, pitch: flo
         return True
     # a white no wider than a word space must also leave a wide channel:
     # word spaces that happen to line up over a few lines (a river) leave
-    # one a few pixels wide, a gutter one about a line's height wide
+    # one a few pixels wide; a gutter is white through (nearly) all of its
+    # width, however narrow the book set it
     run = best = 0
     for w in white:
         run = run + 1 if w else 0
         best = max(best, run)
-    return best + min(k, len(frac)) - 1 >= 0.65 * pitch
+    need = 0.65 * pitch
+    if rows.sum() >= 1.8 * pitch:
+        # with lines enough to go by (over two, word spaces line up by
+        # chance), white through most of the gap will do
+        need = min(need, 0.8 * (b - a))
+    return best + min(k, len(frac)) - 1 >= need
 
 
 def _lines_run_through(boxes: list[list[int]], a: int, b: int, y0: int, y1: int,
@@ -329,6 +349,26 @@ def _gaps(pieces: list[list[int]], lines: list[list[int]]):
                 yield p, q
 
 
+def _column_beside(boxes: list[list[int]], piece: list[int], a: int, b: int, pitch: float) -> bool:
+    """Is the narrow piece the edge of a column on its side of the white
+    between x=a and x=b: two or more lines a few lines above or below it,
+    under it, that stop at that white instead of running through it? (A
+    seif letter or a lone last word has the lines of its own column running
+    through the white beside it, or at most another lone word on its side.)"""
+    right = piece[0] >= b - 1
+    n = 0
+    for q in boxes:
+        if q is piece or (q[1] < piece[3] and q[3] > piece[1]):
+            continue
+        if min(abs(q[1] - piece[3]), abs(piece[1] - q[3])) > 5 * pitch:
+            continue
+        if _ov(q[0], q[2], piece[0], piece[2]) <= 0:
+            continue
+        if (q[0] >= a if right else q[2] <= b):
+            n += 1
+    return n >= 2
+
+
 def _join(boxes: list[list[int]], pitch: float, is_gutter) -> list[list[int]]:
     boxes = [list(b) for b in boxes]
     changed = True
@@ -354,8 +394,10 @@ def _join(boxes: list[list[int]], pitch: float, is_gutter) -> list[list[int]]:
                 # a piece of a letter or two (a bold seif letter, a lone
                 # word) a word space from the rest is never a column of its own
                 # (same type size, and no more than a wide word space apart)
-                narrow = (min(cur[2] - cur[0], o[2] - o[0]) < 2.5 * hmax and gap < 0.75 * pitch
-                          and vov > 0.8 * hmin)
+                small = o if o[2] - o[0] <= cur[2] - cur[0] else cur
+                narrow = (small[2] - small[0] < 2.5 * hmax and gap < 0.75 * pitch
+                          and vov > 0.8 * hmin
+                          and not _column_beside(boxes, small, cur[2], o[0], pitch))
                 if gap > 0.4 * hmax and not narrow and is_gutter(cur, o):
                     # a gutter: pieces further along lie beyond it too
                     break
@@ -679,7 +721,18 @@ def _levels(blocks: list[Block]) -> list[float]:
         else:
             groups[-1].append((s, n))
     total = sum(n for _, n in sizes)
-    keep = [g for g in groups if sum(n for _, n in g) >= max(6, 0.08 * total)]
+
+    def n_of(g):
+        return sum(n for _, n in g)
+
+    def size_of(g):
+        return float(np.median([s for s, n in g for _ in range(n)]))
+    main = max(groups, key=n_of)
+    # a size with few lines counts too when it is clearly smaller than the
+    # main text (a footnote or two at the foot of a page); a few large
+    # lines are headings
+    keep = [g for g in groups if n_of(g) >= max(6, 0.08 * total)
+            or (n_of(g) >= 3 and size_of(g) < size_of(main) / 1.3)]
     if not keep:
         keep = [max(groups, key=lambda g: sum(n for _, n in g))]
     return [float(np.median([s for s, n in g for _ in range(n)])) for g in keep][::-1]
@@ -1046,8 +1099,9 @@ def orphan_lines(ink: np.ndarray, lines: list[Line], words: list[dict], directio
             # a letter or two a word space from a line (a bold seif letter
             # "ז." at its start, a stop at its end) that the line finder took
             # for a speck: part of that line, not a line of its own
-            host.bbox = [min(host.bbox[0], box[0]), min(host.bbox[1], box[1]),
-                         max(host.bbox[2], box[2]), max(host.bbox[3], box[3])]
+            # (sideways only: an OCR word box is looser than the ink, and
+            # the line's height is what blocks and spacing are measured by)
+            host.bbox = [min(host.bbox[0], box[0]), host.bbox[1], max(host.bbox[2], box[2]), host.bbox[3]]
             host.words += ws
             hw = []
             for row in _word_rows(host.words):
