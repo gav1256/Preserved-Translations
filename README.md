@@ -55,6 +55,16 @@ Everything is kept in a work folder (`pages/`, `layout/`, `translations/`,
 `out/`), so a page can be fixed by editing its `translations/*.json` and
 rendering again.
 
+## Desktop app
+
+`python -m preserved_translations app` opens a Mac/Windows app with a book
+library: import a book package from the Sefer Scanner iPhone app (or a PDF),
+then read, translate and render with one click. It translates with an API key
+(Claude, OpenAI, Grok, Gemini, OpenRouter), a local model (Ollama, LM Studio),
+or your Claude/ChatGPT desktop app through MCP. Only the extracted text is
+sent to a model, never the page image. See [docs/DESKTOP.md](docs/DESKTOP.md)
+and [docs/BOOK-PACKAGE.md](docs/BOOK-PACKAGE.md).
+
 ## Setup
 
 ```

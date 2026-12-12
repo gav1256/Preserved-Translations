@@ -1,0 +1,485 @@
+"""The desktop window (PySide6 / Qt): library on the left, the chosen book on
+the right, settings for the translation back-end and for Claude/ChatGPT."""
+from __future__ import annotations
+
+import contextlib
+import os
+import sys
+import traceback
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+                               QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
+                               QProgressBar, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget)
+
+from .. import jobs
+from ..library import Library, PackageError
+from ..providers.llm import BACKENDS, LLM
+from . import settings as S
+
+TARGETS = ["Hebrew", "English", "Yiddish", "French", "Spanish", "Russian"]
+
+SUBSCRIPTION_NOTE = (
+    "<b>Using your Claude or ChatGPT subscription</b><br>"
+    "Claude Pro/Max and ChatGPT Plus/Pro memberships can't be plugged into other apps as an "
+    "API key; Anthropic's terms forbid it, and OpenAI only allows it for a few approved partners. "
+    "The allowed way is the other direction: the Claude or ChatGPT <i>desktop app</i> starts this "
+    "translator as a tool (MCP), reads each page's text from it, translates it with your "
+    "membership, and hands the translation back. Grok memberships (SuperGrok, X Premium) have "
+    "no such route yet: use an xAI API key for Grok.")
+
+
+class Worker(QObject):
+    line = Signal(str)
+    done = Signal(object, str)  # result, error
+
+    def __init__(self, fn, *a, **kw):
+        super().__init__()
+        self.fn, self.a, self.kw = fn, a, kw
+
+    def run(self):
+        class Stream:
+            def write(s, text):
+                for ln in text.splitlines():
+                    if ln.strip():
+                        self.line.emit(ln)
+                return len(text)
+
+            def flush(s):
+                pass
+        try:
+            with contextlib.redirect_stdout(Stream()):
+                r = self.fn(*self.a, **self.kw)
+            self.done.emit(r, "")
+        except Exception as e:  # shown to the user
+            self.line.emit(traceback.format_exc(limit=3))
+            self.done.emit(None, f"{type(e).__name__}: {e}")
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, st: S.Settings, parent=None):
+        super().__init__(parent)
+        self.st = st
+        self.setWindowTitle("Translation settings")
+        self.resize(640, 520)
+        tabs = QTabWidget()
+
+        # --- back-end -------------------------------------------------------
+        w = QWidget()
+        f = QFormLayout(w)
+        self.backend = QComboBox()
+        for b in BACKENDS.values():
+            self.backend.addItem(b.label, b.name)
+        self.backend.addItem("Claude or ChatGPT desktop app (MCP, uses your membership)", "mcp")
+        self.backend.addItem("By hand (translations written into the work folder)", "manual")
+        self.backend.setCurrentIndex(max(0, self.backend.findData(st.backend)))
+        self.model = QComboBox()
+        self.model.setEditable(True)
+        self.base_url = QLineEdit()
+        self.key = QLineEdit()
+        self.key.setEchoMode(QLineEdit.Password)
+        self.hint = QLabel()
+        self.hint.setWordWrap(True)
+        test = QPushButton("Test connection / list models")
+        test.clicked.connect(self.test)
+        f.addRow("Translate with", self.backend)
+        f.addRow("Model", self.model)
+        f.addRow("Server address", self.base_url)
+        f.addRow("API key", self.key)
+        f.addRow("", test)
+        f.addRow(self.hint)
+        self.backend.currentIndexChanged.connect(self.load_backend)
+        self._prev = None
+        tabs.addTab(w, "Translator")
+
+        # --- MCP ------------------------------------------------------------
+        m = QWidget()
+        v = QVBoxLayout(m)
+        note = QLabel(SUBSCRIPTION_NOTE)
+        note.setWordWrap(True)
+        v.addWidget(note)
+        cmd, args = S.mcp_command()
+        cmdline = " ".join(f'"{x}"' if " " in x else x for x in [cmd, *args])
+        g1 = QGroupBox("Claude desktop app")
+        l1 = QVBoxLayout(g1)
+        b1 = QPushButton("Add Preserved Translations to Claude Desktop")
+        b1.clicked.connect(self.add_claude)
+        l1.addWidget(QLabel("Adds this translator to Claude Desktop's tools. Restart Claude Desktop "
+                            "afterwards, then ask: “Translate the book … with Preserved Translations”."))
+        l1.addWidget(b1)
+        g2 = QGroupBox("ChatGPT desktop app")
+        l2 = QVBoxLayout(g2)
+        lab = QLabel("In the ChatGPT desktop app, open Settings → MCP servers (Codex), add a "
+                     "STDIO server named preserved-translations with this command:")
+        lab.setWordWrap(True)
+        l2.addWidget(lab)
+        cl = QLineEdit(cmdline)
+        cl.setReadOnly(True)
+        l2.addWidget(cl)
+        b2 = QPushButton("Copy command")
+        b2.clicked.connect(lambda: QGuiApplication.clipboard().setText(cmdline))
+        l2.addWidget(b2)
+        v.addWidget(g1)
+        v.addWidget(g2)
+        v.addStretch(1)
+        tabs.addTab(m, "Claude / ChatGPT (MCP)")
+
+        # --- folders --------------------------------------------------------
+        o = QWidget()
+        fo = QFormLayout(o)
+        self.library = QLineEdit(st.library or str(Library().root if not st.library else st.library))
+        self.tess = QLineEdit(st.tesseract)
+        self.tess.setPlaceholderText(jobs.find_tesseract() or "not found: install Tesseract OCR")
+        fo.addRow("Library folder", self.library)
+        fo.addRow("Tesseract program", self.tess)
+        tabs.addTab(o, "Folders")
+
+        bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addWidget(tabs)
+        lay.addWidget(bb)
+        self.load_backend()
+
+    def _store_current(self):
+        b = self._prev
+        if not b or b in ("mcp", "manual"):
+            return
+        self.st.set(b, "model", self.model.currentText().strip())
+        self.st.set(b, "base_url", self.base_url.text().strip())
+        if self.key.isModified():
+            if not S.Settings.set_api_key(b, self.key.text().strip()):
+                QMessageBox.warning(self, "API key", "No system keychain is available, so the key was "
+                                    "not saved. Set it as an environment variable instead.")
+
+    def load_backend(self):
+        self._store_current()
+        b = self.backend.currentData()
+        self._prev = b
+        info = BACKENDS.get(b)
+        for wdg in (self.model, self.base_url, self.key):
+            wdg.setEnabled(info is not None)
+        self.model.clear()
+        if info:
+            self.model.setEditText(self.st.model(b))
+            self.base_url.setText(self.st.base_url(b))
+            self.base_url.setEnabled(info.base_url is not None)
+            self.key.setEnabled(info.key_env is not None or b == "openai-compatible")
+            self.key.setText(S.Settings.api_key(b))
+            self.key.setModified(False)
+        hints = {
+            "ollama": "Install Ollama (ollama.com), then pull a model that writes good Hebrew, e.g. "
+                      "`ollama pull qwen3:14b` or a larger one. Runs on your computer; nothing leaves it. "
+                      "Small local models translate noticeably worse than Claude or GPT.",
+            "lmstudio": "Start LM Studio's local server (Developer tab → Start server) with a model loaded.",
+            "mcp": SUBSCRIPTION_NOTE + "<br><br>Set it up on the “Claude / ChatGPT (MCP)” tab. With this "
+                   "choice the app reads and renders the pages; the translating is done from the chat app.",
+            "manual": "Each page's request is written to work/requests/<page>.txt in the book's folder; put the "
+                      "answer in work/answers/<page>.json and click Translate again.",
+            "anthropic": "Pay-as-you-go key from console.anthropic.com (separate from a Claude.ai membership).",
+            "openai": "Pay-as-you-go key from platform.openai.com (separate from a ChatGPT membership).",
+            "xai": "Pay-as-you-go key from console.x.ai (separate from SuperGrok / X Premium).",
+        }
+        self.hint.setText(hints.get(b, ""))
+
+    def test(self):
+        self._store_current()
+        b = self.backend.currentData()
+        if b not in BACKENDS:
+            return
+        try:
+            llm = LLM(b, model=self.model.currentText().strip() or None,
+                      api_key=self.key.text().strip() or None, base_url=self.base_url.text().strip() or None)
+            models = llm.list_models()
+        except Exception as e:
+            QMessageBox.warning(self, "Connection", f"Could not connect: {e}")
+            return
+        cur = self.model.currentText()
+        self.model.clear()
+        self.model.addItems(models)
+        self.model.setEditText(cur or (models[0] if models else ""))
+        QMessageBox.information(self, "Connection", f"Connected. {len(models)} models available.")
+
+    def add_claude(self):
+        try:
+            p = S.add_to_claude_desktop(self.library.text().strip())
+        except Exception as e:
+            QMessageBox.warning(self, "Claude Desktop", f"Could not update Claude Desktop's settings: {e}")
+            return
+        QMessageBox.information(self, "Claude Desktop", f"Added to {p}.\nRestart Claude Desktop to use it.")
+
+    def accept(self):
+        self._store_current()
+        self.st.backend = self.backend.currentData()
+        self.st.data["library"] = self.library.text().strip()
+        self.st.data["tesseract"] = self.tess.text().strip()
+        self.st.save()
+        super().accept()
+
+
+class Main(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.st = S.Settings()
+        jobs.find_tesseract(self.st.tesseract or None)
+        self.lib = Library(Path(self.st.library) if self.st.library else None)
+        self.thread: QThread | None = None
+        self.setWindowTitle("Preserved Translations")
+        self.resize(1000, 640)
+        self.setAcceptDrops(True)
+
+        left = QWidget()
+        lv = QVBoxLayout(left)
+        self.list = QListWidget()
+        self.list.currentItemChanged.connect(self.show_book)
+        imp = QPushButton("Import book…")
+        imp.setToolTip("A Sefer Scanner package (.zip), a vFlat export (PDF, images or .zip), or page images. "
+                       "You can also drop files here.")
+        imp.clicked.connect(self.import_dialog)
+        lv.addWidget(QLabel("<b>Books</b>"))
+        lv.addWidget(self.list, 1)
+        lv.addWidget(imp)
+
+        right = QWidget()
+        rv = QVBoxLayout(right)
+        self.title = QLabel()
+        self.title.setStyleSheet("font-size: 18px; font-weight: 600")
+        self.stat = QLabel()
+        self.stat.setWordWrap(True)
+        row = QHBoxLayout()
+        self.target = QComboBox()
+        self.target.setEditable(True)
+        self.target.addItems(TARGETS)
+        self.target.currentTextChanged.connect(self.set_target)
+        self.backend_lbl = QLabel()
+        row.addWidget(QLabel("Translate into"))
+        row.addWidget(self.target)
+        row.addStretch(1)
+        row.addWidget(self.backend_lbl)
+        sett = QPushButton("Settings…")
+        sett.clicked.connect(self.open_settings)
+        row.addWidget(sett)
+        btns = QHBoxLayout()
+        self.b_read = QPushButton("1. Read pages (OCR)")
+        self.b_tr = QPushButton("2. Translate")
+        self.b_ren = QPushButton("3. Make translated PDF")
+        self.b_all = QPushButton("Do all")
+        self.b_open = QPushButton("Open PDF")
+        self.b_folder = QPushButton("Show files")
+        self.b_del = QPushButton("Remove book")
+        for b, fn in ((self.b_read, self.do_read), (self.b_tr, self.do_translate), (self.b_ren, self.do_render),
+                      (self.b_all, self.do_all), (self.b_open, self.open_pdf), (self.b_folder, self.open_folder),
+                      (self.b_del, self.delete_book)):
+            b.clicked.connect(fn)
+            btns.addWidget(b)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.hide()
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        rv.addWidget(self.title)
+        rv.addWidget(self.stat)
+        rv.addLayout(row)
+        rv.addLayout(btns)
+        rv.addWidget(self.progress)
+        rv.addWidget(self.log, 1)
+
+        split = QSplitter()
+        split.addWidget(left)
+        split.addWidget(right)
+        split.setStretchFactor(1, 3)
+        self.setCentralWidget(split)
+        self.refresh()
+        problems = jobs.check_setup(self.st.tesseract or None)
+        for p in problems:
+            self.say("⚠ " + p)
+
+    # --- helpers --------------------------------------------------------------
+    def say(self, text: str):
+        self.log.appendPlainText(text)
+
+    def book(self):
+        it = self.list.currentItem()
+        return self.lib.get(it.data(Qt.UserRole)) if it else None
+
+    def refresh(self, select: str | None = None):
+        cur = select or (self.list.currentItem().data(Qt.UserRole) if self.list.currentItem() else None)
+        self.list.blockSignals(True)
+        self.list.clear()
+        for b in self.lib.books():
+            st = b.status()
+            it = QListWidgetItem(f"{st['title']}\n{st['translated']}/{st['pages']} pages translated")
+            it.setData(Qt.UserRole, b.id)
+            self.list.addItem(it)
+            if b.id == cur:
+                self.list.setCurrentItem(it)
+        self.list.blockSignals(False)
+        if not self.list.currentItem() and self.list.count():
+            self.list.setCurrentRow(0)
+        self.show_book()
+        name = self.st.backend
+        self.backend_lbl.setText("Translator: " + (BACKENDS[name].label if name in BACKENDS else
+                                                   {"mcp": "Claude/ChatGPT app (MCP)", "manual": "by hand"}[name]))
+
+    def show_book(self, *_):
+        b = self.book()
+        has = b is not None
+        for w in (self.b_read, self.b_tr, self.b_ren, self.b_all, self.b_open, self.b_folder, self.b_del,
+                  self.target):
+            w.setEnabled(has and self.thread is None)
+        if not has:
+            self.title.setText("No books yet")
+            self.stat.setText("Import a package from Sefer Scanner (AirDrop/Files the .zip to this computer), "
+                              "a PDF, or page images. You can drop them on this window.")
+            return
+        st = b.status()
+        self.title.setText(st["title"])
+        lang = {"he": "Hebrew", "en": "English"}.get(st["language"], st["language"] or "not given")
+        self.stat.setText(f"{st['pages']} pages · book language: {lang} · read: {st['extracted']} · "
+                          f"translated: {st['translated']} · rendered: {st['rendered']}"
+                          + (f"<br>PDF: {st['pdf']}" if st["pdf"] else ""))
+        self.target.blockSignals(True)
+        self.target.setCurrentText(st["target"])
+        self.target.blockSignals(False)
+        self.b_open.setEnabled(bool(st["pdf"]) and self.thread is None)
+
+    def set_target(self, t):
+        b = self.book()
+        if b and t.strip():
+            b.save_info(target=t.strip())
+
+    def start(self, label: str, fn, *a, then=None, **kw):
+        if self.thread:
+            return
+        self.say(f"— {label}")
+        self.progress.show()
+        self.thread = QThread()
+        self.worker = Worker(fn, *a, **kw)
+        self.worker.moveToThread(self.thread)
+        self.thread.started.connect(self.worker.run)
+        self.worker.line.connect(self.say)
+
+        self._job = (label, then)
+        self.worker.done.connect(self._finished)  # bound method of the window: runs in the UI thread
+        self.thread.start()
+        self.show_book()
+
+    def _finished(self, result, err):
+        label, then = self._job
+        self.thread.quit()
+        self.thread.wait()
+        self.thread = None
+        self.progress.hide()
+        if err:
+            self.say("✗ " + err)
+            QMessageBox.warning(self, label, err)
+        self.refresh()
+        if not err and then:
+            then(result)
+
+    # --- actions --------------------------------------------------------------
+    def import_dialog(self):
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "Import book", str(Path.home() / "Downloads"),
+            "Books (*.zip *.pdf *.png *.jpg *.jpeg *.tif *.tiff);;All files (*)")
+        if files:
+            self.import_files([Path(f) for f in files])
+
+    def import_files(self, files: list[Path]):
+        def work():
+            if len(files) == 1 or any(f.suffix.lower() == ".zip" or f.is_dir() for f in files):
+                return [self.lib.import_path(f).id for f in files]
+            return [self.lib.import_files(sorted(files)).id]
+
+        def then(ids):
+            self.say(f"Imported {len(ids)} book(s).")
+            self.refresh(select=ids[-1])
+        self.start("Import", work, then=then)
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        self.import_files([Path(u.toLocalFile()) for u in e.mimeData().urls() if u.isLocalFile()])
+
+    def do_read(self, *_, then=None):
+        problems = [p for p in jobs.check_setup(self.st.tesseract or None) if "Tesseract" in p]
+        if problems:
+            QMessageBox.warning(self, "Tesseract OCR", "\n".join(problems))
+            return
+        self.start("Read pages", jobs.extract_book, self.book(), then=then)
+
+    def do_translate(self, *_, then=None):
+        b, name = self.book(), self.st.backend
+        if name == "mcp":
+            QMessageBox.information(self, "Translate from Claude or ChatGPT", (
+                f"Open the Claude or ChatGPT desktop app and ask:\n\n“Translate the book “{b.title}” with "
+                "Preserved Translations.”\n\nIt will fetch the pages' text from this library, translate "
+                "them with your membership and save them here. Then click “Make translated PDF”.\n\n"
+                "Set it up once under Settings → Claude / ChatGPT (MCP)."))
+            return
+        if not b.status()["extracted"]:
+            QMessageBox.information(self, "Translate", "Read the pages first (step 1).")
+            return
+        try:
+            kw = self.st.provider_kwargs(name)
+        except Exception as e:
+            QMessageBox.warning(self, "Translate", str(e))
+            return
+
+        def after(missing):
+            if missing:
+                self.say(f"{len(missing)} pages still have no translation.")
+            if then:
+                then(missing)
+        self.start(f"Translate into {b.info.get('target', 'Hebrew')}", jobs.translate_book, b, name,
+                   then=after, **kw)
+
+    def do_render(self, *_):
+        self.start("Make translated PDF", jobs.render_book, self.book(),
+                   then=lambda pdf: self.say(f"✓ Wrote {pdf}"))
+
+    def do_all(self):
+        if self.st.backend == "mcp":
+            self.do_read(then=lambda _: self.do_translate())
+            return
+        self.do_read(then=lambda _: self.do_translate(then=lambda _m: self.do_render()))
+
+    def open_pdf(self):
+        st = self.book().status()
+        if st["pdf"]:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(st["pdf"]))
+
+    def open_folder(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.book().root)))
+
+    def delete_book(self):
+        b = self.book()
+        if QMessageBox.question(self, "Remove book", f"Remove “{b.title}” and all its files from the "
+                                "library? This cannot be undone.") == QMessageBox.Yes:
+            self.lib.delete(b.id)
+            self.refresh()
+
+    def open_settings(self):
+        if SettingsDialog(self.st, self).exec():
+            self.lib = Library(Path(self.st.library) if self.st.library else None)
+            jobs.find_tesseract(self.st.tesseract or None)
+            self.refresh()
+
+
+def run():
+    from ..native import load_fribidi
+    load_fribidi()
+    app = QApplication(sys.argv)
+    app.setApplicationName("Preserved Translations")
+    w = Main()
+    w.show()
+    for a in sys.argv[1:]:  # files opened with the app (e.g. a .zip double-clicked)
+        if os.path.exists(a):
+            w.import_files([Path(a)])
+    sys.exit(app.exec())

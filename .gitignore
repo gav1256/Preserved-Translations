@@ -3,3 +3,9 @@ __pycache__/
 work/
 *.png
 *.jpg
+build/
+dist/
+packaging/native/
+preserved_translations/lib/
+preserved_translations/fonts/*.ttf
+.pytest_cache/

@@ -1,0 +1,154 @@
+"""App settings: chosen back-end, model and server address per back-end, and
+API keys. Keys go to the system keychain (macOS Keychain, Windows Credential
+Manager) through `keyring`; they are never written to a settings file."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+from ..providers.llm import BACKENDS
+
+SERVICE = "Preserved Translations"
+
+
+def config_dir() -> Path:
+    try:
+        from platformdirs import user_config_dir
+        d = Path(user_config_dir("Preserved Translations", appauthor=False))
+    except ImportError:
+        d = Path.home() / ".preserved-translations"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+class Settings:
+    def __init__(self, path: Path | None = None):
+        self.path = path or config_dir() / "settings.json"
+        try:
+            self.data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.data = {}
+
+    def save(self):
+        self.path.write_text(json.dumps(self.data, indent=1), encoding="utf-8")
+
+    # back-end ----------------------------------------------------------
+    @property
+    def backend(self) -> str:
+        b = self.data.get("backend", "anthropic")
+        return b if b in BACKENDS or b in ("manual", "mcp") else "anthropic"
+
+    @backend.setter
+    def backend(self, v: str):
+        self.data["backend"] = v
+
+    def get(self, backend: str, key: str, default: str = "") -> str:
+        return self.data.get("backends", {}).get(backend, {}).get(key, default)
+
+    def set(self, backend: str, key: str, value: str):
+        self.data.setdefault("backends", {}).setdefault(backend, {})[key] = value
+
+    def model(self, backend: str) -> str:
+        return self.get(backend, "model") or (BACKENDS[backend].default_model if backend in BACKENDS else "")
+
+    def base_url(self, backend: str) -> str:
+        return self.get(backend, "base_url") or (BACKENDS[backend].base_url or "" if backend in BACKENDS else "")
+
+    @property
+    def library(self) -> str:
+        return self.data.get("library", "")
+
+    @property
+    def tesseract(self) -> str:
+        return self.data.get("tesseract", "")
+
+    # keys ----------------------------------------------------------------
+    @staticmethod
+    def api_key(backend: str) -> str:
+        try:
+            import keyring
+            k = keyring.get_password(SERVICE, backend)
+            if k:
+                return k
+        except Exception:  # no keychain available
+            pass
+        env = BACKENDS[backend].key_env if backend in BACKENDS else None
+        return os.environ.get(env, "") if env else ""
+
+    @staticmethod
+    def set_api_key(backend: str, key: str) -> bool:
+        """True when stored in the keychain."""
+        try:
+            import keyring
+            if key:
+                keyring.set_password(SERVICE, backend, key)
+            else:
+                try:
+                    keyring.delete_password(SERVICE, backend)
+                except Exception:
+                    pass
+            return True
+        except Exception:
+            return False
+
+    def provider_kwargs(self, backend: str) -> dict:
+        """Keyword arguments for providers.get_provider(backend, ...)."""
+        if backend in ("anthropic", "openai"):
+            # the original providers read the key from the environment
+            k = self.api_key(backend)
+            if k:
+                os.environ[BACKENDS[backend].key_env] = k
+            m = self.model(backend)
+            return {"model": m} if m else {}
+        if backend in BACKENDS:
+            return {"model": self.model(backend), "api_key": self.api_key(backend) or None,
+                    "base_url": self.base_url(backend) or None}
+        return {}
+
+
+def mcp_command() -> tuple[str, list[str]]:
+    """How a chat app should start our MCP server."""
+    if getattr(sys, "frozen", False):  # the packaged app
+        console = Path(sys.executable).with_name("pt-mcp.exe")  # Windows: a console twin for stdio
+        if sys.platform == "win32" and console.exists():
+            return str(console), []
+        return sys.executable, ["mcp"]
+    return sys.executable, ["-m", "preserved_translations", "mcp"]
+
+
+def package_dir() -> str:
+    """Folder that holds the preserved_translations package (for PYTHONPATH)."""
+    return str(Path(__file__).resolve().parents[2])
+
+
+def claude_config_path() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
+    if sys.platform == "win32":
+        return Path(os.environ.get("APPDATA", Path.home())) / "Claude" / "claude_desktop_config.json"
+    return Path.home() / ".config" / "Claude" / "claude_desktop_config.json"
+
+
+def add_to_claude_desktop(library: str = "") -> Path:
+    """Adds (or updates) our server in Claude Desktop's config, keeping the rest."""
+    p = claude_config_path()
+    data = {}
+    if p.exists():
+        text = p.read_text(encoding="utf-8").strip()
+        data = json.loads(text) if text else {}
+        p.with_suffix(".json.bak").write_text(text, encoding="utf-8")
+    cmd, args = mcp_command()
+    entry = {"command": cmd, "args": args}
+    env = {}
+    if library:
+        env["PRESERVED_TRANSLATIONS_LIBRARY"] = library
+    if not getattr(sys, "frozen", False):
+        env["PYTHONPATH"] = package_dir()
+    if env:
+        entry["env"] = env
+    data.setdefault("mcpServers", {})["preserved-translations"] = entry
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    return p
