@@ -5,6 +5,7 @@ import argparse
 from pathlib import Path
 
 from .extract import extract
+from .facing import facing, to_facing_pdf
 from .providers.llm import BACKENDS
 from .render import render, to_pdf
 from .translate import translate
@@ -29,6 +30,10 @@ def main(argv=None):
                        help="folder with extra tesseract models, e.g. tessdata_best or DictaRashi")
         s.add_argument("--keep-lang", default="heb",
                        help="tesseract model for re-reading kept (target-script) text; '' to skip")
+        s.add_argument("--rashi", default="auto", choices=["auto", "all", "off"],
+                       help="Hebrew books: re-read Rashi-script commentary with Dicta's DictaRashi model "
+                            "(downloaded once, CC BY-NC 4.0). auto (default): commentary streams, kept where "
+                            "it reads better; all: every Hebrew line; off: stock tesseract only")
         s.add_argument("--no-dewarp", action="store_true", help="extractor 2 without straightening curved lines")
     for name in ("translate", "run"):
         s = sub.choices.get(name) or sub.add_parser(name)
@@ -51,6 +56,21 @@ def main(argv=None):
         if name == "render":
             s.add_argument("-o", "--work", type=Path, required=True)
         s.add_argument("--pdf", type=Path, default=None, help="also write all pages into this PDF")
+        s.add_argument("--direction", default="auto", choices=["auto", "rtl", "ltr"],
+                       help="script direction of the translation (auto: from its letters)")
+        s.add_argument("--facing", action="store_true",
+                       help="bilingual facing-page edition (ArtScroll style): each book page, cut "
+                            "from its spread, faces its translated twin; --pdf writes this edition")
+        s.add_argument("--spreads", action="store_true",
+                       help="with --facing: one image per opening, both pages side by side")
+        s.add_argument("--book-dir", default="auto", choices=["auto", "rtl", "ltr"],
+                       help="with --facing: reading direction of the original book; rtl puts the "
+                            "original on the right page (auto: from the source text)")
+        s.add_argument("--overflow", default="auto", choices=["auto", "always", "never"],
+                       help="with --facing: a page whose translation had to be set too small in "
+                            "place (a Gemara page) becomes running text over several facing pages, "
+                            "with a margin line on the original beside what each one covers "
+                            "(auto: only those pages)")
     s = sub.add_parser("app", help="open the desktop app")
     s = sub.add_parser("mcp", help="run the MCP server for the Claude or ChatGPT desktop app")
     s.add_argument("--http", type=int, default=None, metavar="PORT",
@@ -78,7 +98,7 @@ def main(argv=None):
     if a.cmd in ("extract", "run"):
         extract(a.inputs, a.work, a.dpi, a.langs, version=a.extractor, dewarp=not a.no_dewarp,
                 tessdata=a.tessdata_dir, keep_lang=a.keep_lang, source=a.source or "English",
-                target=a.target)
+                target=a.target, rashi_mode=a.rashi)
     if a.cmd in ("translate", "run"):
         kw = {}
         if a.model:
@@ -89,8 +109,13 @@ def main(argv=None):
         if missing:
             print(f"{len(missing)} pages have no translation yet in {a.work/'translations'}")
     if a.cmd in ("render", "run"):
-        pages = render(a.work)
-        if a.pdf:
+        pages = render(a.work, direction=a.direction)
+        if a.facing:
+            pages, rtl = facing(a.work, book_dir=a.book_dir, spreads=a.spreads, overflow=a.overflow)
+            if a.pdf and pages:
+                to_facing_pdf(pages, a.pdf, rtl, a.spreads)
+                print("wrote", a.pdf)
+        elif a.pdf:
             to_pdf(pages, a.pdf)
             print("wrote", a.pdf)
 

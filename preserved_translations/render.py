@@ -11,11 +11,17 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from . import sizes
+
 FONT_DIRS = [Path("/usr/share/fonts/truetype/culmus"), Path("/usr/share/fonts/truetype/noto"),
+             Path("/usr/share/fonts/truetype/liberation"), Path("/usr/share/fonts/truetype/dejavu"),
              Path(__file__).parent / "fonts"]
 FONTS = {
     "regular": ["FrankRuehlCLM-Medium.ttf", "NotoSerifHebrew-Regular.ttf"],
     "bold": ["FrankRuehlCLM-Bold.ttf", "NotoSerifHebrew-Bold.ttf"],
+    # Latin type for translations into a left-to-right language (Hebrew -> English)
+    "lregular": ["LiberationSerif-Regular.ttf", "NotoSerif-Regular.ttf", "DejaVuSerif.ttf"],
+    "lbold": ["LiberationSerif-Bold.ttf", "NotoSerif-Bold.ttf", "DejaVuSerif-Bold.ttf"],
 }
 _font_cache: dict = {}
 
@@ -33,8 +39,18 @@ def font(style: str, size: int) -> ImageFont.FreeTypeFont:
             if key in _font_cache:
                 break
         else:
-            raise FileNotFoundError(f"no Hebrew {style} font found; install culmus or noto fonts")
+            raise FileNotFoundError(f"no {style} font found; install culmus/noto (Hebrew) "
+                                    f"or liberation/dejavu (Latin) fonts")
     return _font_cache[key]
+
+
+HEB_LETTER = re.compile(r"[\u0590-\u05FF]")
+
+
+def rtl_text(texts) -> bool:
+    """Is this text mostly right-to-left (Hebrew letters outnumber Latin)?"""
+    t = " ".join(x for x in texts if x)
+    return len(HEB_LETTER.findall(t)) > len(re.findall(r"[A-Za-z]", t))
 
 
 # ---------------------------------------------------------------- handwriting
@@ -312,6 +328,7 @@ def draw_line(draw, line, x_right, width, y, size, color, justify, sp):
     underline(draw, placed, y, size, gap)
 
 
+K_LTR = 1.5  # English em-size relative to the height of a Hebrew word
 INK = (28, 32, 60)  # dark blue-black, like a ballpoint pen
 
 
@@ -332,17 +349,147 @@ def underline(draw, placed, y, size, gap):
         draw.line(pts, fill=INK, width=th, joint="curve")
 
 
+# ------------------------------------------------- left-to-right translations
+def lfont(st: str, size: int, word: str = "") -> ImageFont.FreeTypeFont:
+    """Latin type for a left-to-right translation; Hebrew words in it (quoted
+    verses, terms) keep the Hebrew face."""
+    st = st.split("_")[0]
+    return font(st if HEB_LETTER.search(word) else "l" + st, size)
+
+
+def _strip_punct(word: str) -> tuple[str, str, str]:
+    core = word.strip(PUNCT)
+    if not core:
+        return word, "", ""
+    i = word.index(core)
+    return word[:i], core, word[i + len(core):]
+
+
+def word_width_ltr(w: str, st: str, size: int) -> float:
+    pre, core, post = split_sup(w)
+    sf = lfont(st, max(6, int(size * 0.6)))
+    d = "rtl" if HEB_LETTER.search(core) else "ltr"
+    return (lfont(st, size, core).getlength(core, direction=d) if core else 0) + \
+        (sf.getlength(pre) if pre else 0) + (sf.getlength(post) if post else 0)
+
+
+def _draw_core_ltr(draw, core, st, x, y, size, color):
+    f = lfont(st, size, core)
+    d = "rtl" if HEB_LETTER.search(core) else "ltr"
+    draw.text((x, y), core, font=f, fill=color, direction=d, anchor="ls")
+    return f.getlength(core, direction=d)
+
+
+def draw_word_ltr(draw, w, st, x_left, y, size, color):
+    """Draw one token whose left edge is x_left; returns its width."""
+    pre, core, post = split_sup(w)
+    sf = lfont(st, max(6, int(size * 0.6)))
+    x = x_left
+    if pre:
+        draw.text((x, y - size * 0.35), pre, font=sf, fill=color, anchor="ls")
+        x += sf.getlength(pre)
+    if core:
+        x += _draw_core_ltr(draw, core, st, x, y, size, color)
+    if post:
+        draw.text((x, y - size * 0.35), post, font=sf, fill=color, anchor="ls")
+        x += sf.getlength(post)
+    return x - x_left
+
+
+def draw_line_ltr(draw, line, x_left, width, y, size, color, justify, sp):
+    """The mirror of draw_line, for English (or any left-to-right) text that may
+    quote Hebrew: a run of Hebrew words reads right to left inside the line, and
+    only the punctuation at the run's two edges belongs to the English."""
+    groups = []
+    for w, st, ww in line:
+        heb = bool(HEB_LETTER.search(w))
+        if groups and heb and groups[-1][0] == "rtl":
+            groups[-1][1].append((w, st, ww))
+        else:
+            groups.append(("rtl" if heb else "ltr", [(w, st, ww)]))
+    natural = sum(ww for _, _, ww in line) + sp * (len(line) - 1)
+    gaps = len(line) - 1
+    extra = (width - natural) / gaps if justify and gaps and natural > 0.8 * width else 0
+    gap = sp + extra
+    x = x_left
+    placed = []
+    for kind, items in groups:
+        if kind == "ltr":
+            for w, st, ww in items:
+                draw_word_ltr(draw, w, st, x, y, size, color)
+                placed.append((x, x + ww, st))
+                x += ww + gap
+            continue
+        words = [w for w, _, _ in items]
+        pre, _, _ = _strip_punct(words[0])
+        _, _, post = _strip_punct(words[-1])
+        words[0] = words[0][len(pre):]
+        if post:
+            words[-1] = words[-1][:-len(post)]
+        st0 = items[0][1]
+        if pre:
+            f = lfont(st0, size)
+            draw.text((x, y), pre, font=f, fill=color, anchor="ls")
+            x += f.getlength(pre)
+        widths = [lfont(st, size, vt).getlength(vt, direction="rtl") for (_, st, _), vt in zip(items, words)]
+        xr = x + sum(widths) + gap * (len(items) - 1)
+        for (w, st, _), vt, vw in zip(items, words, widths):  # first word at the run's right
+            draw.text((xr - vw, y), vt, font=lfont(st, size, vt), fill=color, direction="rtl", anchor="ls")
+            placed.append((xr - vw, xr, st))
+            xr -= vw + gap
+        x += sum(widths) + gap * (len(items) - 1)
+        if post:
+            f = lfont(items[-1][1], size)
+            draw.text((x, y), post, font=f, fill=color, anchor="ls")
+            x += f.getlength(post)
+        x += gap
+    underline(draw, placed, y, size, gap)
+
+
 def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
-            x_right: int | None = None, align: str = "right", obstacles: np.ndarray | None = None):
+            x_right: int | None = None, align: str = "right", obstacles: np.ndarray | None = None,
+            ltr: bool = False, x_left: int | None = None, span: tuple | None = None,
+            avoid: np.ndarray | None = None, target: int | None = None, floor: int | None = None,
+            lead: float | None = None, tight: float | None = None, widen_to: int | None = None,
+            center_x: float | None = None, solid: np.ndarray | None = None, draw: bool = True):
+    """Set seg["he"] (the translation, whatever its language) in the segment's
+    box. ltr=True sets a left-to-right translation (e.g. Hebrew -> English):
+    lines start at x_left and align "left" is ragged right. avoid: other
+    text on the page (tested only where the letters of a line go, so
+    paragraphs set one under the other do not crowd each other); returns
+    the boxes of the lines drawn.
+
+    By default the type starts at the source's size and shrinks until the
+    text fits. The rest is for a page set with one size per role (sizes.py):
+    target: start at this size instead; floor: below this size, shrink
+    only if the text would otherwise run over other text or off the page
+    (free paper below may be used); lead: line pitch per unit of type size
+    (default: the source's own pitch, scaled); tight: close the lines up to
+    this pitch before making the type smaller; widen_to: a one-line segment
+    may run on to this x (the edge of its column) before it has to shrink;
+    center_x: a centred line is centred on this x wherever its row is free
+    there (default: in the middle of the free part of its row); solid: the
+    part of avoid that stays on the page whatever happens (text already
+    set, text that is kept), unlike source lines still to be replaced, whose
+    translation will steer round this one.
+    draw=False only measures: seg["_size"] and the boxes come back, nothing
+    is drawn."""
     text = (seg.get("he") or "").strip()
     if not text:
-        return
+        return []
     lines = seg["lines"]
     x0, y0, x1, y1 = seg["bbox"]
     if x_right:
         x1 = x_right
-    width = x1 - x0
+    if x_left is not None:
+        x0 = x_left
+    wwidth = word_width_ltr if ltr else word_width
+    spfont = (lambda sz: lfont("regular", sz)) if ltr else (lambda sz: font("regular", sz))
     n_src = len(lines)
+    box_w = x1 - x0
+    if widen_to and n_src == 1 and align != "center":
+        x1 = max(x1, int(widen_to))
+    width = x1 - x0
     diffs = sorted(b["bbox"][3] - a["bbox"][3] for a, b in zip(lines, lines[1:]))
     pitch = diffs[len(diffs) // 2] if diffs else lines[0]["height"] * 1.45
     if n_src == 2:
@@ -356,8 +503,11 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
         if not any(min(l["bbox"][3], o["bbox"][3]) - max(l["bbox"][1], o["bbox"][1])
                    > 0.5 * (l["bbox"][3] - l["bbox"][1]) for o in lines[:i]):
             rows += 1
-    k = 1.75  # Hebrew em-size relative to the height of an English word with ascenders
-    size = max(8, int(base * k * seg.get("scale", 1.0)))
+    # em-size relative to the source's word height: Hebrew set over English
+    # (word boxes with ascenders), or English set over Hebrew (letters about
+    # cap height, few ascenders)
+    k = K_LTR if ltr else 1.75
+    size = max(8, int(target or base * k * seg.get("scale", 1.0)))
     # a tab sends what follows to the far left (e.g. page numbers in a contents list)
     tail = None
     if "\t" in text and "\n" not in text:
@@ -372,18 +522,25 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
     if limit_y:  # free paper below the segment may be used when Hebrew runs longer
         bottom_limit = max(bottom_limit, limit_y - 0.45 * pitch)
     if align == "center" and n_src == 1:
-        # a centred one-line heading may grow sideways around its centre
+        # a centred one-line heading may grow sideways around its centre, but
+        # not off the page or into the text beside it (span: the free row)
         grow = (x1 - x0) * 0.6
+        lo, hi = span if span else (x0 - grow, x1 + grow)
+        grow = max(0.0, min(grow, x0 - lo, hi - x1))
         x0, x1 = int(x0 - grow), int(x1 + grow)
         width = x1 - x0
-    def extent(y):
-        """Free horizontal span for a line with baseline y (photos are avoided)."""
-        if obstacles is None:
-            return x0, x1
-        band = obstacles[max(0, int(y - size)):int(y + 0.35 * size), x0:x1]
-        if band.size == 0:
-            return x0, x1
-        blocked = band.mean(0) > 0.08
+    def extent(y, with_text=True):
+        """Free horizontal span for a line with baseline y (photos, and other
+        text when with_text, are avoided)."""
+        blocked = np.zeros(max(0, x1 - x0), bool)
+        if obstacles is not None:
+            band = obstacles[max(0, int(y - size)):int(y + 0.35 * size), x0:x1]
+            if band.size:
+                blocked |= band.mean(0) > 0.08
+        if with_text and avoid is not None:
+            band = avoid[max(0, int(y - 0.7 * size)):max(0, int(y + 0.2 * size)), x0:x1]
+            if band.size:
+                blocked |= band.mean(0) > 0.08
         if not blocked.any():
             return x0, x1
         best, run_start, best_len = (0, 0), None, 0
@@ -396,21 +553,41 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
                 run_start = None
         return x0 + best[0], x0 + best[1]
 
-    def layout(size):
+    def free_row(y, line_pitch):
+        """Extent at baseline y, moving down past rows where other text
+        leaves less than a third of the width free (overlapping boxes). If
+        no row near is free, the row at y as if the other text were not
+        there (a duplicate OCR box: better drawn over than not at all)."""
+        for i in range(4):
+            if y + i * line_pitch > bottom_limit:
+                break
+            xl, xr = extent(y + i * line_pitch)
+            if xr - xl >= 0.34 * box_w:
+                return xl, xr, y + i * line_pitch
+        xl, xr = extent(y, with_text=False)
+        forced.append(y)
+        return xl, xr, y
+
+    forced = []  # baselines of lines that found no free row
+
+    def layout(size, lead=None):
+        forced.clear()
         line_pitch = max(pitch * size / (base * k * seg.get("scale", 1.0)), size * 0.95) if n_src > 1 else size * 1.25
-        sp = font("regular", size).getlength(" ")
+        if lead:
+            line_pitch = size * lead
+        sp = spfont(size).getlength(" ")
         out, y = [], first_base
         for pi, words in enumerate(paragraphs):
             if pi:
                 y += line_pitch * seg.get("para_gap", 0.4)
             cur, cur_w = [], 0.0
-            xl, xr = extent(y)
+            xl, xr, y = free_row(y, line_pitch)
             for w, st in words:
-                ww = word_width(w, st, size)
+                ww = wwidth(w, st, size)
                 if cur and cur_w + sp + ww > xr - xl:
                     out.append((cur, False, xl, xr, y))
                     y += line_pitch
-                    xl, xr = extent(y)
+                    xl, xr, y = free_row(y, line_pitch)
                     cur, cur_w = [], 0.0
                 cur.append((w, st, ww))
                 cur_w += (sp if len(cur) > 1 else 0) + ww
@@ -419,27 +596,116 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
                 y += line_pitch
         return out, sp, line_pitch
 
+    own_bottom = y1 + pitch * 0.1
+
+    def crowded(laid):
+        """Is a line set over other text, or one below the box's own bottom
+        pushed aside by the text there? Paper below the box is for use
+        only where it is free."""
+        return over_text(laid) or any(y > own_bottom and extent(y) != extent(y, with_text=False)
+                                      for _, _, _, _, y in laid)
+
+    def over_text(laid):
+        """Is a line that found no free row set over text that stays?"""
+        for l, _, xl, xr, y in laid:
+            if y not in forced or solid is None:
+                continue
+            natural = sum(ww for _, _, ww in l) + sp * (len(l) - 1)
+            if align == "center":
+                a = xl + (xr - xl - natural) / 2
+                if center_x is not None and natural < xr - xl:  # as it is drawn
+                    a = min(max(center_x - natural / 2, xl), xr - natural)
+            else:
+                a = xl if ltr == (align != "right") else xr - natural
+            if solid[max(0, int(y - 0.7 * size)):max(0, int(y + 0.2 * size)),
+                     max(0, int(a)):max(0, int(a + natural))].any():
+                return True
+        return False
+
+    def runs_free(laid):
+        """Do the lines that run out below the box stay on the page and off
+        other text and pictures?"""
+        if over_text(laid):
+            return False
+        for l, _, xl, xr, y in laid:
+            if y <= bottom_limit:
+                continue
+            if y + 0.25 * size > 0.98 * img.height:
+                return False
+            a, b = max(0, int(y - 0.7 * size)), max(0, int(y + 0.25 * size))
+            if any(m is not None and m[a:b, int(xl):int(xr)].any() for m in (avoid, obstacles)):
+                return False
+        return True
+
     while True:
-        laid, sp, line_pitch = layout(size)
+        laid, sp, line_pitch = layout(size, lead)
         # no more lines than the source had rows: the descenders of the last line
         # may hang where the source's did
         slack = 0.18 * base if len(laid) <= rows else 0.25 * size
-        if not laid or laid[-1][4] + slack <= bottom_limit or size <= 8:
+        # a word wider than its line (a long word in a narrow box) overflows
+        # sideways onto the text beside it: smaller type instead
+        too_wide = any(sum(ww for _, _, ww in l) + sp * (len(l) - 1) > 1.04 * (xr - xl)
+                       for l, _, xl, xr, _ in laid)
+        fits = laid[-1][4] + slack <= bottom_limit and not too_wide if laid else True
+        if fits and lead and crowded(laid):
+            fits = False  # (only with a role's leading: the plain fit is as it always was)
+        if fits or size <= 8:
+            break
+        if lead and tight and lead > tight:
+            lead = tight  # closer lines first: the size is the role's
+            continue
+        if floor and size <= floor and not too_wide and runs_free(laid):
             break
         size -= 1
-    draw = ImageDraw.Draw(img)
+    seg["_size"] = size  # what it came to, for the facing edition's choice of pages
+    seg["_nominal"] = max(8, int(base * k * seg.get("scale", 1.0)))
+    pen = ImageDraw.Draw(img) if draw else None
+    drawn = []
     for l, last, xl, xr, y in laid:
         width = xr - xl
+        justify = not last and n_src > 1 and align != "center"
+        natural = sum(ww for _, _, ww in l) + sp * (len(l) - 1)
+        if align == "center" and center_x is not None and natural < width:
+            # keep the line on its own centre: narrow the row to the part
+            # of it that lies evenly about that centre
+            a = min(max(center_x - natural / 2, xl), xr - natural)
+            xl, xr = a, a + natural
+            width = natural
+        # where the ink goes: the whole width when justified, else the words
+        if justify:
+            a, b = xl, xr
+        elif align == "center":
+            a, b = xl + (width - natural) / 2, xr - (width - natural) / 2
+        elif ltr == (align != "right"):
+            a, b = xl, xl + natural
+        else:
+            a, b = xr - natural, xr
+        drawn.append((int(a), int(y - 0.75 * size), int(b) + 1, int(y + 0.25 * size)))
+        if not draw:
+            continue
+        if ltr:
+            if align == "center":
+                xl = xl + (width - natural) / 2
+            elif align == "right":
+                xl = xr - natural
+            draw_line_ltr(pen, l, xl, width, y, size, color, justify, sp)
+            continue
         if align == "center":
-            natural = sum(ww for _, _, ww in l) + sp * (len(l) - 1)
             xr = xr - (width - natural) / 2
-        draw_line(draw, l, xr, width, y, size, color,
-                  justify=not last and n_src > 1 and align != "center", sp=sp)
-    if tail and laid:
+        draw_line(pen, l, xr, width, y, size, color, justify=justify, sp=sp)
+    if not draw:
+        return drawn
+    if tail and laid and ltr:  # page numbers of a contents line go to the far right
+        words = parse_runs(tail)
+        natural = sum(word_width_ltr(w, st, size) for w, st in words) + sp * (len(words) - 1)
+        draw_line_ltr(pen, [(w, st, word_width_ltr(w, st, size)) for w, st in words],
+                      x1 - natural, natural, first_base, size, color, False, sp)
+    elif tail and laid:
         tl, _ = wrap(parse_runs(tail), size, x1 - x0)
         if tl:
             natural = sum(ww for _, _, ww in tl[0]) + sp * (len(tl[0]) - 1)
-            draw_line(draw, tl[0], x0 + natural, x1 - x0, first_base, size, color, False, sp)
+            draw_line(pen, tl[0], x0 + natural, x1 - x0, first_base, size, color, False, sp)
+    return drawn
 
 
 def text_color(rgb: np.ndarray, seg: dict):
@@ -461,6 +727,25 @@ def text_color(rgb: np.ndarray, seg: dict):
     if c.mean() > 70:  # thin or faint source text: don't let the translation go grey
         c = c * 70 / c.mean()
     return tuple(int(v) for v in c)
+
+
+def row_span(seg, segs, page_w):
+    """(left, right) free span on a segment's rows: up to the nearest text
+    beside it on either side, or the page margin."""
+    x0, y0, x1, y1 = seg["bbox"]
+    gap = 0.012 * page_w
+    lo, hi = 0.03 * page_w, 0.97 * page_w
+    for o in segs:
+        if o is seg:
+            continue
+        ox0, oy0, ox1, oy1 = o["bbox"]
+        if min(y1, oy1) - max(y0, oy0) <= 0.3 * (y1 - y0):
+            continue
+        if ox1 <= x0 + gap:
+            lo = max(lo, ox1 + gap)
+        elif ox0 >= x1 - gap:
+            hi = min(hi, ox0 - gap)
+    return min(lo, x0), max(hi, x1)
 
 
 def room_below(seg, segs, page_h):
@@ -494,6 +779,21 @@ def mirror_alignment(seg, segs, page_w):
     return col_right, "right"
 
 
+def mirror_alignment_ltr(seg, segs, page_w):
+    """Hebrew is set ragged-left; English ragged-right. Returns (x_left, align):
+    a short right-aligned Hebrew line becomes a left-aligned English one at its
+    column's left edge, and centred headings stay centred."""
+    x_right, align = mirror_alignment(seg, segs, page_w)
+    x0, y0, x1, y1 = seg["bbox"]
+    if align == "center":
+        return x0, "center"
+    tol = 0.02 * page_w
+    h = y1 - y0
+    same_right = [o for o in segs if abs(o["bbox"][2] - x1) < tol and
+                  (o is seg or min(abs(o["bbox"][1] - y1), abs(y0 - o["bbox"][3])) < max(h, 150))]
+    return min(o["bbox"][0] for o in same_right), "left"
+
+
 def obstacle_mask(rgb: np.ndarray, segments: list[dict]) -> np.ndarray:
     """Photos, diagrams and rules: anything that is not plain paper and not text."""
     g = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
@@ -510,45 +810,40 @@ def obstacle_mask(rgb: np.ndarray, segments: list[dict]) -> np.ndarray:
     return m.astype(bool)
 
 
-def typeset_rotated(img: Image.Image, seg: dict, color):
+def typeset_rotated(img: Image.Image, seg: dict, color, ltr: bool = False):
     """A label set along a slant or upright (map/painting labels): the words are
     laid out on one line, turned by seg["rotate"] degrees (counter-clockwise)
     and centred on the segment's box."""
-    size = int(seg.get("base", 30) * 1.75 * seg.get("scale", 1.0))
-    words = [(w, "regular", word_width(w, "regular", size)) for w in seg["he"].split()]
-    sp = font("regular", size).getlength(" ")
+    size = int(seg.get("base", 30) * (K_LTR if ltr else 1.75) * seg.get("scale", 1.0))
+    ww_fn = word_width_ltr if ltr else word_width
+    words = [(w, "regular", ww_fn(w, "regular", size)) for w in seg["he"].split()]
+    sp = (lfont if ltr else font)("regular", size).getlength(" ")
     natural = sum(ww for _, _, ww in words) + sp * (len(words) - 1)
     pad = size // 2
     layer = Image.new("RGBA", (int(natural) + 2 * pad, int(size * 1.6)), (0, 0, 0, 0))
-    draw_line(ImageDraw.Draw(layer), words, natural + pad, natural, int(size * 1.15), size,
-              tuple(color), False, sp)
+    if ltr:
+        draw_line_ltr(ImageDraw.Draw(layer), words, pad, natural, int(size * 1.15), size,
+                      tuple(color), False, sp)
+    else:
+        draw_line(ImageDraw.Draw(layer), words, natural + pad, natural, int(size * 1.15), size,
+                  tuple(color), False, sp)
     layer = layer.rotate(seg["rotate"], resample=Image.BICUBIC, expand=True)
     x0, y0, x1, y1 = seg["bbox"]
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     img.paste(layer, (int(cx - layer.width / 2), int(cy - layer.height / 2)), layer)
 
 
-def render_page(image: Path, layout: dict, out: Path):
-    rgb = np.array(Image.open(image).convert("RGB"))
+def _prepare(layout: dict, rgb: np.ndarray, ltr: bool | None):
+    """The segments to set on a page and the page-wide options applied to
+    them. Returns (segs, allsegs, opts, ltr, manual): segs are replaced by
+    their translation, allsegs is all text on the page, manual the ids whose
+    size was given by hand in the translation file."""
     # any segment that received a translation is replaced, whatever its kind;
     # an empty translation just erases the segment (OCR noise, merged pieces)
     segs = [s for s in layout["segments"] if s.get("he") is not None]
-    colors = {s["id"]: text_color(rgb, s) for s in segs}
-    keep = ink_mask(rgb)
-    # coloured *print* (e.g. orange titles on a cover) is not handwriting: inside a
-    # segment where most of the text pixels are coloured, don't protect them
-    for sg in segs:
-        x0, y0, x1, y1 = sg["bbox"]
-        c = np.uint8([[colors[sg["id"]]]])
-        if cv2.cvtColor(c, cv2.COLOR_RGB2HSV)[0, 0, 1] > 60:
-            keep[max(0, y0 - 20):y1 + 20, max(0, x0 - 20):x1 + 20] = False
-    for sg in segs:  # a filled box is repainted whole: nothing inside it is kept
-        if sg.get("fill") is not None:
-            x0, y0, x1, y1 = sg["bbox"]
-            keep[y0:y1, x0:x1] = False
-    clean = erase(rgb, segs, keep)
-    img = Image.fromarray(clean)
-    obstacles = obstacle_mask(rgb, layout["segments"])
+    if ltr is None:
+        ltr = bool(segs) and not rtl_text(s["he"] for s in segs)
+    manual = {s["id"] for s in segs if "scale" in s or "base" in s}
     allsegs = [s for s in layout["segments"] if s["kind"] != "skip"]
     opts = layout.get("options", {})
     if "para_gap" in opts:
@@ -566,26 +861,213 @@ def render_page(image: Path, layout: dict, out: Path):
         for s in group:
             s.setdefault("base", b)
             s.setdefault("para_gap", 0.0)
+        manual |= {s["id"] for s in group}  # the page option's one size, not the roles'
+    return segs, allsegs, opts, ltr, manual
+
+
+def _column_right(seg, allsegs, span):
+    """x up to which a one-line segment may run on: the right edge of its
+    column (the nearest paragraph of its stream above or below it), and
+    not past the text beside it."""
+    x0, y0, x1, y1 = seg["bbox"]
+    col = [o for o in allsegs if o is not seg and o.get("stream") == seg.get("stream") and len(o["lines"]) > 1
+           and o.get("role") not in ("head", "foot")
+           and min(x1, o["bbox"][2]) - max(x0, o["bbox"][0]) > 0.5 * (x1 - x0)]
+    if not col:
+        return None
+    near = min(col, key=lambda o: max(0, o["bbox"][1] - y1, y0 - o["bbox"][3]))
+    return int(min(span[1], near["bbox"][2]))
+
+
+def _set_segments(img, segs, allsegs, opts, obstacles, colors, ltr, plan=None, sized=(), draw=True):
+    """Set every translation of a page on img, in order. plan: {id: (size,
+    floor)} for the segments that take their role's size (sizes.py); sized:
+    the ids measured the way they will be set under a plan (while there is
+    no plan yet). draw=False only measures (seg["_size"])."""
+    W, H = img.size
+    plan = plan or {}
+    # text still on the page while a segment is set: the source lines of the
+    # segments not set yet (and of kept ones), and the translations already
+    # set. A translation steers round them, so where OCR boxes overlap
+    # (busy pages) two translations are never drawn over each other.
+    pending = np.zeros((H, W), np.uint8)
+
+    def line_boxes(sg):
+        for ln in sg["lines"]:
+            a, b, c, d = ln["bbox"]
+            yield max(0, b), min(H, d), max(0, a), min(W, c)
+
+    # a segment that is only erased (an empty translation: OCR noise, or a
+    # piece merged into another segment, whose lines that one now carries)
+    # leaves no text behind, so it holds no room
+    holders = [sg for sg in allsegs if sg.get("he") != "" and not sg.get("lines_merged_into")]
+    for sg in holders:
+        for b, d, a, c in line_boxes(sg):
+            pending[b:d, a:c] += 1
+    drawn_mask = np.zeros((H, W), bool)
+    counted = {id(sg) for sg in holders}
+
+    def blocked_for(sg):
+        own = np.zeros((H, W), np.uint8)
+        if id(sg) in counted:
+            for b, d, a, c in line_boxes(sg):
+                own[b:d, a:c] += 1
+        return (pending > own) | drawn_mask
+
+    # text that stays whatever is set later: kept source text (and, as the
+    # page fills, the translations set so far)
+    kept = np.zeros((H, W), bool)
+    replaced = {id(sg) for sg in segs}
+    for sg in holders:
+        if id(sg) not in replaced:
+            for b, d, a, c in line_boxes(sg):
+                kept[b:d, a:c] = True
+
+    def done(sg, rects):
+        if id(sg) in counted:
+            for b, d, a, c in line_boxes(sg):
+                pending[b:d, a:c] -= 1
+        for a, b, c, d in rects or []:
+            drawn_mask[max(0, b):max(0, d), max(0, a):max(0, c)] = True
+
     for s in segs:
         if s.get("rotate") is not None:
-            if s["he"]:
-                typeset_rotated(img, s, colors[s["id"]])
+            if s["he"] and draw:
+                typeset_rotated(img, s, colors[s["id"]], ltr)
+            done(s, [])
             continue
-        xr, align = mirror_alignment(s, allsegs, rgb.shape[1])
+        free = s.get("free", s["he"].startswith("**איור"))
+        span = row_span(s, allsegs, W)
+        if ltr:
+            xl, align = mirror_alignment_ltr(s, allsegs, W)
+            xl = max(xl, int(span[0]))  # not over text beside it on the same row
+            if s.get("align") == "center":
+                xl, align = s["bbox"][0], "center"
+            if opts.get("align") in ("right", "left"):
+                # one column of notes: every note starts at the column's left edge
+                tol = 0.02 * W
+                xl = min(o["bbox"][0] for o in allsegs if abs(o["bbox"][2] - s["bbox"][2]) < tol)
+                align = "left"
+            below = room_below(s, allsegs, H)
+            kw = {}
+            if s["id"] in plan or s["id"] in sized:
+                kw["center_x"] = (s["bbox"][0] + s["bbox"][2]) / 2
+                if s.get("role") == "head" and not s.get("column_title"):
+                    below = None  # a running head stays on its one line
+                if s.get("role") not in ("head", "foot"):
+                    # body text and headings: the role's leading, and a short
+                    # line may use the width of its column
+                    kw.update(lead=sizes.LEAD, widen_to=None if s.get("x1") else _column_right(s, allsegs, span))
+                    if s["id"] in plan:
+                        kw["tight"] = sizes.TIGHT_LEAD
+                if s["id"] in plan:
+                    kw["target"], floor = plan[s["id"]]
+                    if "lead" in kw:
+                        kw["floor"] = floor
+            done(s, typeset(img, s, colors[s["id"]], below, s.get("x1"),
+                            align, None if free else obstacles, ltr=True, x_left=xl, span=span,
+                            avoid=blocked_for(s), solid=kept | drawn_mask, draw=draw, **kw))
+            continue
+        xr, align = mirror_alignment(s, allsegs, W)
+        xr = min(xr, int(span[1]))  # not over text beside it on the same row
         if s.get("x1"):
             xr = s["x1"]
         if s.get("align") == "center":
             xr, align = s["bbox"][2], "center"
         if opts.get("align") == "right":
             # one column of notes: every note is set to the column's right edge
-            tol = 0.02 * rgb.shape[1]
+            tol = 0.02 * W
             xr = max(o["bbox"][2] for o in allsegs if abs(o["bbox"][0] - s["bbox"][0]) < tol)
             align = "right"
-        typeset(img, s, colors[s["id"]], room_below(s, allsegs, rgb.shape[0]), xr, align,
-                None if s.get("free", s["he"].startswith("**איור")) else obstacles)
+        # Hebrew keeps the plain obstacle mask: steering round pending text
+        # moved Hebrew lines down onto the verses below on the sample pages
+        done(s, typeset(img, s, colors[s["id"]], room_below(s, allsegs, H), xr, align,
+                        None if free else obstacles, span=span, draw=draw))
+
+
+def _natural_sizes(img, layout, segs, allsegs, opts, obstacles, ltr, manual) -> tuple[dict, list]:
+    """The size every segment fits at on its own, measured without drawing:
+    ({id: size}, the page's head rows). Running heads are joined into one
+    line first (so call it after the source text is erased)."""
+    heads = sizes.merge_heads(layout, segs)
+    sized = {s["id"] for s in segs if s["id"] not in manual and s.get("rotate") is None
+             and (s.get("stream") is not None or s.get("role") in ("head", "foot"))}
+    if not sized:
+        return {}, heads
+    colors = {s["id"]: (0, 0, 0) for s in segs}
+    _set_segments(img, segs, allsegs, opts, obstacles, colors, ltr, sized=sized, draw=False)
+    return {s["id"]: s["_size"] for s in segs if s.get("_size") and s["id"] in sized}, heads
+
+
+def measure_page(image: Path, layout: dict, ltr: bool | None = None) -> tuple[dict, dict]:
+    """For a book-wide type size: (the size every segment of a page fits at on
+    its own, {stream: (body size, source letter height)}). Nothing is drawn
+    and the layout is not changed. Empty for a right-to-left translation,
+    which is set segment by segment."""
+    import copy
+
+    if ltr is None:  # as _prepare decides it, before the image is opened
+        done = [s["he"] for s in layout["segments"] if s.get("he") is not None]
+        ltr = bool(done) and not rtl_text(done)
+    if not ltr:
+        return {}, {}
+    layout = copy.deepcopy(layout)
+    im = Image.open(image).convert("RGB")
+    rgb = np.array(im)
+    segs, allsegs, opts, ltr, manual = _prepare(layout, rgb, ltr)
+    natural, _ = _natural_sizes(im, layout, segs, allsegs, opts, obstacle_mask(rgb, layout["segments"]),
+                                ltr, manual)
+    return natural, sizes.body_sizes(layout, segs, natural)
+
+
+def render_page(image: Path, layout: dict, out: Path, ltr: bool | None = None,
+                natural: dict | None = None, book: dict | None = None):
+    """ltr: set the translation left to right (None: decide from its script).
+    A left-to-right translation is set with one type size per role (see
+    sizes.py). natural: the sizes measure_page() found, to save measuring
+    again; book: sizes.book_ratios() of the whole book, so its pages agree."""
+    rgb = np.array(Image.open(image).convert("RGB"))
+    segs, allsegs, opts, ltr, manual = _prepare(layout, rgb, ltr)
+    colors = {s["id"]: text_color(rgb, s) for s in segs}
+    keep = ink_mask(rgb)
+    # coloured *print* (e.g. orange titles on a cover) is not handwriting: inside a
+    # segment where most of the text pixels are coloured, don't protect them
+    for sg in segs:
+        x0, y0, x1, y1 = sg["bbox"]
+        c = np.uint8([[colors[sg["id"]]]])
+        if cv2.cvtColor(c, cv2.COLOR_RGB2HSV)[0, 0, 1] > 60:
+            keep[max(0, y0 - 20):y1 + 20, max(0, x0 - 20):x1 + 20] = False
+    for sg in segs:  # a filled box is repainted whole: nothing inside it is kept
+        if sg.get("fill") is not None:
+            x0, y0, x1, y1 = sg["bbox"]
+            keep[y0:y1, x0:x1] = False
+    clean = erase(rgb, segs, keep)
+    img = Image.fromarray(clean)
+    obstacles = obstacle_mask(rgb, layout["segments"])
+    plan = {}
+    if ltr:
+        # one size per role: fit every segment on its own, then set each at
+        # the size of its role (a right-to-left translation stays as it was)
+        if natural is None:
+            natural, heads = _natural_sizes(img, layout, segs, allsegs, opts, obstacles, ltr, manual)
+        else:
+            heads = sizes.merge_heads(layout, segs)
+        plan = sizes.role_targets(layout, segs, natural, heads, manual, book)
+        for s in segs:
+            s.pop("_size", None)
+    _set_segments(img, segs, allsegs, opts, obstacles, colors, ltr, plan)
     res = np.array(img)
     res[keep] = rgb[keep]  # handwriting/colour marks back on top
     Image.fromarray(res).save(out, quality=92)
+    # how far each translation had to shrink to fit its place: the facing
+    # edition moves a page that is too tight onto pages of running text
+    fit = {s["id"]: {"size": s["_size"], "nominal": s["_nominal"], "chars": len(s["he"]),
+                     "body": float(np.median([l.get("body") or 0.6 * l["height"] for l in s["lines"]])),
+                     "bbox": s["bbox"]} for s in segs if s.get("_size")}
+    for sid, f in fit.items():
+        if sid in plan:  # the size it fitted at alone, and its role's size
+            f["alone"], f["role_size"] = (natural or {}).get(sid), plan[sid][0]
+    out.with_suffix(".fit.json").write_text(json.dumps(fit))
 
 
 def apply_translations(layout: dict, tr: dict):
@@ -652,18 +1134,35 @@ def apply_translations(layout: dict, tr: dict):
             s["he"] = val
 
 
-def render(work: Path, out_dir: Path | None = None) -> list[Path]:
+def render(work: Path, out_dir: Path | None = None, direction: str = "auto") -> list[Path]:
+    """direction: "rtl" / "ltr" for the translation's script, or "auto" to
+    decide on each page from the translated text."""
     out_dir = out_dir or work / "out"
     out_dir.mkdir(parents=True, exist_ok=True)
-    done = []
-    for lp in sorted((work / "layout").glob("*.json")):
+    ltr = None if direction == "auto" else direction == "ltr"
+
+    def load(lp):
         layout = json.loads(lp.read_text())
         tp = work / "translations" / lp.name
         if tp.exists():
-            tr = json.loads(tp.read_text())
-            apply_translations(layout, tr)
+            apply_translations(layout, json.loads(tp.read_text()))
+        return layout
+
+    # first every page is measured, so the body text of a book has one size
+    # for its letter height on all pages (only a left-to-right translation
+    # has role sizes; measuring a right-to-left page costs next to nothing)
+    paths = sorted((work / "layout").glob("*.json"))
+    measured = {}
+    for lp in paths:
+        layout = load(lp)
+        measured[lp] = (layout,) + measure_page(work / "pages" / layout["image"], layout, ltr)
+    book = sizes.book_ratios([(lay, body) for lay, _, body in measured.values() if body])
+    done = []
+    for lp in paths:
+        layout, natural, body = measured[lp]
         o = out_dir / (lp.stem + ".jpg")
-        render_page(work / "pages" / layout["image"], layout, o)
+        render_page(work / "pages" / layout["image"], layout, o, ltr,
+                    natural=natural if body else None, book=book)
         done.append(o)
         print("rendered", o.name, flush=True)
     return done

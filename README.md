@@ -90,9 +90,42 @@ again after adding answers. Pages already in `work/translations/` are kept.
 
 Steps can be run one at a time: `extract`, `translate`, `render`.
 
+### Facing-page bilingual edition
+
+```
+python -m preserved_translations render -o work/ --facing --pdf book-bilingual.pdf
+```
+
+Like ArtScroll siddurim and Gemaras: each photographed spread is cut at its
+fold into single book pages, and every page is followed by its translated
+twin, which is the same page with the text replaced in place. So both sides
+of an opening have the same margins, headings, pictures and handwriting, and
+each translated paragraph sits on the same lines as its source. The book
+comes out about twice as long.
+
+For a Hebrew book, the original is on the right of each opening and the
+English on the left; for an English book, the original is on the left. The
+direction is taken from the source text (`--book-dir rtl|ltr` overrides it),
+and the PDF asks viewers to show two-page openings in that direction.
+`--spreads` writes one image per opening instead, both pages side by side,
+which every viewer shows correctly. If a fold is detected in the wrong place,
+put `"_options": {"fold": x}` in that page's translation file (`0` for a photo
+of a single page).
+
+Translations into a left-to-right language (Hebrew to English) are set left
+to right in a Latin serif, ragged right, with quoted Hebrew read right to
+left inside the line; `--direction rtl|ltr` overrides the automatic choice.
+
 Other models: `--tessdata-dir DIR` points tesseract at a folder of extra
-models (for example `tessdata_best`, or Dicta's Rashi-script model) to use
-with `--langs`.
+models (for example `tessdata_best`) to use with `--langs`.
+
+Rashi script: for Hebrew books (`--source Hebrew`), commentary columns
+(Rashi, Tosafot, margin notes) are read again with Dicta's
+[DictaRashi](https://github.com/Dicta-Israel-Center-for-Text-Analysis/dicta_ocr)
+model, which is downloaded once (3 MB) into the user cache folder and runs on
+the CPU. It is licensed CC BY-NC 4.0: free for non-commercial use, and Dicta
+gives free commercial licences to small businesses on request. `--rashi all`
+reads every Hebrew line with it, `--rashi off` turns it off.
 
 ## Accuracy
 
