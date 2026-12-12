@@ -728,6 +728,8 @@ def build_blocks(lines: list[Line]) -> list[Block]:
 
 
 LEVEL_STEP = 1.18  # sizes further apart than this are different kinds of text
+LEVEL_STEP_SPACED = 1.10  # ... or this far apart, at line spacings PITCH_STEP apart
+PITCH_STEP = 1.4
 
 
 def _levels(blocks: list[Block]) -> list[float]:
@@ -736,7 +738,7 @@ def _levels(blocks: list[Block]) -> list[float]:
     lines to count (a few large lines are headings, not a stream). Entries:
     (size, lines, top, bottom) of each block."""
     big = [b for b in blocks if len(b.lines) >= 3] or blocks
-    sizes = sorted((b.size, len(b.lines), b.bbox[1], b.bbox[3]) for b in big)
+    sizes = sorted((b.size, len(b.lines), b.bbox[1], b.bbox[3], b.pitch) for b in big)
     if not sizes:
         return []
     groups = [[sizes[0]]]
@@ -746,7 +748,12 @@ def _levels(blocks: list[Block]) -> list[float]:
         # the commentary's size up to the main text's
         g = groups[-1]
         g_size = float(np.median([f[0] for f in g for _ in range(f[1])]))
-        if e[0] / g_size > LEVEL_STEP:
+        g_pitch = float(np.median([f[4] for f in g for _ in range(f[1])]))
+        # a size a little larger set at a much wider line spacing is another
+        # kind of text (verses over the commentary under them), though the
+        # sizes alone are close
+        if e[0] / g_size > LEVEL_STEP or (e[0] / g_size > LEVEL_STEP_SPACED
+                                           and e[4] / g_pitch > PITCH_STEP):
             groups.append([e])
         else:
             g.append(e)

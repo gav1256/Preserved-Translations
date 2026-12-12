@@ -525,3 +525,15 @@ def test_side_commentary_does_not_run_on_into_the_next_central_text():
     other_side = {"size": 10.0, "lane": "left", "level": 1}
     assert flow._match_stream(st, [centre]) is None
     assert flow._match_stream(st, [centre, other_side]) is other_side
+
+
+def test_widely_spaced_verses_are_a_level_over_close_set_commentary():
+    """Verses a little larger than the commentary under them (closer in size
+    than LEVEL_STEP) but set at twice its line spacing are a level of their
+    own; at the same spacing the same sizes stay one level."""
+    def blk(size, n, y, pitch):
+        return flow.Block([flow.Line([100, y + pitch * i, 1000, y + pitch * i + 30], size, 30)
+                           for i in range(n)])
+    rashi = [blk(15.0, 4, 1000, 36), blk(16.0, 27, 1200, 36), blk(17.0, 32, 1200, 36)]
+    assert len(flow._levels([blk(20.0, 11, 100, 70)] + rashi)) == 2
+    assert len(flow._levels([blk(20.0, 11, 100, 36)] + rashi)) == 1
