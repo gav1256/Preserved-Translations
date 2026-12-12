@@ -25,6 +25,7 @@ from PIL import Image
 from . import flow
 from . import layout as L
 from . import preprocess
+from . import rashi
 
 # tesseract's OpenMP threads thrash when several pages run at once (a page can
 # take 20 min instead of 10 s); one thread per process is the documented fix
@@ -34,11 +35,18 @@ os.environ.setdefault("OMP_THREAD_LIMIT", "1")
 TESSDATA: str | None = None
 
 
-def _tess(*args: str) -> list[str]:
-    cmd = ["tesseract", *args]
+def _tess(image: str, out: str, *args: str) -> list[str]:
+    """tesseract command line. --tessdata-dir must come before the config
+    names at the end (tesseract reads every word after the options as a
+    config file, so it was ignored there), and the `tsv` config is given as
+    its setting, because a model folder of our own has no configs/ folder."""
+    cmd = ["tesseract", image, out]
     if TESSDATA:
         cmd += ["--tessdata-dir", TESSDATA]
-    return cmd
+    args = list(args)
+    if args and args[-1] == "tsv":
+        args = args[:-1] + ["-c", "tessedit_create_tsv=1", "-c", "tessedit_create_txt=0"]
+    return cmd + args
 
 
 HEB = re.compile(r"[֐-׿]")
@@ -362,7 +370,8 @@ def analyse_v2(img: Path, langs: str = "eng+heb", gutter: int | None = None,
 
 
 def analyse_v3(img: Path, langs: str = "eng+heb", gutter: int | None = None,
-               source: str = "English", target: str = "Hebrew", keep_lang: str = "heb") -> dict:
+               source: str = "English", target: str = "Hebrew", keep_lang: str = "heb",
+               rashi_mode: str = "auto") -> dict:
     """Extractor 3: extractor 2's page preparation, then reading order,
     streams and paragraphs from the ink (flow.py), with OCR words hung on
     the lines found. Pages of a spread are read in the book's direction
@@ -416,30 +425,52 @@ def analyse_v3(img: Path, langs: str = "eng+heb", gutter: int | None = None,
         sg["id"] = f"s{i}"
     for para in paras:
         para["segs"] = [sg["id"] for sg in para["segs"]]
+    n_rashi = 0
+    if src_script is flow.SCRIPTS["rtl_hebrew"] and rashi_mode != "off":
+        # commentaries (Rashi, Tosafot...) are set in Rashi script: read them
+        # again with Dicta's model (rashi.py)
+        n_rashi = rashi.apply(im, segs, streams, rashi_mode, TESSDATA)
     if keep_lang:
         keeps = [sg for sg in segs if sg["kind"] == "keep" and sg["lines"]]
-
-        def area(b):
-            return max(0, b[2] - b[0]) * max(0, b[3] - b[1])
-        for sg in keeps:
-            # a piece of a verse line that lies inside the box of a longer
-            # piece is read with it: reading it again would repeat its words
+        # A verse set in pointed type is often found as several pieces (the
+        # wide spaces of a justified line split it, and a piece can lose a
+        # line to its neighbour). Pieces on the same or the next line, close
+        # together and on the same side of the fold, are read again as ONE
+        # box, so nothing between them is lost and nothing is read twice;
+        # the text goes to the first piece and the others are emptied.
+        side = (lambda b: (b[0] + b[2]) / 2 >= gutter) if gutter else (lambda b: True)
+        groups: list[list[dict]] = []
+        for sg in sorted(keeps, key=lambda g: (g["bbox"][1], g["bbox"][0])):
+            lh = float(np.median([l["height"] for l in sg["lines"]]))
             b = sg["bbox"]
-            inside = any(o is not sg and area(o["bbox"]) > area(b) and
-                         area([max(b[0], o["bbox"][0]), max(b[1], o["bbox"][1]),
-                               min(b[2], o["bbox"][2]), min(b[3], o["bbox"][3])]) > 0.7 * area(b)
-                         for o in keeps)
-            if inside:
-                sg["text"] = ""
-                continue
-            t = _reocr_keep(im, sg, keep_lang)
+            for grp in groups:
+                gb = [min(g["bbox"][0] for g in grp), min(g["bbox"][1] for g in grp),
+                      max(g["bbox"][2] for g in grp), max(g["bbox"][3] for g in grp)]
+                if side(gb) != side(b):
+                    continue
+                vgap = max(gb[1], b[1]) - min(gb[3], b[3])  # < 0: they share rows
+                hgap = max(gb[0], b[0]) - min(gb[2], b[2])
+                if vgap < 0.8 * lh and hgap < 6 * lh:
+                    grp.append(sg)
+                    break
+            else:
+                groups.append([sg])
+        for grp in groups:
+            first = min(grp, key=lambda g: (g["bbox"][1], -g["bbox"][2] if direction == "rtl" else g["bbox"][0]))
+            box = {"bbox": [min(g["bbox"][0] for g in grp), min(g["bbox"][1] for g in grp),
+                            max(g["bbox"][2] for g in grp), max(g["bbox"][3] for g in grp)],
+                   "lines": [l for g in grp for l in g["lines"]],
+                   "text": " ".join(g["text"] for g in grp)}
+            t = _reocr_keep(im, box, keep_lang)
             if t:
-                sg["text"] = t
+                for g in grp:
+                    g["text"] = t if g is first else ""
     text_lines = [l for sg in segs if sg["kind"] == "text" for l in sg["lines"]]
     body = L.main_size([l["body"] for l in text_lines], [l["bbox"][2] - l["bbox"][0] for l in text_lines])
     return {"image": img.name, "size": [W, H], "body_size": round(body, 1), "segments": segs,
             "paragraphs": paras, "streams": streams, "page_kinds": kinds, "direction": direction,
-            "source": source, "target": target, "extractor": 3, "gutter": gutter}
+            "source": source, "target": target, "extractor": 3, "gutter": gutter,
+            "rashi_lines": n_rashi}
 
 
 def write_links(work: Path) -> list:
@@ -462,7 +493,8 @@ def write_links(work: Path) -> list:
 
 def extract(inputs: list[Path], work: Path, dpi: int = 150, langs: str = "eng+heb",
             version: int = 3, dewarp: bool = True, tessdata: str | None = None,
-            keep_lang: str = "heb", source: str = "English", target: str = "Hebrew") -> list[Path]:
+            keep_lang: str = "heb", source: str = "English", target: str = "Hebrew",
+            rashi_mode: str = "auto") -> list[Path]:
     """version=1 reproduces the original extractor exactly (same segment ids),
     for work folders whose translations were made with it; 2 is the
     extractor before reading order and paragraphs were added."""
@@ -500,7 +532,7 @@ def extract(inputs: list[Path], work: Path, dpi: int = 150, langs: str = "eng+he
                 # kept target-script text is re-read only when that script is Hebrew
                 kl = keep_lang if flow.script_of(target) is flow.SCRIPTS["rtl_hebrew"] else ""
                 data = analyse_v3(img, langs, gutter=info["gutter"], source=source, target=target,
-                                  keep_lang=kl)
+                                  keep_lang=kl, rashi_mode=rashi_mode)
                 data["curl"] = info["curl"]
             data["source"] = src.name
             lp.write_text(json.dumps(data, ensure_ascii=False, indent=1))

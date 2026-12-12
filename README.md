@@ -81,8 +81,15 @@ again after adding answers. Pages already in `work/translations/` are kept.
 Steps can be run one at a time: `extract`, `translate`, `render`.
 
 Other models: `--tessdata-dir DIR` points tesseract at a folder of extra
-models (for example `tessdata_best`, or Dicta's Rashi-script model) to use
-with `--langs`.
+models (for example `tessdata_best`) to use with `--langs`.
+
+Rashi script: for Hebrew books (`--source Hebrew`), commentary columns
+(Rashi, Tosafot, margin notes) are read again with Dicta's
+[DictaRashi](https://github.com/Dicta-Israel-Center-for-Text-Analysis/dicta_ocr)
+model, which is downloaded once (3 MB) into the user cache folder and runs on
+the CPU. It is licensed CC BY-NC 4.0: free for non-commercial use, and Dicta
+gives free commercial licences to small businesses on request. `--rashi all`
+reads every Hebrew line with it, `--rashi off` turns it off.
 
 ## Accuracy
 
