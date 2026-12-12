@@ -429,3 +429,52 @@ def test_word_beside_a_line_across_a_gutter_is_not_hung_on_it():
     lines = left[:3] + [right]
     out = flow.orphan_lines(ink, lines, [word], "rtl")
     assert right.bbox == [500, 220, 900, 245] and len(out) == 1
+
+
+def test_lone_page_number_read_by_ocr_becomes_a_line():
+    """A one-digit page number is too small for the line finder; OCR is sure
+    of it, so it becomes a line of its own. A lone stop is not kept."""
+    ink = np.zeros((1400, 1100), np.uint8)
+    column(ink, 100, 1000, 200, 10)
+    lines, _, _ = flow.find_lines(ink)
+    digit = {"left": 1000, "top": 60, "width": 14, "height": 22, "text": "8", "conf": 93,
+             "block_num": 9, "par_num": 1, "line_num": 1}
+    stop = dict(digit, left=500, text=".", block_num=10)
+    out = flow.orphan_lines(ink, lines, [digit, stop], "rtl")
+    assert [l.text for l in out] == ["8"]
+
+
+def test_first_and_last_word_of_a_line_go_back_to_it():
+    """OCR puts a line's first and last words, which the line finder left
+    out, in one line of its own: each goes back to the line beside it."""
+    ln = flow.Line([200, 200, 800, 230], 20.0, 30)
+    ws = [{"left": 810, "top": 205, "width": 14, "height": 20, "text": "ד.", "conf": 92},
+          {"left": 170, "top": 205, "width": 22, "height": 20, "text": "ה'", "conf": 90}]
+    for w in ws:
+        w.update(block_num=1, par_num=1, line_num=1)
+    ink = np.zeros((400, 1100), np.uint8)
+    out = flow.orphan_lines(ink, [ln], ws, "rtl")
+    assert out == [] and ln.bbox == [170, 200, 824, 230]
+
+
+def test_centred_short_line_is_a_heading_in_body_size():
+    """A short line centred over a column ("סימן ב" in bold body type) is a
+    heading; the short last line of a paragraph, flush to the start, is not."""
+    ink = np.zeros((1400, 1100), np.uint8)
+    column(ink, 100, 1000, 100, 8, short=(7,))
+    draw_line(ink, 480, 620, 100 + 9 * PITCH)        # centred
+    column(ink, 100, 1000, 100 + 11 * PITCH, 8)
+    r = analyse(ink)
+    heads = [s for s in r["segments"] if s["role"] == "heading"]
+    assert len(heads) == 1 and heads[0]["bbox"][0] >= 470
+
+
+def test_dangling_bracket_closes_a_paragraph():
+    """Rashi-script OCR reads a closing ':' as '[' or ']' glued to the last
+    word: the paragraph ends there. A matched bracket does not close it."""
+    assert flow.closes("ומתרגמינן רשוותיה]")
+    assert flow.closes("והעני פטור[")
+    assert not flow.closes("כמו שכתוב [שם] ולא")
+    assert not flow.closes("(שבת דף קנ\"ו) ואמר")
+    assert not flow.paragraph_open("סוף הדבור:", False, False, (":",))
+    assert flow.paragraph_open("והיה כאשר", False, False, (":",))

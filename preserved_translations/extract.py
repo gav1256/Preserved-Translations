@@ -435,6 +435,16 @@ def analyse_v3(img: Path, langs: str = "eng+heb", gutter: int | None = None,
         # commentaries (Rashi, Tosafot...) are set in Rashi script: read them
         # again with Dicta's model (rashi.py)
         n_rashi = rashi.apply(im, segs, streams, rashi_mode, TESSDATA)
+        if n_rashi:
+            # the stops at the ends of re-read lines may differ: does each
+            # paragraph still run on?
+            byid = {sg["id"]: sg for sg in segs}
+            for para in paras:
+                last = byid[para["segs"][-1]]["lines"][-1] if para["segs"] else None
+                if last is not None and last.get("ocr") and "ends_short" in para:
+                    para["own_open_end"] = flow.paragraph_open(last["text"], para["ends_short"],
+                                                               para["heading"], end_marks)
+            flow.mark_stream_ends(paras, streams)
     if keep_lang:
         keeps = [sg for sg in segs if sg["kind"] == "keep" and sg["lines"]]
         # A verse set in pointed type is often found as several pieces (the
