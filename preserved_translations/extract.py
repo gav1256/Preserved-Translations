@@ -380,6 +380,10 @@ def analyse_v3(img: Path, langs: str = "eng+heb", gutter: int | None = None,
     W, H = im.size
     if gutter is None:
         gutter = preprocess.find_gutter(im)
+    if langs == "eng+heb" and flow.script_of(source) is flow.SCRIPTS["rtl_hebrew"]:
+        # A Hebrew book read with English in the mix comes back with Hebrew
+        # words misread as Latin junk ("wand", "py"): read it as Hebrew only.
+        langs = "heb"
     direction = flow.direction_of(source)
     parts = [(0, gutter), (gutter, W)] if gutter else [(0, W)]
     if direction == "rtl":

@@ -162,9 +162,130 @@ def _is_column_gap(ink: np.ndarray, a: int, b: int, y0: int, y1: int, pitch: flo
     return float(frac.min()) < 0.04
 
 
+def _lines_run_through(boxes: list[list[int]], a: int, b: int, y0: int, y1: int,
+                       pitch: float, reach: float = 8.0) -> bool:
+    """Do the text lines above and below run through the white between x=a
+    and x=b, rather than stop on either side of it? Then it is a wide word
+    space (a heading set justified across its column), not a gutter, even
+    if the ink test found a white channel: a column through letters meets
+    ink on only a few rows of each line, so a few lines can leave one.
+    Counted in whole lines (the pieces the smear made), each line of the two
+    columns beside a gutter stops at it."""
+    near = [o for o in boxes if o[3] > y0 - reach * pitch and o[1] < y1 + reach * pitch
+            and not (o[1] < y1 and o[3] > y0)]
+    cross, pairs = _cross_and_pairs(near, a, b, pitch)
+    return cross >= 2 and cross > 2 * pairs
+
+
+def _cross_and_pairs(near: list[list[int]], a: int, b: int, pitch: float,
+                     in_step: bool = True) -> tuple[int, int]:
+    """Of these lines: how many run through the white between x=a and x=b,
+    and on how many rows one line stops and another starts with white
+    between them that overlaps it (the two sides of a gutter). in_step:
+    the two lines of a pair must share their row; else they may be up to
+    about half a line apart (the lines of two columns need not keep in step)."""
+    cross = sum(1 for o in near if o[0] <= a and o[2] >= b)
+    return cross, len(_pair_edges(near, a, b, pitch, in_step))
+
+
+def _pair_edges(near: list[list[int]], a: int, b: int, pitch: float,
+                in_step: bool = True) -> list[tuple[int, int]]:
+    """(start and end of the left line, start and end of the right line)
+    for each row of _cross_and_pairs' pairs."""
+    m = 3 * pitch
+    out = []
+    for l in near:
+        if not a - m <= l[2] < b:
+            continue
+        rs = [r for r in near if r[0] > l[2] and r[0] <= b + m and _ov(l[2], r[0], a, b) > 0 and
+              (min(l[3], r[3]) - max(l[1], r[1]) > 0.5 * min(l[3] - l[1], r[3] - r[1]) if in_step
+               else abs((l[1] + l[3]) - (r[1] + r[3])) < 0.6 * max(l[3] - l[1], r[3] - r[1]))]
+        if rs:
+            r = min(rs, key=lambda r: r[0])
+            out.append((l[0], l[2], r[0], r[2]))
+    return out
+
+
+def _columns_on_one_side(boxes: list[list[int]], a: int, b: int, y0: int, y1: int,
+                         pitch: float, reach: float = 8.0) -> bool:
+    """Do the lines just under (or just over) this row stand in two columns
+    either side of the white between x=a and x=b, none running through it?
+    Then the row is the first (or last) line of those columns, though text
+    set across the whole width on its other side hid the gutter from the
+    ink test."""
+    below = [o for o in boxes if y1 - 2 <= o[1] and o[3] <= y1 + reach * pitch]
+    above = [o for o in boxes if y0 - reach * pitch <= o[1] and o[3] <= y0 + 2]
+    for side, other in ((below, above), (above, below)):
+        edges = _pair_edges(side, a, b, pitch, in_step=False)
+        cross, _ = _cross_and_pairs(side, a, b, pitch, in_step=False)
+        o_cross, o_pairs = _cross_and_pairs(other, a, b, pitch, in_step=False)
+        if len(edges) >= 3 and 3 * cross <= len(edges) and o_cross >= 2 and o_pairs == 0:
+            # the white must hold the whole gutter, not just reach into it
+            # (a heading across both columns may have a word space there)
+            tol = 0.3 * pitch
+            c0, gl, gr, c1 = (float(np.median([e[k] for e in edges])) for k in range(4))
+            if not (a <= gl + tol and b >= gr - tol):
+                continue
+            # and the row is set in those columns: it starts at the left
+            # column's edge or ends at the right one's (a heading centred
+            # across both columns does neither)
+            row = [o for o in boxes if o[1] < y1 and o[3] > y0 and o[0] <= a and o[2] >= b]
+            r0 = min((o[0] for o in row), default=a)
+            r1 = max((o[2] for o in row), default=b)
+            if abs(r0 - c0) < 2 * pitch or abs(r1 - c1) < 2 * pitch:
+                return True
+    return False
+
+
 def join_pieces(boxes: list[list[int]], pitch: float, ink: np.ndarray) -> list[list[int]]:
     """Join pieces of one line that the smear left apart, when the white
-    between them is a word space and not a column gutter."""
+    between them is a word space and not a column gutter. Two passes: the
+    first judges each white by the ink above and below it; the second takes
+    another look at the whites the first called gutters, with the lines it
+    made: where whole lines run through that white, it is a word space (a
+    heading set justified across its column, with only a line or two of text
+    near it for the ink test to go by)."""
+    def ink_gutter(cur, o):
+        return _is_column_gap(ink, cur[2], o[0], max(cur[1], o[1]), min(cur[3], o[3]), pitch)
+
+    def passes(columns):
+        """columns(cur, o): a gutter by the lines found before, or None."""
+        first = _join(pieces, pitch, lambda cur, o: ink_gutter(cur, o) or bool(columns and columns(cur, o)))
+        lines = [list(b) for b in first]
+        return _join(first, pitch, lambda cur, o: not _lines_run_through(
+            lines, cur[2], o[0], min(cur[1], o[1]), max(cur[3], o[3]), pitch)
+            or bool(columns and columns(cur, o)))
+
+    pieces = [list(b) for b in boxes]
+    lines = passes(None)
+    # with whole lines to go by: a row the ink test let run across a gutter
+    # (text set across the full width over or under two columns hides it)
+    # is cut again where the lines just under or over it stand in two columns
+    # (row by row: each row cut lets the one next to it see the columns)
+    for _ in range(6):
+        if not any(_columns_on_one_side(lines, p[2], q[0], min(p[1], q[1]), max(p[3], q[3]), pitch)
+                   for p, q in _gaps(pieces, lines)):
+            break
+        found = lines
+        cut = passes(lambda cur, o: _columns_on_one_side(
+            found, cur[2], o[0], min(cur[1], o[1]), max(cur[3], o[3]), pitch))
+        if sorted(cut) == sorted(lines):
+            break
+        lines = cut
+    return lines
+
+
+def _gaps(pieces: list[list[int]], lines: list[list[int]]):
+    """Neighbouring pieces that were joined into one line, with white between."""
+    for ln in lines:
+        inside = sorted((p for p in pieces if p[0] >= ln[0] and p[2] <= ln[2] and p[1] >= ln[1]
+                         and p[3] <= ln[3]), key=lambda p: p[0])
+        for p, q in zip(inside, inside[1:]):
+            if q[0] > p[2]:
+                yield p, q
+
+
+def _join(boxes: list[list[int]], pitch: float, is_gutter) -> list[list[int]]:
     boxes = [list(b) for b in boxes]
     changed = True
     while changed:
@@ -186,8 +307,7 @@ def join_pieces(boxes: list[list[int]], pitch: float, ink: np.ndarray) -> list[l
                 gap = o[0] - cur[2]
                 if vov < 0.5 * hmin or hmax > 2.6 * hmin or gap > 6 * hmax:
                     continue
-                if gap > 0.4 * hmax and _is_column_gap(ink, cur[2], o[0], max(cur[1], o[1]),
-                                                       min(cur[3], o[3]), pitch):
+                if gap > 0.4 * hmax and is_gutter(cur, o):
                     # a gutter: pieces further along lie beyond it too
                     break
                 cur = [min(cur[0], o[0]), min(cur[1], o[1]), max(cur[2], o[2]), max(cur[3], o[3])]
@@ -573,6 +693,9 @@ def _line_flags(block: Block, direction: str):
     return out
 
 
+STOPS = (".", ":", "!", "?", ";", "\u05c3")  # \u05c3: sof pasuq
+
+
 def paragraphs(stream_blocks: list[Block], direction: str,
                end_marks: tuple = ()) -> list[list[tuple[Block, Line]]]:
     """Split the lines of a stream, read in order, into paragraphs. end_marks:
@@ -580,6 +703,7 @@ def paragraphs(stream_blocks: list[Block], direction: str,
     (':' in Hebrew Torah literature), read from the OCR text."""
     paras: list[list[tuple[Block, Line]]] = []
     prev_short = True
+    prev_open = False
     for b in stream_blocks:
         flags = _line_flags(b, direction)
         if b.role == "heading":
@@ -588,13 +712,23 @@ def paragraphs(stream_blocks: list[Block], direction: str,
             continue
         for i, (l, (indent, short, space)) in enumerate(zip(b.lines, flags)):
             centred = indent and short
+            if i > 0 and indent and not short and not space and not prev_short and prev_open:
+                # the line before ran full width and stopped mid-sentence: an
+                # indent here is the book's style (the line under a large
+                # opening word), not a new paragraph
+                indent = False
             new = not paras or prev_short or indent or space or centred
             if i == 0 and len(b.lines) == 1 and paras and not prev_short and not indent:
-                new = False
+                # a lone line that the line before runs into: the same
+                # paragraph if it sits under it, in the same column; one
+                # across a gutter from it (a column's heading) starts anew
+                new = _ov(l.bbox[0], l.bbox[2], paras[-1][-1][1].bbox[0], paras[-1][-1][1].bbox[2]) <= 0
             if new:
                 paras.append([])
             paras[-1].append((b, l))
             prev_short = short or centred or (bool(end_marks) and l.text.rstrip().endswith(end_marks))
+            tail = l.text.strip().strip("\u200e\u200f\"'\u201d) ")
+            prev_open = bool(tail) and not tail.endswith(STOPS + tuple(end_marks))
     return paras
 
 
