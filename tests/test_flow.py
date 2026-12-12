@@ -478,3 +478,50 @@ def test_dangling_bracket_closes_a_paragraph():
     assert not flow.closes("(שבת דף קנ\"ו) ואמר")
     assert not flow.paragraph_open("סוף הדבור:", False, False, (":",))
     assert flow.paragraph_open("והיה כאשר", False, False, (":",))
+
+
+def _blocks_of(x0, x1, y0, pitch, sizes, height=28, body=14.0):
+    """Blocks of the given numbers of lines, stacked at one pitch (a
+    paragraph break between blocks, no extra space)."""
+    out, y = [], y0
+    for n in sizes:
+        out.append(flow.Block([flow.Line([x0, y + pitch * i, x1, y + pitch * i + height], body, height)
+                               for i in range(n)]))
+        y += pitch * n
+    return out
+
+
+def test_talmud_page_of_short_paragraphs_is_found_by_column_runs():
+    """A Talmud page whose columns are all short paragraphs (no block of six
+    lines): the blocks stacked in one column at one pitch are read as one
+    column, so the central text and the commentaries beside it are found."""
+    centre = _blocks_of(400, 700, 100, 50, [2, 2, 2, 2, 2], height=34, body=15.0)
+    right = _blocks_of(720, 1000, 100, 36, [3, 2, 3, 3])
+    left = _blocks_of(100, 380, 100, 36, [2, 3, 3, 3])
+    body = centre + right + left
+    assert flow.talmud_streams(body)
+    assert all(b.level == 0 for b in centre)
+    assert all(b.level == 1 and b.lane == "right" for b in right)
+    assert all(b.level == 1 and b.lane == "left" for b in left)
+
+
+def test_commentary_that_ends_high_on_a_talmud_page_does_not_run_on():
+    """A commentary column that stops with white under it, while the central
+    text runs on far below, ended there (its closing stop may be too small
+    to read); a column with text under it may run on."""
+    centre = _blocks_of(400, 700, 100, 50, [20])
+    side = _blocks_of(720, 1000, 100, 36, [8])
+    assert flow._room_below(side[0].lines[-1], centre + side)
+    under = _blocks_of(720, 1000, 100 + 36 * 8, 36, [4])
+    assert not flow._room_below(side[0].lines[-1], centre + side + under)
+    assert not flow._room_below(centre[0].lines[-1], centre + side)
+
+
+def test_side_commentary_does_not_run_on_into_the_next_central_text():
+    """Rashi script measures like square type: a side column's open end is
+    not continued by the central text of the next page."""
+    st = {"size": 9.0, "lane": "right", "level": 1}
+    centre = {"size": 10.0, "lane": "", "level": 0}
+    other_side = {"size": 10.0, "lane": "left", "level": 1}
+    assert flow._match_stream(st, [centre]) is None
+    assert flow._match_stream(st, [centre, other_side]) is other_side

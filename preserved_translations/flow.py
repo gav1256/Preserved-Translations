@@ -804,6 +804,33 @@ def mark_head_foot(blocks: list[Block], H: int) -> None:
             b.role = "foot"
 
 
+def _column_runs(body: list[Block]) -> list[Block]:
+    """Blocks stacked in one column with the same edges and line pitch,
+    merged into one run (paragraph breaks do not end a column)."""
+    runs: list[Block] = []
+    for b in sorted(body, key=lambda b: (b.bbox[1])):
+        bx0, by0, bx1, by1 = b.bbox
+        best = None
+        for r in runs:
+            rx0, ry0, rx1, ry1 = r.bbox
+            tol = 0.03 * (rx1 - rx0) + 6
+            if by0 - ry1 > 1.2 * r.pitch or by0 < ry1 - 0.5 * r.pitch:
+                continue
+            if bx0 < rx0 - tol or bx1 > rx1 + tol:
+                continue
+            if len(b.lines) >= 2 and len(r.lines) >= 2 and not (0.92 < b.pitch / r.pitch < 1.09):
+                continue
+            if (len(b.lines) < 2 or len(r.lines) < 2) and not (0.85 < np.median([l.height for l in b.lines]) / np.median([l.height for l in r.lines]) < 1.18):
+                continue
+            best = r
+            break
+        if best is not None:
+            best.lines = best.lines + b.lines
+        else:
+            runs.append(Block(lines=list(b.lines)))
+    return runs
+
+
 def talmud_streams(body: list[Block]) -> bool:
     """The Talmud page (and books set like it: a central text with
     commentaries wrapped round it): a column of larger, more widely spaced
@@ -812,12 +839,14 @@ def talmud_streams(body: list[Block]) -> bool:
     bodies like square type), line spacing and position do. Sets level 0 =
     central text, 1 = commentaries (lane = side), 2 = narrow outer margin
     columns (lane = side). Returns False, changing nothing, on other pages."""
-    tall = [b for b in body if len(b.lines) >= 6]
+    tall = _column_runs(body)
+    tall = [b for b in tall if len(b.lines) >= 6]
     if len(tall) < 3:
         return False
     # column edges where most lines are (a few lines that ran across a
     # narrow gutter do not widen a column)
     ex = {id(b): b.edges() for b in body}
+    ex.update({id(b): b.edges() for b in tall})
     for m in sorted(tall, key=lambda b: -len(b.lines)):
         _, my0, _, my1 = m.bbox
         mx0, mx1 = ex[id(m)]
@@ -826,7 +855,7 @@ def talmud_streams(body: list[Block]) -> bool:
         # of its own (a short Tosafot that ends high up beside the Gemara)
         def beside(b):
             ov = _ov(b.bbox[1], b.bbox[3], my0, my1)
-            return ov > 0.3 * (my1 - my0) or ov > 0.7 * (b.bbox[3] - b.bbox[1])
+            return ov > 0.3 * (my1 - my0) or ov > 0.5 * (b.bbox[3] - b.bbox[1])
 
         left = [b for b in tall if b is not m and ex[id(b)][1] <= mx0 + tol and beside(b)]
         right = [b for b in tall if b is not m and ex[id(b)][0] >= mx1 - tol and beside(b)]
@@ -1369,14 +1398,17 @@ def analyse_page(ink: np.ndarray, words: list[dict], direction: str, src_script:
             f_flags = _line_flags(first_b, direction)[first_b.lines.index(first_l)]
             l_flags = _line_flags(last_b, direction)[last_b.lines.index(last_l)]
             last_text = last_l.text.strip()
+            room = page_kind == "talmud" and _room_below(last_l, blocks)
             paras_out.append({
                 "id": pid, "stream": sid, "segs": seg_ids,
                 "heading": first_b.role == "heading",
                 # could this paragraph be the rest of one from the page before?
                 "starts_fresh": bool(first_b.role == "heading" or f_flags[0]),
                 # does it run on past the end of this page?
-                "open_end": paragraph_open(last_text, l_flags[1], first_b.role == "heading", end_marks),
+                "open_end": not room and paragraph_open(last_text, l_flags[1], first_b.role == "heading",
+                                                        end_marks),
                 "ends_short": bool(l_flags[1]),
+                "room_below": room,
             })
             st["paragraphs"].append(pid)
         stream_out.append(st)
@@ -1406,6 +1438,21 @@ def analyse_page(ink: np.ndarray, words: list[dict], direction: str, src_script:
     mark_stream_ends(paras_out, stream_out)
     return {"segments": segments, "paragraphs": paras_out, "streams": stream_out, "kind": page_kind,
             "rules": [sh(r) for r in rules], "xh": round(xh, 1)}
+
+
+def _room_below(l: Line, blocks: list[Block]) -> bool:
+    """Is the column empty under line l, though the page's text runs on well
+    below it? A paragraph that stops there did not run off the page, even
+    if its stop was not read (a commentary that ends high up on a Talmud
+    page; where a column runs on, the text beside it widens under it)."""
+    body = [b for b in blocks if b.role not in ("head", "foot")]
+    bottom = max(b.bbox[3] for b in body)
+    x0, _, x1, y1 = l.bbox
+    if bottom - y1 < 3 * l.height:
+        return False
+    w = x1 - x0
+    return not any(o.bbox[1] > y1 - 2 and _ov(x0, x1, o.bbox[0], o.bbox[2]) > 0.3 * w
+                   for b in body for o in b.lines if o is not l)
 
 
 def _stray(p: dict) -> bool:
@@ -1470,6 +1517,11 @@ def _match_stream(st: dict, cands: list[dict]) -> dict | None:
             continue
         r = abs(np.log(c["size"] / st["size"]))
         if st["lane"] and c["lane"] and c["lane"] != mirror[st["lane"]]:
+            continue
+        # a side column (commentary) does not run on into the central text
+        # of the next page, nor the central text into a side column: sizes
+        # alone are too close to tell (Rashi script measures like square)
+        if bool(st["lane"]) != bool(c["lane"]) and c.get("level") != st.get("level"):
             continue
         if r < best_r:
             best, best_r = c, r
