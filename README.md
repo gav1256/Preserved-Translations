@@ -15,12 +15,37 @@ right-to-left translation.
    each text segment. Segments are classed `text` (translate), `keep`
    (already Hebrew, e.g. pesukim) or `skip` (noise in photos). Kept Hebrew is
    read again in Hebrew only with the vowel points removed, which tesseract
-   reads far better. `--extractor 1` gives the original extractor, whose
-   segment ids match translations made before this change.
-2. **translate**: sends the page image plus the segment list to a vision LLM,
-   which returns a translation per segment (with `**bold**`, `__underline__`
-   for the reader's pen underlines, superscript footnote markers, and merges
-   of OCR fragments). The rules are in `preserved_translations/prompt.py`.
+   reads far better.
+   Extractor 3 (the default) then works out the **reading order and the
+   paragraphs** from the ink itself (`preserved_translations/flow.py`): it
+   finds the text lines and columns, tells a column gutter from a word space,
+   groups text by type size into streams (main text, notes; for a Talmud page
+   the central text, the commentary columns on either side and the margin
+   notes), orders the blocks of each stream in the book's direction (right to
+   left for Hebrew), and finds paragraph breaks from short last lines,
+   indents, extra space, centred lines and, in Hebrew, the closing `:`. A
+   paragraph whose last line is full and has no closing stop is marked as
+   running on, and is joined to the first paragraph of the matching stream
+   on the next page (`work/flow.json`). `--extractor 2` is the extractor
+   before this, and `--extractor 1` the original, whose segment ids match
+   translations made with it.
+2. **translate**: sends **text only**, never the page images: whole
+   paragraphs in reading order, a paragraph that runs over a page joined into
+   one, with the book's profile, its glossary, the last few translated
+   paragraphs and the text that comes next. The model returns one translation
+   per paragraph (with `**bold**`, `__underline__` for the reader's pen
+   underlines, and superscript footnote markers), and new recurring terms.
+   The translation of a paragraph is then shared back out over the boxes it
+   was set in, by their room, on both pages. The rules are in
+   `preserved_translations/prompt.py`.
+   * `work/book.json`: what the book is (title, author, genre, subject,
+     period, style). Written once from the opening pages if it is missing;
+     edit it, or pass `--book-notes "..."`. It is sent with every request so
+     that a word with two meanings is read the way this book means it.
+   * `work/glossary.json`: how the book's recurring terms, names and titles
+     are translated. The model adds terms as it meets them; a rendering once
+     chosen is kept, and you can edit it. The terms that occur in a request
+     are sent with it, so a term is translated the same way throughout.
 3. **render**: erases the English (inpainting the paper), typesets the Hebrew
    right-to-left in the same box (Frank Ruehl CLM, justified, bidi-correct
    numbers and English names), redraws underlines, and puts coloured ink back
@@ -44,8 +69,14 @@ pip install -r requirements.txt
 python -m preserved_translations run "book part 1.pdf" "book part 2.pdf" -o work/ --pdf book-he.pdf
 ```
 
-`--provider openai` (with `OPENAI_API_KEY`) is the alternative; `--provider
-manual` skips the API and renders whatever is in `work/translations/`.
+`--source` and `--target` name the languages (default English into Hebrew;
+a Hebrew book is read right to left: `--source Hebrew --target English`).
+
+`--provider openai` (with `OPENAI_API_KEY`) is the alternative. `--provider
+manual` needs no API: it writes each page's request to `work/requests/` and
+waits for an answer in `work/answers/<page>.json` (`{"translations": {...},
+"terms": [...]}`), so any chat model can be used by hand; run `translate`
+again after adding answers. Pages already in `work/translations/` are kept.
 
 Steps can be run one at a time: `extract`, `translate`, `render`.
 

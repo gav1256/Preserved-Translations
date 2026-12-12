@@ -35,11 +35,41 @@ def normalize(im: Image.Image) -> Image.Image:
     return Image.fromarray(_flat(np.array(im.convert("L"))))
 
 
+def paper_mask(rgb: np.ndarray) -> np.ndarray:
+    """The page itself: the largest bright, unsaturated region, so the table,
+    a hand or the next page's edge add no 'text'. All True when unsure."""
+    H, W = rgb.shape[:2]
+    k = 600 / max(H, W)
+    small = cv2.resize(rgb, (max(1, int(W * k)), max(1, int(H * k))), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(cv2.GaussianBlur(small, (9, 9), 0), cv2.COLOR_RGB2HSV)
+    v, s = hsv[..., 2], hsv[..., 1]
+    # paper in shadow is still paper: compare with the brightest paper, and
+    # tell it from a wooden table by its lack of colour
+    bright = float(np.percentile(v, 90))
+    m = ((v >= 0.55 * bright) & (s < 60)).astype(np.uint8)
+    # close over the text (dark) so the page is one piece
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
+    n, lab, st, _ = cv2.connectedComponentsWithStats(m, 4)
+    if n < 2:
+        return np.ones((H, W), bool)
+    i = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
+    if st[i, cv2.CC_STAT_AREA] < 0.2 * m.size:
+        return np.ones((H, W), bool)
+    page = (lab == i).astype(np.uint8)
+    # fill holes (pictures on the page)
+    cnts, _ = cv2.findContours(page, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    page = cv2.drawContours(np.zeros_like(page), cnts, -1, 1, -1)
+    page = cv2.erode(page, np.ones((3, 3), np.uint8))
+    return cv2.resize(page, (W, H), interpolation=cv2.INTER_NEAREST).astype(bool)
+
+
 def find_gutter(im: Image.Image) -> int | None:
     """x of the fold between the two pages of a spread, or None for a single page.
 
     The fold is the column, in the middle third of the image, with the least
-    text; it only counts as a fold if text lies on both sides of it.
+    text; it only counts as a fold if text lies on both sides of it, and, if
+    the blank there is narrow, if a page's width of text lies on both sides
+    (the white channel between two text columns of one page is not a fold).
     """
     w0 = 800
     g = np.array(im.convert("L").resize((w0, max(1, int(w0 * im.height / im.width)))), dtype=np.float32)
@@ -64,6 +94,21 @@ def find_gutter(im: Image.Image) -> int | None:
     x = lo + (a + b) // 2
     left, right = sm[int(w * .05):x - 10], sm[x + 10:int(w * .95)]
     if len(left) == 0 or len(right) == 0 or left.max() < 0.05 or right.max() < 0.05:
+        return None
+    def block_width(side):
+        """Width of the text block next to the blank, up to the next blank
+        wider than a usual column gap."""
+        idx = np.nonzero(side > 0.02)[0]
+        if not len(idx):
+            return 0
+        width, last = 1, idx[0]
+        for i in idx[1:]:
+            if i - last > max(8, int(1.6 * (b - a)), int(0.03 * w)):
+                break
+            width, last = i - idx[0] + 1, i
+        return width
+    need = 0.25 if b - a < 0.03 * w else 0.06
+    if min(block_width(sm[:x - 2][::-1]), block_width(sm[x + 2:])) < need * w:
         return None
     return int(x * im.width / w)
 

@@ -1,35 +1,87 @@
-"""The translation instructions shared by every provider (and by a human/Claude
-doing the translation by hand), so all paths give the same result."""
+"""The translation instructions shared by every provider (and by a person or
+Claude translating by hand from work/requests/), so all paths give the same
+result.
 
-SYSTEM = """You translate scanned book pages from {src} into {tgt}.
-You receive an image of one page (or a two-page spread) and a JSON list of text
-segments found on it by OCR, each with an id, its position and the OCR text.
+The model gets TEXT only: the OCR text of whole paragraphs, in reading order,
+with the book's profile, the glossary, and the text around them. It never
+sees the page image; the program puts the translation back on the page.
+"""
+from __future__ import annotations
 
-Return ONLY a JSON object mapping segment id -> {tgt} translation. Rules:
-1. Translate from the IMAGE; the OCR text is only a guide and has errors.
-2. Text already in {tgt} (e.g. Hebrew Bible verses, pesukim) is NOT translated:
-   leave those segment ids out of the answer so they stay untouched.
-   A segment that mixes a {tgt} quotation with {src} text is translated, and the
-   quotation is copied exactly, with its vowel points.
-3. Keep numbering, verse numbers, figure numbers, page numbers and references
-   (e.g. "See fig. 40:8" -> "ראה איור 40:8"). Use Hebrew book conventions for
-   sources: Middoth 2:3 -> מידות ב, ג ; Ezekiel 43:10 -> יחזקאל מג, י.
-4. Formatting markup: wrap bold text in **...**. Bold lead-in phrases that quote
-   the verse ("the cubicle:") become the Hebrew words of the verse in bold.
-5. Handwritten underlines by the reader: wrap the translated words that
-   correspond to the underlined English in __...__ so the underline is redrawn.
-6. Footnote markers are superscript digits: ¹ ² ³ ...
-7. Separate paragraphs inside one segment with a newline.
-8. Segments that are OCR noise (inside photos/diagrams), or a fragment of a
-   paragraph that continues in another segment: map them to "" (erase) and put
-   the whole paragraph on the first segment using
-   {{"he": "...", "merge": ["s9", "s10"]}}.
-9. Write natural, scholarly Hebrew as used in Torah literature; transliterated
-   Hebrew terms (chayl, soreg, Mishkanay Elyon, Rambam) are written in Hebrew
-   (חֵיל, סורג, משכני עליון, רמב"ם). Keep English book titles in English.
+import json
+
+SYSTEM = """You translate a scanned book from {src} into {tgt}, a few paragraphs at a time.
+You receive JSON with:
+- "book": what the book is (title, author, genre, subject, period, style notes).
+  Read every word in that light: where a word has more than one meaning, pick
+  the one this book means.
+- "glossary": how this book's recurring terms, names and titles are translated.
+  Use these renderings every time, exactly, unless the passage plainly uses the
+  word in another sense.
+- "before": paragraphs that come just before, already translated (for
+  continuity only: do not translate them again).
+- "paragraphs": the paragraphs to translate, in reading order. Each has an id,
+  "text" (OCR text: it has OCR errors, fix them from context), "role" (main
+  text, a commentary column, notes, a heading, a running head), and flags:
+  "runs_onto_next_page": the paragraph goes on over the page, and "text" already
+  includes that continuation; "keep": already in {tgt} (e.g. quoted verses):
+  do not translate it, it is there so you know what the text around it says.
+- "after": the text that comes next (context only).
+
+Rules:
+1. Translate each paragraph whole, as one piece of prose. Paragraph boundaries
+   were found by layout analysis and can be wrong: when a paragraph obviously
+   continues the one before it (same sentence), translate it so the two read on
+   without a break, ending and starting mid-sentence where the source does.
+2. Keep every paragraph id you were given (except "keep" ones), in order. An id
+   whose text is only OCR noise gets "".
+3. Commentary columns (e.g. Rashi and Tosafot beside the Talmud, margin notes,
+   footnotes) are separate texts: translate each in its own stream; a
+   commentary's lead words (dibbur hamatchil) quote the main text and are
+   translated the same way as there, in **bold**.
+4. Keep numbering, verse and chapter numbers, figure numbers, page numbers and
+   references; write source references in the {tgt} book convention.
+5. Markup: **bold** for bold lead words and headings; separate paragraphs
+   inside one id with a newline. Footnote markers stay as superscript digits.
+6. Names of people, places, books and technical terms: use the glossary; when a
+   term is new and will recur, choose one rendering and report it in "terms".
+7. Write natural, scholarly {tgt} as used in works of this kind.{extra}
+
+Answer with ONLY a JSON object:
+{{"translations": {{"<paragraph id>": "<translation>", ...}},
+  "terms": [{{"source": "<term as in the book>", "target": "<rendering>", "note": "<sense, if not obvious>"}}, ...]}}
+"terms" lists only new recurring terms you had to decide on (none is fine).
 """
 
+EXTRA = {
+    "Hebrew": """
+8. Text already in Hebrew (pesukim, quotations) is copied exactly, with its
+   vowel points. Sources in Hebrew style: Middoth 2:3 -> מידות ב, ג ;
+   Ezekiel 43:10 -> יחזקאל מג, י. Transliterated Hebrew terms (chayl, soreg,
+   Rambam) are written in Hebrew (חֵיל, סורג, רמב"ם). English book titles stay in
+   English.""",
+    "English": """
+8. Transliterate Hebrew and Aramaic terms that have no good English word in the
+   style the glossary uses (default: modern Sephardi pronunciation, e.g. Shabbat,
+   mitzvah, Gemara), with a short English gloss the first time when helpful.
+   Divine names follow the book's own reverence (Hashem, G-d) as given in
+   "book.style". Biblical and Talmudic quotations are translated; source
+   references as Genesis 1:1, Sukkah 2b.""",
+}
 
-def user_payload(layout: dict) -> list[dict]:
-    return [{"id": s["id"], "kind": s["kind"], "bbox": s["bbox"], "ocr": s["text"]}
-            for s in layout["segments"] if s["kind"] != "skip"]
+PROFILE_SYSTEM = """You are preparing to translate a scanned book from {src} into {tgt}.
+From the OCR text of its first pages (it has OCR errors), describe the book so a
+translator can read every word in the right sense. Answer with ONLY a JSON object:
+{{"title": "...", "author": "...", "genre": "...", "subject": "...",
+  "period": "...", "audience": "...", "layout": "plain / two columns / Talmud page / commentary ...",
+  "style": "register and conventions the translation should keep",
+  "notes": "anything that decides how ambiguous words are read here"}}
+Use "" for anything the text does not show; do not guess names."""
+
+
+def system(src: str, tgt: str) -> str:
+    return SYSTEM.format(src=src, tgt=tgt, extra=EXTRA.get(tgt, ""))
+
+
+def request_text(payload: dict) -> str:
+    return json.dumps(payload, ensure_ascii=False, indent=1)

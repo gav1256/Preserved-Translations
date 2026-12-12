@@ -22,6 +22,7 @@ import numpy as np
 import pymupdf
 from PIL import Image
 
+from . import flow
 from . import layout as L
 from . import preprocess
 
@@ -360,19 +361,128 @@ def analyse_v2(img: Path, langs: str = "eng+heb", gutter: int | None = None,
             "extractor": 2, "gutter": gutter}
 
 
+def analyse_v3(img: Path, langs: str = "eng+heb", gutter: int | None = None,
+               source: str = "English", target: str = "Hebrew", keep_lang: str = "heb") -> dict:
+    """Extractor 3: extractor 2's page preparation, then reading order,
+    streams and paragraphs from the ink (flow.py), with OCR words hung on
+    the lines found. Pages of a spread are read in the book's direction
+    (a Hebrew book's right-hand page first)."""
+    im = Image.open(img).convert("RGB")
+    W, H = im.size
+    if gutter is None:
+        gutter = preprocess.find_gutter(im)
+    direction = flow.direction_of(source)
+    parts = [(0, gutter), (gutter, W)] if gutter else [(0, W)]
+    if direction == "rtl":
+        parts = parts[::-1]
+    src_script, keep_script = flow.script_of(source), flow.script_of(target)
+    end_marks = (":",) if src_script is flow.SCRIPTS["rtl_hebrew"] else ()
+    segs, paras, streams, kinds = [], [], [], []
+    with tempfile.TemporaryDirectory() as d:
+        for pi, (x0, x1) in enumerate(parts):
+            crop = im.crop((x0, 0, x1, H))
+            norm = preprocess.normalize(crop)
+            p = Path(d) / f"part{pi}.png"
+            norm.save(p)
+            rows = _ocr_tsv(p, langs)
+            words = [r for r in rows if r.get("level") == "5" and (r.get("text") or "").strip()]
+            ink = L.binarize(np.array(norm))
+            ink[~preprocess.paper_mask(np.array(crop))] = 0
+            ink = flow.clean_ink(ink, np.array(norm))
+            r = flow.analyse_page(ink, words, direction, src_script, keep_script, x0, pi, end_marks)
+            # boxes where OCR read nothing (a page edge, a smudge) carry nothing to translate
+            for para in r["paragraphs"]:
+                para["segs"] = [sg for sg in para["segs"] if (sg.get("text") or "").strip()]
+            gone = {para["id"] for para in r["paragraphs"] if not para["segs"]}
+            r["paragraphs"] = [para for para in r["paragraphs"] if para["id"] not in gone]
+            for st in r["streams"]:
+                st["paragraphs"] = [x for x in st["paragraphs"] if x not in gone]
+            # paragraph ids unique within the photo
+            ren = {}
+            for para in r["paragraphs"]:
+                ren[para["id"]] = f"p{len(paras) + len(ren) + 1}"
+            for para in r["paragraphs"]:
+                para["id"] = ren[para["id"]]
+                for sg in para["segs"]:
+                    sg["para"] = para["id"]
+            for st in r["streams"]:
+                st["paragraphs"] = [ren[x] for x in st["paragraphs"]]
+            for para in r["paragraphs"]:
+                segs += para["segs"]
+            paras += r["paragraphs"]
+            streams += r["streams"]
+            kinds.append(r["kind"])
+    for i, sg in enumerate(segs, 1):
+        sg["id"] = f"s{i}"
+    for para in paras:
+        para["segs"] = [sg["id"] for sg in para["segs"]]
+    if keep_lang:
+        keeps = [sg for sg in segs if sg["kind"] == "keep" and sg["lines"]]
+
+        def area(b):
+            return max(0, b[2] - b[0]) * max(0, b[3] - b[1])
+        for sg in keeps:
+            # a piece of a verse line that lies inside the box of a longer
+            # piece is read with it: reading it again would repeat its words
+            b = sg["bbox"]
+            inside = any(o is not sg and area(o["bbox"]) > area(b) and
+                         area([max(b[0], o["bbox"][0]), max(b[1], o["bbox"][1]),
+                               min(b[2], o["bbox"][2]), min(b[3], o["bbox"][3])]) > 0.7 * area(b)
+                         for o in keeps)
+            if inside:
+                sg["text"] = ""
+                continue
+            t = _reocr_keep(im, sg, keep_lang)
+            if t:
+                sg["text"] = t
+    text_lines = [l for sg in segs if sg["kind"] == "text" for l in sg["lines"]]
+    body = L.main_size([l["body"] for l in text_lines], [l["bbox"][2] - l["bbox"][0] for l in text_lines])
+    return {"image": img.name, "size": [W, H], "body_size": round(body, 1), "segments": segs,
+            "paragraphs": paras, "streams": streams, "page_kinds": kinds, "direction": direction,
+            "source": source, "target": target, "extractor": 3, "gutter": gutter}
+
+
+def write_links(work: Path) -> list:
+    """work/flow.json: paragraphs that run from one page on to the next,
+    over the whole book in file order. Rebuilt from the layouts each time."""
+    pages = []
+    for lp in sorted((work / "layout").glob("*.json")):
+        lay = json.loads(lp.read_text())
+        if lay.get("extractor") != 3:
+            continue
+        byid = {p["id"]: p for p in lay["paragraphs"]}
+        for pi in sorted({st["page"] for st in lay["streams"]}):
+            sts = [st for st in lay["streams"] if st["page"] == pi and st["level"] >= 0]
+            pages.append({"key": lp.stem, "streams": sts, "paragraphs": byid})
+    links = flow.link_pages(pages)
+    # a link inside one photo (right page to left page of a spread) is kept too
+    (work / "flow.json").write_text(json.dumps({"links": links}, indent=1))
+    return links
+
+
 def extract(inputs: list[Path], work: Path, dpi: int = 150, langs: str = "eng+heb",
-            version: int = 2, dewarp: bool = True, tessdata: str | None = None,
-            keep_lang: str = "heb") -> list[Path]:
+            version: int = 3, dewarp: bool = True, tessdata: str | None = None,
+            keep_lang: str = "heb", source: str = "English", target: str = "Hebrew") -> list[Path]:
     """version=1 reproduces the original extractor exactly (same segment ids),
-    for work folders whose translations were made with it."""
+    for work folders whose translations were made with it; 2 is the
+    extractor before reading order and paragraphs were added."""
     global TESSDATA
     TESSDATA = tessdata
     pages_dir = work / "pages"
     layout_dir = work / "layout"
     layout_dir.mkdir(parents=True, exist_ok=True)
+    pages_dir.mkdir(parents=True, exist_ok=True)
     out = []
     for src in inputs:
-        imgs = render_pdf(src, pages_dir, dpi) if src.suffix.lower() == ".pdf" else [src]
+        if src.suffix.lower() == ".pdf":
+            imgs = render_pdf(src, pages_dir, dpi)
+        else:
+            # page photos are copied into the work folder (they are turned
+            # and straightened in place, and render/translate look there)
+            dst = pages_dir / (src.stem + ".png")
+            if not dst.exists():
+                Image.open(src).convert("RGB").save(dst)
+            imgs = [dst]
         for img in imgs:
             lp = layout_dir / (img.stem + ".json")
             if lp.exists():
@@ -381,12 +491,22 @@ def extract(inputs: list[Path], work: Path, dpi: int = 150, langs: str = "eng+he
             upright(img)
             if version == 1:
                 data = analyse(img, langs)
-            else:
+            elif version == 2:
                 info = prepare(img, dewarp=dewarp)
                 data = analyse_v2(img, langs, gutter=info["gutter"], keep_lang=keep_lang)
+                data["curl"] = info["curl"]
+            else:
+                info = prepare(img, dewarp=dewarp)
+                # kept target-script text is re-read only when that script is Hebrew
+                kl = keep_lang if flow.script_of(target) is flow.SCRIPTS["rtl_hebrew"] else ""
+                data = analyse_v3(img, langs, gutter=info["gutter"], source=source, target=target,
+                                  keep_lang=kl)
                 data["curl"] = info["curl"]
             data["source"] = src.name
             lp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
             out.append(lp)
             print(f"extracted {img.name}: {len(data['segments'])} segments", flush=True)
+    if version == 3:
+        links = write_links(work)
+        print(f"{len(links)} paragraphs run on to the next page", flush=True)
     return out
