@@ -764,14 +764,21 @@ def _levels(blocks: list[Block]) -> list[float]:
 
     def size_of(g):
         return float(np.median([e[0] for e in g for _ in range(e[1])]))
+
+    def pitch_of(g):
+        return float(np.median([e[4] for e in g for _ in range(e[1])]))
     main = max(groups, key=n_of)
     main_bottom = max(e[3] for e in main)
     # a size with few lines counts too when it is clearly smaller than the
-    # main text and set below all of it (a footnote or two at the foot of
-    # a page; not a caption beside a figure); a few large lines are headings
+    # main text (or a little smaller and much closer set: a few lines of
+    # commentary under the verses) and set below all of it (a footnote or
+    # two at the foot of a page; not a caption beside a figure); a few
+    # large lines are headings
     keep = [g for g in groups if n_of(g) >= max(6, 0.08 * total)
-            or (n_of(g) >= 3 and size_of(g) < size_of(main) / 1.3
-                and min(e[2] for e in g) >= main_bottom - 5)]
+            or (n_of(g) >= 3 and min(e[2] for e in g) >= main_bottom - 5
+                and (size_of(g) < size_of(main) / 1.3
+                     or (size_of(g) < size_of(main) / LEVEL_STEP_SPACED
+                         and pitch_of(main) > PITCH_STEP * pitch_of(g))))]
     if not keep:
         keep = [main]
     return [size_of(g) for g in keep][::-1]
@@ -1564,6 +1571,23 @@ def link_pages(pages: list[dict]) -> list[tuple[str, str]]:
                 continue
             links.append((f"{a['key']}/{last['id']}", f"{b['key']}/{first['id']}"))
     return links
+
+
+def pages_to_review(kinds: dict[str, str], share: float = 0.6, min_pages: int = 3) -> list[str]:
+    """kinds: page key -> page kind ('talmud', 'plain'). A page whose kind
+    differs from the kind of most of the book (at least `share` of its
+    pages, and `min_pages` of them) was probably misread as a whole (a page
+    of short paragraphs, a chapter's half-empty last page): its keys, for a
+    person to check. Books that really change layout have no such majority."""
+    if len(kinds) < min_pages:
+        return []
+    counts: dict[str, int] = {}
+    for k in kinds.values():
+        counts[k] = counts.get(k, 0) + 1
+    top = max(counts, key=counts.get)
+    if counts[top] < max(min_pages, share * len(kinds)):
+        return []
+    return sorted(key for key, k in kinds.items() if k != top)
 
 
 # ---------------------------------------------------------------- splitting translations

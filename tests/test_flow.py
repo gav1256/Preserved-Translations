@@ -537,3 +537,22 @@ def test_widely_spaced_verses_are_a_level_over_close_set_commentary():
     rashi = [blk(15.0, 4, 1000, 36), blk(16.0, 27, 1200, 36), blk(17.0, 32, 1200, 36)]
     assert len(flow._levels([blk(20.0, 11, 100, 70)] + rashi)) == 2
     assert len(flow._levels([blk(20.0, 11, 100, 36)] + rashi)) == 1
+
+
+def test_a_few_close_set_lines_under_the_verses_are_a_level():
+    """Three lines of commentary under the verses on a page that is mostly
+    verses: a little smaller (under LEVEL_STEP apart) but set at half the
+    verses' line spacing, so a level of their own."""
+    def blk(size, n, y, pitch):
+        return flow.Block([flow.Line([100, y + pitch * i, 1000, y + pitch * i + 30], size, 30)
+                           for i in range(n)])
+    assert len(flow._levels([blk(19.0, 11, 100, 70), blk(16.0, 3, 1000, 36)])) == 2
+    assert len(flow._levels([blk(19.0, 11, 100, 70), blk(16.0, 3, 1000, 60)])) == 1
+
+
+def test_page_whose_kind_differs_from_the_book_is_flagged_for_review():
+    kinds = {f"p{i}/0": "talmud" for i in range(4)}
+    kinds["p4/0"] = "plain"
+    assert flow.pages_to_review(kinds) == ["p4/0"]
+    # no clear majority (a book that changes layout): nothing flagged
+    assert flow.pages_to_review({"a/0": "talmud", "b/0": "plain", "c/0": "plain", "d/0": "talmud"}) == []

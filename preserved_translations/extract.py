@@ -491,7 +491,7 @@ def analyse_v3(img: Path, langs: str = "eng+heb", gutter: int | None = None,
 def write_links(work: Path) -> list:
     """work/flow.json: paragraphs that run from one page on to the next,
     over the whole book in file order. Rebuilt from the layouts each time."""
-    pages = []
+    pages, kinds = [], {}
     for lp in sorted((work / "layout").glob("*.json")):
         lay = json.loads(lp.read_text())
         if lay.get("extractor") != 3:
@@ -500,9 +500,13 @@ def write_links(work: Path) -> list:
         for pi in sorted({st["page"] for st in lay["streams"]}):
             sts = [st for st in lay["streams"] if st["page"] == pi and st["level"] >= 0]
             pages.append({"key": lp.stem, "streams": sts, "paragraphs": byid})
+        for pi, k in enumerate(lay.get("page_kinds") or []):
+            kinds[f"{lp.stem}/{pi}"] = k
     links = flow.link_pages(pages)
-    # a link inside one photo (right page to left page of a spread) is kept too
-    (work / "flow.json").write_text(json.dumps({"links": links}, indent=1))
+    # a link inside one photo (right page to left page of a spread) is kept too;
+    # "review": pages whose layout kind differs from the rest of the book
+    (work / "flow.json").write_text(json.dumps({"links": links, "review": flow.pages_to_review(kinds)},
+                                               indent=1))
     return links
 
 
