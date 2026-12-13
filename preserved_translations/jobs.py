@@ -124,20 +124,6 @@ def extract_book(book: Book, dpi: int | None = None, langs: str = "eng+heb",
     return out
 
 
-def translate_options(book: Book) -> dict:
-    """The book's translation type and glossaries, and the app's request size
-    and second passes (the passes need an API back-end)."""
-    info = book.info
-    opts = {"style": info.get("style") or "general", "glossaries": info.get("glossaries") or []}
-    try:
-        from .desktop.settings import Settings
-        st = Settings()
-        opts.update(chunk_chars=st.chunk_chars or None, edit_pass=st.edit_pass, audit_pass=st.audit_pass)
-    except Exception:  # noqa: BLE001 - no settings (tests, servers)
-        pass
-    return opts
-
-
 def translate_book(book: Book, provider: str, **kw) -> list[str]:
     """Translates every page that has no translation yet, in reading order
     (with the book profile, glossary and paragraph context), a few
@@ -150,6 +136,20 @@ def translate_book(book: Book, provider: str, **kw) -> list[str]:
         opts.pop("audit_pass", None)
     opts.update(kw)
     return translate(book.work, provider, src=src, tgt=tgt, notes=book.info.get("notes", ""), **opts)
+
+
+def translate_options(book: Book) -> dict:
+    """The book's translation type and glossaries, and the app's request size
+    and second passes (the passes need an API back-end)."""
+    info = book.info
+    opts = {"style": info.get("style") or "general", "glossaries": info.get("glossaries") or []}
+    try:
+        from .desktop.settings import Settings
+        st = Settings()
+        opts.update(chunk_chars=st.chunk_chars or None, edit_pass=st.edit_pass, audit_pass=st.audit_pass)
+    except Exception:  # noqa: BLE001 - no settings (tests, servers)
+        pass
+    return opts
 
 
 def render_book(book: Book) -> Path:

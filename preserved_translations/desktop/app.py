@@ -255,12 +255,12 @@ class SettingsDialog(QDialog):
     def accept(self):
         self._store_current()
         self.st.backend = self.backend.currentData()
-        self.st.data["library"] = self.library.text().strip()
-        self.st.data["tesseract"] = self.tess.text().strip()
-        self.st.data["english_ocr"] = "google" if self.gocr.isChecked() else "tesseract"
         self.st.data["chunk_chars"] = self.chunk.value()
         self.st.data["edit_pass"] = self.edit_pass.isChecked()
         self.st.data["audit_pass"] = self.audit_pass.isChecked()
+        self.st.data["library"] = self.library.text().strip()
+        self.st.data["tesseract"] = self.tess.text().strip()
+        self.st.data["english_ocr"] = "google" if self.gocr.isChecked() else "tesseract"
         if self.gkey.isModified() and not S.Settings.set_api_key(S.Settings.GOOGLE, self.gkey.text().strip()):
             QMessageBox.warning(self, "API key", "No system keychain is available, so the Google key was "
                                 "not saved. Set GOOGLE_VISION_API_KEY as an environment variable instead.")
@@ -399,6 +399,31 @@ class Main(QMainWindow):
         self.backend_lbl.setText("Translator: " + (BACKENDS[name].label if name in BACKENDS else
                                                    {"mcp": "Claude/ChatGPT app (MCP)", "manual": "by hand"}[name]))
 
+    def _lock_target(self):
+        """A type made for one language (shiurim: English) fixes the target."""
+        fixed = STYLES[self.style.currentData() or "general"].target
+        if fixed:
+            self.target.blockSignals(True)
+            self.target.setCurrentText(fixed)
+            self.target.blockSignals(False)
+        self.target.setEnabled(not fixed and self.thread is None)
+
+    def set_style(self, *_):
+        b = self.book()
+        if b:
+            sid = self.style.currentData()
+            b.save_info(style=sid)
+            fixed = STYLES[sid].target
+            if fixed:
+                b.save_info(target=fixed)
+            self._lock_target()
+
+    def set_packs(self, *_):
+        b = self.book()
+        if b:
+            pid = self.packs.currentData()
+            b.save_info(glossaries=[pid] if pid else [])
+
     def show_book(self, *_):
         b = self.book()
         has = b is not None
@@ -429,31 +454,6 @@ class Main(QMainWindow):
         self.b_open.setEnabled(bool(st["pdf"]) and self.thread is None)
         self.b_learn.setEnabled(st["extracted"] > 0)
         self.find.setEnabled(st["extracted"] > 0)
-
-    def _lock_target(self):
-        """A type made for one language (shiurim: English) fixes the target."""
-        fixed = STYLES[self.style.currentData() or "general"].target
-        if fixed:
-            self.target.blockSignals(True)
-            self.target.setCurrentText(fixed)
-            self.target.blockSignals(False)
-        self.target.setEnabled(not fixed and self.thread is None)
-
-    def set_style(self, *_):
-        b = self.book()
-        if b:
-            sid = self.style.currentData()
-            b.save_info(style=sid)
-            fixed = STYLES[sid].target
-            if fixed:
-                b.save_info(target=fixed)
-            self._lock_target()
-
-    def set_packs(self, *_):
-        b = self.book()
-        if b:
-            pid = self.packs.currentData()
-            b.save_info(glossaries=[pid] if pid else [])
 
     def set_target(self, t):
         b = self.book()

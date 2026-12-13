@@ -60,24 +60,6 @@ class Settings:
     def library(self) -> str:
         return self.data.get("library", "")
 
-    # Google Vision for English lines (sefer_ocr.google_ocr) -------------
-    GOOGLE = "google_vision"
-
-    @property
-    def english_ocr(self) -> str:
-        return "google" if self.data.get("english_ocr") == "google" else "tesseract"
-
-    def apply_ocr_env(self) -> str:
-        """Puts the Google Vision key (keychain or environment) where sefer_ocr
-        looks for it; the English reader to use ('tesseract' without a key)."""
-        if self.english_ocr != "google":
-            return "tesseract"
-        k = self.api_key(self.GOOGLE)
-        if k:
-            os.environ["GOOGLE_VISION_API_KEY"] = k
-        from sefer_ocr import google_ocr
-        return "google" if google_ocr.api_key() else "tesseract"
-
     # translation requests ------------------------------------------------
     @property
     def chunk_chars(self) -> int:
@@ -96,6 +78,24 @@ class Settings:
     def audit_pass(self) -> bool:
         """A checking request per chunk proposes minimal corrections."""
         return bool(self.data.get("audit_pass"))
+
+    # Google Vision for English lines (sefer_ocr.google_ocr) -------------
+    GOOGLE = "google_vision"
+
+    @property
+    def english_ocr(self) -> str:
+        return "google" if self.data.get("english_ocr") == "google" else "tesseract"
+
+    def apply_ocr_env(self) -> str:
+        """Puts the Google Vision key (keychain or environment) where sefer_ocr
+        looks for it; the English reader to use ('tesseract' without a key)."""
+        if self.english_ocr != "google":
+            return "tesseract"
+        k = self.api_key(self.GOOGLE)
+        if k:
+            os.environ["GOOGLE_VISION_API_KEY"] = k
+        from sefer_ocr import google_ocr
+        return "google" if google_ocr.api_key() else "tesseract"
 
     @property
     def tesseract(self) -> str:
