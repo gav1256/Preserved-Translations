@@ -19,6 +19,7 @@ from .. import jobs
 from ..library import Library, PackageError
 from ..providers import models
 from ..providers.llm import BACKENDS, LLM
+from ..scripts import SCRIPTS
 from ..styles import STYLES, packs
 from . import settings as S
 
@@ -462,6 +463,13 @@ class Main(QMainWindow):
                                        "keys), the Claude/ChatGPT desktop app (MCP), a local model, or by hand.")
         self.translator_box.currentIndexChanged.connect(self.set_translator)
         trow.addWidget(self.translator_box)
+        self.script = QComboBox()
+        self.script.setToolTip("What the book is written in. It picks the OCR models (Hebrew print, Rashi "
+                               "script, Yiddish) and tells the translator the language. Found from a few "
+                               "pages when the book is first read; change it if it is wrong.")
+        self.script.currentIndexChanged.connect(self.set_script)
+        trow.addWidget(QLabel("Written in:"))
+        trow.addWidget(self.script)
         trow.addStretch(1)
         sett = QPushButton("Settings…")
         sett.clicked.connect(self.open_settings)
@@ -599,6 +607,37 @@ class Main(QMainWindow):
                 b.save_info(target=fixed)
             self._lock_target()
 
+    def fill_script(self):
+        """Auto (with what was found) and the Hebrew-letter scripts."""
+        b = self.book()
+        box = self.script
+        box.blockSignals(True)
+        box.clear()
+        found = SCRIPTS.get((b.info.get("script_detected") or "") if b else "")
+        box.addItem("Auto: " + (found.label if found else "found when the pages are read"), "auto")
+        for sc in SCRIPTS.values():
+            box.addItem(sc.label, sc.id)
+        box.setCurrentIndex(max(0, box.findData((b.info.get("script") or "auto") if b else "auto")))
+        box.setEnabled(b is not None and self.thread is None)
+        box.blockSignals(False)
+
+    def set_script(self, *_):
+        b = self.book()
+        if not b:
+            return
+        old = jobs.ocr_options(b)
+        b.save_info(script=self.script.currentData() or "auto")
+        if jobs.ocr_options(b) == old or not b.status()["extracted"]:
+            return  # same OCR models, or nothing read yet: the translator just uses the new language
+        if QMessageBox.question(self, "Read again?", "This book was read with the models for another script. "
+                                "Read its pages again with the models for this one?\n\nWhat was read and "
+                                "translated so far is moved to an “earlier-…” folder in the book's work "
+                                "folder, not deleted.") == QMessageBox.Yes:
+            moved = jobs.set_aside_reading(b)
+            if moved:
+                self.say(f"Moved the earlier reading to {moved}.")
+            self.do_read()
+
     def set_packs(self, *_):
         b = self.book()
         if b:
@@ -653,7 +692,7 @@ class Main(QMainWindow):
                           f"translated: {st['translated']} · rendered: {st['rendered']}"
                           + (f"<br>PDF: {st['pdf']}" if st["pdf"] else ""))
         self.target.blockSignals(True)
-        self.target.setCurrentText(st["target"])
+        self.target.setCurrentText(jobs.languages(b)[1])
         self.target.blockSignals(False)
         info = b.info
         chosen = ((self.style, info.get("style") or "general"), (self.packs, (info.get("glossaries") or [""])[0]))
@@ -663,6 +702,7 @@ class Main(QMainWindow):
             box.blockSignals(False)
         self._lock_target()
         self.fill_translators()
+        self.fill_script()
         self.b_open.setEnabled(bool(st["pdf"]) and self.thread is None)
         self.b_learn.setEnabled(st["extracted"] > 0)
         self.find.setEnabled(st["extracted"] > 0)
