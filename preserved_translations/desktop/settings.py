@@ -78,6 +78,25 @@ class Settings:
         from sefer_ocr import google_ocr
         return "google" if google_ocr.api_key() else "tesseract"
 
+    # translation requests ------------------------------------------------
+    @property
+    def chunk_chars(self) -> int:
+        """Source characters per request; 0 = the translation type's size."""
+        try:
+            return max(0, int(self.data.get("chunk_chars") or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    @property
+    def edit_pass(self) -> bool:
+        """A second request per chunk edits the draft against the source."""
+        return bool(self.data.get("edit_pass"))
+
+    @property
+    def audit_pass(self) -> bool:
+        """A checking request per chunk proposes minimal corrections."""
+        return bool(self.data.get("audit_pass"))
+
     @property
     def tesseract(self) -> str:
         return self.data.get("tesseract", "")

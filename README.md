@@ -38,6 +38,28 @@ right-to-left translation.
    The translation of a paragraph is then shared back out over the boxes it
    was set in, by their room, on both pages. The rules are in
    `preserved_translations/prompt.py`.
+   * **Requests in chunks**: a page goes out as a few whole paragraphs per
+     request (3,500 source characters for shiurim, 6,000 otherwise, 2,500 for
+     local models; `--chunk-chars` or Settings → Text per request). A
+     paragraph longer than that is sent in parts cut at sentence ends and
+     joined again. The glossary, the book profile, the established terms
+     already glossed and the paragraphs just translated go with every
+     request, so the book reads as one. A reply that is cut off or not JSON
+     is asked again in halves; paragraphs left out are asked again once.
+   * **Translation type** (`--style`, in the app next to "into"):
+     `general` (any language pair) or `shiurim`: shiurim, sichos and
+     Chassidic seforim in Hebrew with Yiddish into fluent, publishable Torah
+     English (fidelity rules and house style in
+     `preserved_translations/styles/shiurim.py`).
+   * **Book glossaries** (`--glossary amshinov`, in the app beside the type):
+     fixed names and spellings for one circle of books. Built in: Amshinov.
+     Add your own as `glossaries/<name>.json` in the app's settings folder
+     (`{"label", "description", "rules": [...], "terms": [{"source",
+     "target"}]}`).
+   * **Second passes** (optional, API back-ends; `--edit-pass`,
+     `--audit-pass`, or Settings): an editor request that corrects each
+     draft against the original, and a checker request whose minimal
+     corrections are applied and whose doubts go to `work/audit/`.
    * `work/book.json`: what the book is (title, author, genre, subject,
      period, style). Written once from the opening pages if it is missing;
      edit it, or pass `--book-notes "..."`. It is sent with every request so
@@ -101,7 +123,9 @@ a Hebrew book is read right to left: `--source Hebrew --target English`).
 manual` needs no API: it writes each page's request to `work/requests/` and
 waits for an answer in `work/answers/<page>.json` (`{"translations": {...},
 "terms": [...]}`), so any chat model can be used by hand; run `translate`
-again after adding answers. Pages already in `work/translations/` are kept.
+again after adding answers. A page with many paragraphs has several
+requests: `<page>.txt`, then `<page>~2.txt` and so on (`work/requests/next.json`
+names the one awaited). Pages already in `work/translations/` are kept.
 
 Steps can be run one at a time: `extract`, `translate`, `render`.
 

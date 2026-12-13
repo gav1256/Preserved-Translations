@@ -13,11 +13,12 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
-                               QProgressBar, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget)
+                               QProgressBar, QPushButton, QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget)
 
 from .. import jobs
 from ..library import Library, PackageError
 from ..providers.llm import BACKENDS, LLM
+from ..styles import STYLES, packs
 from . import settings as S
 
 TARGETS = ["Hebrew", "English", "Yiddish", "French", "Spanish", "Russian"]
@@ -91,6 +92,27 @@ class SettingsDialog(QDialog):
         f.addRow("API key", self.key)
         f.addRow("", test)
         f.addRow(self.hint)
+        self.chunk = QSpinBox()
+        self.chunk.setRange(0, 40000)
+        self.chunk.setSingleStep(500)
+        self.chunk.setSpecialValueText("Automatic (by translation type)")
+        self.chunk.setSuffix(" characters")
+        self.chunk.setValue(st.chunk_chars)
+        self.chunk.setToolTip("How much of the book's text goes in one request. Whole paragraphs only; a "
+                              "longer paragraph is sent in parts. Smaller requests are translated more "
+                              "carefully; automatic is 3,500 for shiurim, 6,000 otherwise, 2,500 for local models.")
+        f.addRow("Text per request", self.chunk)
+        self.edit_pass = QCheckBox("Editor pass: a second request edits each draft against the original")
+        self.edit_pass.setChecked(st.edit_pass)
+        self.audit_pass = QCheckBox("Checker pass: a third request checks each translation and fixes "
+                                    "meaning errors (doubts go to work/audit)")
+        self.audit_pass.setChecked(st.audit_pass)
+        passes = QLabel("Both passes cost one more request each and work with API back-ends "
+                        "(not with the desktop-app or by-hand modes).")
+        passes.setWordWrap(True)
+        f.addRow(self.edit_pass)
+        f.addRow(self.audit_pass)
+        f.addRow(passes)
         self.backend.currentIndexChanged.connect(self.load_backend)
         self._prev = None
         tabs.addTab(w, "Translator")
@@ -236,6 +258,9 @@ class SettingsDialog(QDialog):
         self.st.data["library"] = self.library.text().strip()
         self.st.data["tesseract"] = self.tess.text().strip()
         self.st.data["english_ocr"] = "google" if self.gocr.isChecked() else "tesseract"
+        self.st.data["chunk_chars"] = self.chunk.value()
+        self.st.data["edit_pass"] = self.edit_pass.isChecked()
+        self.st.data["audit_pass"] = self.audit_pass.isChecked()
         if self.gkey.isModified() and not S.Settings.set_api_key(S.Settings.GOOGLE, self.gkey.text().strip()):
             QMessageBox.warning(self, "API key", "No system keychain is available, so the Google key was "
                                 "not saved. Set GOOGLE_VISION_API_KEY as an environment variable instead.")
@@ -278,7 +303,23 @@ class Main(QMainWindow):
         self.target.addItems(TARGETS)
         self.target.currentTextChanged.connect(self.set_target)
         self.backend_lbl = QLabel()
-        row.addWidget(QLabel("Translate into"))
+        self.style = QComboBox()
+        for sty in STYLES.values():
+            self.style.addItem(sty.label, sty.id)
+            self.style.setItemData(self.style.count() - 1, sty.description, Qt.ToolTipRole)
+        self.style.currentIndexChanged.connect(self.set_style)
+        self.packs = QComboBox()
+        self.packs.setToolTip("Fixed names and spellings for one circle of books (your own: JSON files "
+                              "in the settings folder, glossaries/<name>.json)")
+        self.packs.addItem("No extra glossary", "")
+        for pid, pk in packs.all_packs().items():
+            self.packs.addItem(pk.get("label", pid), pid)
+            self.packs.setItemData(self.packs.count() - 1, pk.get("description", ""), Qt.ToolTipRole)
+        self.packs.currentIndexChanged.connect(self.set_packs)
+        row.addWidget(QLabel("Type"))
+        row.addWidget(self.style)
+        row.addWidget(self.packs)
+        row.addWidget(QLabel("into"))
         row.addWidget(self.target)
         row.addStretch(1)
         self.find = QLineEdit()
@@ -362,7 +403,7 @@ class Main(QMainWindow):
         b = self.book()
         has = b is not None
         for w in (self.b_read, self.b_tr, self.b_ren, self.b_all, self.b_open, self.b_learn, self.find,
-                  self.b_folder, self.b_del, self.target):
+                  self.b_folder, self.b_del, self.target, self.style, self.packs):
             w.setEnabled(has and self.thread is None)
         if not has:
             self.title.setText("No books yet")
@@ -378,9 +419,41 @@ class Main(QMainWindow):
         self.target.blockSignals(True)
         self.target.setCurrentText(st["target"])
         self.target.blockSignals(False)
+        info = b.info
+        chosen = ((self.style, info.get("style") or "general"), (self.packs, (info.get("glossaries") or [""])[0]))
+        for box, val in chosen:
+            box.blockSignals(True)
+            box.setCurrentIndex(max(0, box.findData(val)))
+            box.blockSignals(False)
+        self._lock_target()
         self.b_open.setEnabled(bool(st["pdf"]) and self.thread is None)
         self.b_learn.setEnabled(st["extracted"] > 0)
         self.find.setEnabled(st["extracted"] > 0)
+
+    def _lock_target(self):
+        """A type made for one language (shiurim: English) fixes the target."""
+        fixed = STYLES[self.style.currentData() or "general"].target
+        if fixed:
+            self.target.blockSignals(True)
+            self.target.setCurrentText(fixed)
+            self.target.blockSignals(False)
+        self.target.setEnabled(not fixed and self.thread is None)
+
+    def set_style(self, *_):
+        b = self.book()
+        if b:
+            sid = self.style.currentData()
+            b.save_info(style=sid)
+            fixed = STYLES[sid].target
+            if fixed:
+                b.save_info(target=fixed)
+            self._lock_target()
+
+    def set_packs(self, *_):
+        b = self.book()
+        if b:
+            pid = self.packs.currentData()
+            b.save_info(glossaries=[pid] if pid else [])
 
     def set_target(self, t):
         b = self.book()

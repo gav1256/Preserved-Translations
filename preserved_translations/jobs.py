@@ -62,8 +62,10 @@ def check_setup(tesseract: str | None = None) -> list[str]:
 def languages(book: Book) -> tuple[str, str]:
     """(source, target) language names for the pipeline."""
     info = book.info
-    src = {"he": "Hebrew", "en": "English"}.get(info.get("language", ""), "English")
-    return src, info.get("target") or ("English" if src == "Hebrew" else "Hebrew")
+    from .styles import get as get_style
+    sty = get_style(info.get("style"))  # e.g. shiurim: Hebrew, always into English
+    src = {"he": "Hebrew", "en": "English"}.get(info.get("language", ""), sty.source or "English")
+    return src, sty.target or info.get("target") or ("English" if src == "Hebrew" else "Hebrew")
 
 
 def english_reader() -> str:
@@ -122,13 +124,32 @@ def extract_book(book: Book, dpi: int | None = None, langs: str = "eng+heb",
     return out
 
 
+def translate_options(book: Book) -> dict:
+    """The book's translation type and glossaries, and the app's request size
+    and second passes (the passes need an API back-end)."""
+    info = book.info
+    opts = {"style": info.get("style") or "general", "glossaries": info.get("glossaries") or []}
+    try:
+        from .desktop.settings import Settings
+        st = Settings()
+        opts.update(chunk_chars=st.chunk_chars or None, edit_pass=st.edit_pass, audit_pass=st.audit_pass)
+    except Exception:  # noqa: BLE001 - no settings (tests, servers)
+        pass
+    return opts
+
+
 def translate_book(book: Book, provider: str, **kw) -> list[str]:
     """Translates every page that has no translation yet, in reading order
-    (with the book profile, glossary and paragraph context); returns pages
-    still missing."""
+    (with the book profile, glossary and paragraph context), a few
+    paragraphs per request; returns pages still missing."""
     from .translate import translate
     src, tgt = languages(book)
-    return translate(book.work, provider, src=src, tgt=tgt, notes=book.info.get("notes", ""), **kw)
+    opts = translate_options(book)
+    if provider == "manual":
+        opts.pop("edit_pass", None)
+        opts.pop("audit_pass", None)
+    opts.update(kw)
+    return translate(book.work, provider, src=src, tgt=tgt, notes=book.info.get("notes", ""), **opts)
 
 
 def render_book(book: Book) -> Path:
@@ -158,19 +179,23 @@ def next_request(book: Book) -> dict | None:
         missing = translate_book(book, "manual")
     if not missing:
         return None
-    page = missing[0]
+    # a page with many paragraphs is asked for in several requests: <page>, <page>~2, ...
+    marker = book.work / "requests" / "next.json"
+    page = json.loads(marker.read_text(encoding="utf-8"))["request"] if marker.exists() else missing[0]
     req = book.work / "requests" / f"{page}.txt"
     return {"page": page, "pages_left": len(missing), "request": req.read_text(encoding="utf-8")}
 
 
 def save_answer(book: Book, page: str, answer: str) -> bool:
-    """Stores a chat app's answer for one page and lets the translate step
-    take it in. True when the page is now translated."""
+    """Stores a chat app's answer for one request (a page, or part of one:
+    <page>~2) and lets the translate step take it in. True when it was taken
+    in: the page is translated, or the next request is a different one."""
     import contextlib
     import io
     from .providers import parse_json_object
     from .translate import is_done
-    if not (book.work / "layout" / f"{page}.json").exists():
+    stem = page.split("~")[0]
+    if not (book.work / "layout" / f"{stem}.json").exists() or "/" in page or "\\" in page:
         raise KeyError(f"no page {page!r} in this book")
     parse_json_object(answer)  # refuse anything that is not the JSON object asked for
     ans = book.work / "answers"
@@ -178,4 +203,7 @@ def save_answer(book: Book, page: str, answer: str) -> bool:
     (ans / f"{page}.json").write_text(answer, encoding="utf-8")
     with contextlib.redirect_stdout(io.StringIO()):
         translate_book(book, "manual")
-    return is_done(book.work, page)
+    if is_done(book.work, stem):
+        return True
+    marker = book.work / "requests" / "next.json"
+    return marker.exists() and json.loads(marker.read_text(encoding="utf-8"))["request"] != page

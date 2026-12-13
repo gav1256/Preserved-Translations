@@ -9,6 +9,7 @@ from sefer_ocr.extract import extract
 
 from .facing import facing, to_facing_pdf
 from .providers.llm import BACKENDS
+from .styles import STYLES
 from .render import render, to_pdf
 from .translate import translate
 
@@ -33,6 +34,17 @@ def main(argv=None):
         s.add_argument("--book-notes", default="",
                        help="what the book is, in your words (added to work/book.json and sent with "
                             "every request), e.g. 'Chassidic commentary on the weekly parsha'")
+        s.add_argument("--style", default="general", choices=sorted(STYLES),
+                       help="translation type: general (any language), or shiurim (Hebrew shiurim and "
+                            "Chassidic seforim into fluent Torah English)")
+        s.add_argument("--glossary", action="append", default=[], metavar="NAME",
+                       help="add an optional book glossary, e.g. amshinov (repeatable)")
+        s.add_argument("--chunk-chars", type=int, default=None,
+                       help="source characters per request (default: the type's size; 2500 for local models)")
+        s.add_argument("--edit-pass", action="store_true",
+                       help="second request per chunk: edit the draft against the source")
+        s.add_argument("--audit-pass", action="store_true",
+                       help="checking request per chunk: apply minimal corrections, list doubts in work/audit")
     for name in ("extract", "translate", "run"):
         s = sub.choices[name]
         s.add_argument("--source", default=None,
@@ -92,7 +104,9 @@ def main(argv=None):
             kw["model"] = a.model
         if a.base_url:
             kw["base_url"] = a.base_url
-        missing = translate(a.work, a.provider, src=a.source, tgt=a.target, notes=a.book_notes, **kw)
+        missing = translate(a.work, a.provider, src=a.source, tgt=a.target, notes=a.book_notes,
+                            style=a.style, glossaries=a.glossary, chunk_chars=a.chunk_chars,
+                            edit_pass=a.edit_pass, audit_pass=a.audit_pass, **kw)
         if missing:
             print(f"{len(missing)} pages have no translation yet in {a.work/'translations'}")
     if a.cmd in ("render", "run"):
