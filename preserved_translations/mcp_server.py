@@ -163,8 +163,8 @@ def main(http_port: int | None = None, library: str | None = None):
     import sys
     key_file = (lib.root if lib else Library().root) / ".mcp-http-key"
     if not key_file.exists():
-        key_file.write_text(secrets.token_urlsafe(24))
-    key = key_file.read_text().strip()
+        key_file.write_text(secrets.token_urlsafe(24), encoding="utf-8")
+    key = key_file.read_text(encoding="utf-8").strip()
     try:
         from mcp.server.transport_security import TransportSecuritySettings
         sec = {"transport_security": TransportSecuritySettings(enable_dns_rebinding_protection=False)}

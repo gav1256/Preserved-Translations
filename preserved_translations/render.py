@@ -1067,7 +1067,7 @@ def render_page(image: Path, layout: dict, out: Path, ltr: bool | None = None,
     for sid, f in fit.items():
         if sid in plan:  # the size it fitted at alone, and its role's size
             f["alone"], f["role_size"] = (natural or {}).get(sid), plan[sid][0]
-    out.with_suffix(".fit.json").write_text(json.dumps(fit))
+    out.with_suffix(".fit.json").write_text(json.dumps(fit), encoding="utf-8")
 
 
 def apply_translations(layout: dict, tr: dict):
@@ -1142,10 +1142,10 @@ def render(work: Path, out_dir: Path | None = None, direction: str = "auto") -> 
     ltr = None if direction == "auto" else direction == "ltr"
 
     def load(lp):
-        layout = json.loads(lp.read_text())
+        layout = json.loads(lp.read_text(encoding="utf-8"))
         tp = work / "translations" / lp.name
         if tp.exists():
-            apply_translations(layout, json.loads(tp.read_text()))
+            apply_translations(layout, json.loads(tp.read_text(encoding="utf-8")))
         return layout
 
     # first every page is measured, so the body text of a book has one size

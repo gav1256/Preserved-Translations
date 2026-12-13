@@ -41,7 +41,7 @@ GLOSSARY_MAX = 200
 def load_pages(work: Path) -> list[tuple[str, dict]]:
     pages = []
     for lp in sorted((work / "layout").glob("*.json")):
-        lay = json.loads(lp.read_text())
+        lay = json.loads(lp.read_text(encoding="utf-8"))
         if not lay.get("paragraphs"):
             # older extractors: every segment is its own paragraph
             paras = []
@@ -107,12 +107,12 @@ def load_glossary(work: Path) -> list[dict]:
     p = work / "glossary.json"
     if not p.exists():
         return []
-    data = json.loads(p.read_text())
+    data = json.loads(p.read_text(encoding="utf-8"))
     return data.get("terms", data if isinstance(data, list) else [])
 
 
 def save_glossary(work: Path, terms: list[dict]) -> None:
-    (work / "glossary.json").write_text(json.dumps({"terms": terms}, ensure_ascii=False, indent=1))
+    (work / "glossary.json").write_text(json.dumps({"terms": terms}, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def merge_terms(terms: list[dict], new: list, page: str) -> int:
@@ -144,7 +144,7 @@ def book_profile(work: Path, p, pages, src: str, tgt: str, notes: str = "") -> d
     Edit it freely: it is sent with every request."""
     bp = work / "book.json"
     if bp.exists():
-        prof = json.loads(bp.read_text())
+        prof = json.loads(bp.read_text(encoding="utf-8"))
     else:
         sample, n = [], 0
         for _, lay in pages:
@@ -164,10 +164,10 @@ def book_profile(work: Path, p, pages, src: str, tgt: str, notes: str = "") -> d
                 print("book profile not made:", e)
         prof.setdefault("source_language", src)
         prof.setdefault("target_language", tgt)
-        bp.write_text(json.dumps(prof, ensure_ascii=False, indent=1))
+        bp.write_text(json.dumps(prof, ensure_ascii=False, indent=1), encoding="utf-8")
     if notes and notes not in prof.get("notes_from_user", ""):
         prof["notes_from_user"] = (prof.get("notes_from_user", "") + "\n" + notes).strip()
-        bp.write_text(json.dumps(prof, ensure_ascii=False, indent=1))
+        bp.write_text(json.dumps(prof, ensure_ascii=False, indent=1), encoding="utf-8")
     return prof
 
 
@@ -184,12 +184,12 @@ def _tr_path(work: Path, stem: str) -> Path:
 
 def _load_tr(work: Path, stem: str) -> dict:
     p = _tr_path(work, stem)
-    return json.loads(p.read_text()) if p.exists() else {}
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
 
 
 def is_done(work: Path, stem: str) -> bool:
     p = _tr_path(work, stem)
-    return p.exists() and not json.loads(p.read_text()).get("_partial")
+    return p.exists() and not json.loads(p.read_text(encoding="utf-8")).get("_partial")
 
 
 # ---------------------------------------------------------------- main loop
@@ -234,7 +234,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             # context for the next page: this page's last translated paragraphs
             pj = work / "translations" / f"{stem}.paras.json"
             if pj.exists():
-                done = json.loads(pj.read_text())
+                done = json.loads(pj.read_text(encoding="utf-8"))
                 for para in lay["paragraphs"]:
                     if para["id"] in done and done[para["id"]]:
                         before.append({"role": role_of(lay, para), "source": para_text(lay, para)[-BEFORE_CHARS:],
@@ -265,8 +265,8 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             if kind != "keep":
                 units.append((para["id"], ch))
         if not units:
-            _tr_path(work, stem).write_text(json.dumps({k2: v for k2, v in _load_tr(work, stem).items()
-                                                        if k2 != "_partial"}, ensure_ascii=False, indent=1))
+            kept = {k2: v for k2, v in _load_tr(work, stem).items() if k2 != "_partial"}
+            _tr_path(work, stem).write_text(json.dumps(kept, ensure_ascii=False, indent=1), encoding="utf-8")
             continue
         after = []
         if k + 1 < len(pages):
@@ -325,16 +325,16 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                 cur.pop("_partial", None)
             elif not is_done(work, s):
                 cur["_partial"] = True
-            _tr_path(work, s).write_text(json.dumps(cur, ensure_ascii=False, indent=1))
+            _tr_path(work, s).write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
         if stem not in per_page:
             cur = _load_tr(work, stem)
             cur.pop("_partial", None)
-            _tr_path(work, stem).write_text(json.dumps(cur, ensure_ascii=False, indent=1))
+            _tr_path(work, stem).write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
         for s, pp in per_page_paras.items():
             pj = work / "translations" / f"{s}.paras.json"
-            cur = json.loads(pj.read_text()) if pj.exists() else {}
+            cur = json.loads(pj.read_text(encoding="utf-8")) if pj.exists() else {}
             cur.update(pp)
-            pj.write_text(json.dumps(cur, ensure_ascii=False, indent=1))
+            pj.write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
         print(f"translated {stem}: {len(units)} paragraphs" + (f", {added} new glossary terms" if added else ""),
               flush=True)
     return missing
