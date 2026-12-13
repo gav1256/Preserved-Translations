@@ -52,8 +52,8 @@ def make_work(tmp_path, src):
         tr[f"s{i + 1}"] = TR[src][i]
     im.save(work / "pages" / "p_001.png")
     (work / "layout" / "p_001.json").write_text(json.dumps(
-        {"image": "p_001.png", "size": [W, H], "segments": segs, "gutter": FOLD}, ensure_ascii=False))
-    (work / "translations" / "p_001.json").write_text(json.dumps(tr, ensure_ascii=False))
+        {"image": "p_001.png", "size": [W, H], "segments": segs, "gutter": FOLD}, ensure_ascii=False), encoding="utf-8")
+    (work / "translations" / "p_001.json").write_text(json.dumps(tr, ensure_ascii=False), encoding="utf-8")
     R.render(work)
     return work, np.array(im)
 

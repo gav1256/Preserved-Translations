@@ -153,6 +153,8 @@ def test_one_size_per_role(tmp_path):
     assert sum(a >= body[0] for a in alone) >= 4
 
 
+@pytest.mark.skipif(not any(n in R.lfont("regular", 20).path for n in ("Liberation", "DejaVu")),
+                    reason="the box sizes are tuned to Liberation/DejaVu metrics (Linux)")
 def test_a_tight_paragraph_shrinks_by_a_bounded_amount(tmp_path):
     """One paragraph has far more to say than its box holds. With free paper
     below it keeps to the bounded size and runs on down the page; hemmed in
