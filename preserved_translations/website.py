@@ -39,6 +39,8 @@ SITE_VERSION = 1
 MAX_SIDE = 2200        # longest side of an exported page image, in pixels
 THUMB_SIDE = 360
 JPEG_QUALITY = 82
+ASSETS = ("reader.js", "reader.css", "library.css", "daflingo-logo.svg", "daflingo-logo-dark.svg",
+          "daflingo-icon.svg", "daflingo-icon-small.svg", "favicon.ico", "apple-touch-icon.png")
 
 
 def _js(var_call: str, data) -> str:
@@ -184,8 +186,9 @@ def export_site(books, out: Path, languages=None, log=print) -> Path:
     Writes the site into `out` and returns the library page."""
     out = Path(out)
     (out / "assets").mkdir(parents=True, exist_ok=True)
-    for name in ("reader.js", "reader.css", "library.css"):
-        (out / "assets" / name).write_text(_asset(name), encoding="utf-8")
+    for name in ASSETS:
+        data = resources.files("preserved_translations").joinpath("web", name).read_bytes()
+        (out / "assets" / name).write_bytes(data)
     entries = []
     for b in books:
         src, tgt = languages(b) if languages else ("", "")

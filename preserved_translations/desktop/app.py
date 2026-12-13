@@ -9,7 +9,7 @@ import traceback
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
@@ -323,7 +323,7 @@ class Main(QMainWindow):
         jobs.find_tesseract(self.st.tesseract or None)
         self.lib = Library(Path(self.st.library) if self.st.library else None)
         self.thread: QThread | None = None
-        self.setWindowTitle("Preserved Translations")
+        self.setWindowTitle("DafLingo")
         self.resize(1000, 640)
         self.setAcceptDrops(True)
 
@@ -919,11 +919,29 @@ class Main(QMainWindow):
             self.refresh()
 
 
+def app_icon() -> QIcon:
+    """The DafLingo icon, in every size we ship (web/icons)."""
+    from importlib import resources
+    icon = QIcon()
+    d = resources.files("preserved_translations").joinpath("web", "icons")
+    for size in (16, 24, 32, 48, 64, 128, 256, 512):
+        f = d.joinpath(f"icon-{size}.png")
+        if f.is_file():
+            icon.addFile(str(f))
+    return icon
+
+
 def run():
     from ..native import load_fribidi
     load_fribidi()
+    if sys.platform == "win32":  # our own taskbar icon, not python's, when run from source
+        with contextlib.suppress(Exception):
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("DafLingo.Desktop")
     app = QApplication(sys.argv)
-    app.setApplicationName("Preserved Translations")
+    app.setApplicationName("Preserved Translations")  # keeps the settings and library where they are
+    app.setApplicationDisplayName("DafLingo")
+    app.setWindowIcon(app_icon())
     w = Main()
     w.show()
     for a in sys.argv[1:]:  # files opened with the app (e.g. a .zip double-clicked)

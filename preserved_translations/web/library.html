@@ -4,16 +4,23 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>Daflingo</title>
+<title>DafLingo</title>
+<link rel="icon" href="assets/favicon.ico" sizes="any">
+<link rel="icon" href="assets/daflingo-icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<meta name="theme-color" content="#061E47">
 <link rel="stylesheet" href="assets/library.css">
 </head>
 <body>
 <header>
-  <h1><span class="brand">Daflingo</span> <span class="sub">Your books</span></h1>
+  <h1><picture>
+    <source srcset="assets/daflingo-logo-dark.svg" media="(prefers-color-scheme: dark)">
+    <img class="logo" src="assets/daflingo-logo.svg" alt="DafLingo">
+  </picture><span class="sub">Your books</span></h1>
   <input id="filter" type="search" placeholder="Find a book…" aria-label="Find a book">
 </header>
 <main id="books" class="grid"></main>
-<footer>Made with Daflingo. These pages hold the books' scans and text: share them only as the books' rights allow.</footer>
+<footer>Made with DafLingo. These pages hold the books' scans and text: share them only as the books' rights allow.</footer>
 <script>
 var BOOKS = {{BOOKS}};
 var LANG = {Hebrew: "he", English: "en", Yiddish: "yi"};

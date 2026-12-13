@@ -33,8 +33,9 @@ def test_export_site(work, tmp_path):
     assert "Test &lt;Book&gt;" in reader and "<Book>" not in reader  # the title is escaped
     for f in ("book.js", "search.js", "cover.jpg", "img/b_001.o.jpg", "img/b_001.t.jpg", "pages/b_001.js"):
         assert (d / f).exists(), f
-    for f in ("reader.js", "reader.css", "library.css"):
-        assert (site / "assets" / f).exists()
+    for f in website.ASSETS:
+        assert (site / "assets" / f).stat().st_size > 0, f
+    assert "assets/favicon.ico" in lib and "daflingo-logo.svg" in lib
     book = _data(d / "book.js", "PT.book")
     assert book["src"] == "English" and book["tgt"] == "Hebrew" and book["rtl"] is False
     assert [p["stem"] for p in book["pages"]] == ["b_001"]
