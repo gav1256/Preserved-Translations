@@ -84,3 +84,64 @@ def test_provider_registry(monkeypatch):
     monkeypatch.delenv("XAI_API_KEY", raising=False)
     with pytest.raises(ValueError, match="no API key"):
         get_provider("xai", model="grok-4")
+
+
+def _images(folder, names):
+    from .conftest import make_page
+    folder.mkdir(parents=True, exist_ok=True)
+    for i, n in enumerate(names, 1):
+        make_page(folder / n, i)
+    return [folder / n for n in names]
+
+
+def test_several_images_are_one_book_in_natural_order(tmp_path):
+    files = _images(tmp_path / "Shaarei Orah", ["page10.jpg", "page2.png", "page1.png"])
+    lib = Library(tmp_path / "lib")
+    books = lib.import_any(files)
+    assert len(books) == 1
+    b = books[0]
+    assert b.info["title"] == "Shaarei Orah"
+    assert b.info["page_sources"] == ["page1.png", "page2.png", "page10.jpg"]
+    assert len(b.inputs()) == 3
+
+
+def test_same_names_from_two_folders_are_kept(tmp_path):
+    a = _images(tmp_path / "a", ["1.png"])
+    c = _images(tmp_path / "c", ["1.png"])
+    b = Library(tmp_path / "lib").import_any(a + c)[0]
+    assert len(b.inputs()) == 2
+
+
+def test_folder_of_book_folders(tmp_path, package):
+    shelf = tmp_path / "VFlat_Scans"
+    _images(shelf / "Book 2", ["IMG_2.jpg", "IMG_10.jpg"])
+    _images(shelf / "Book 10", ["1.png"])
+    _images(shelf / "Book 1" / "scans", ["1.png"])          # pages one folder down
+    (shelf / "empty").mkdir()
+    (shelf / "test-book.zip").write_bytes(package.read_bytes())
+    lib = Library(tmp_path / "lib")
+    books = lib.import_any([shelf])
+    assert [b.info["title"] for b in books] == ["Book 1", "Book 2", "Book 10", "Test Book"]
+    assert books[1].info["page_sources"] == ["IMG_2.jpg", "IMG_10.jpg"]
+
+
+def test_one_book_folder_stays_one_book(tmp_path):
+    folder = tmp_path / "My Sefer"
+    _images(folder, ["2.png", "1.png"])
+    _images(folder / "extra", ["3.png"])      # images of its own: the folder is one book
+    books = Library(tmp_path / "lib").import_any([folder])
+    assert len(books) == 1 and books[0].info["title"] == "My Sefer"
+
+
+def test_dropping_several_folders_makes_a_book_each(tmp_path):
+    a = tmp_path / "Alpha"
+    b = tmp_path / "Beta"
+    _images(a, ["1.png"])
+    _images(b, ["1.png", "2.png"])
+    (tmp_path / "Broken").mkdir()
+    (tmp_path / "Broken" / "notes.txt").write_text("x")
+    problems = []
+    books = Library(tmp_path / "lib").import_any([a, b, tmp_path / "Broken"], errors=problems)
+    assert [x.info["title"] for x in books] == ["Alpha", "Beta"]
+    assert [len(x.inputs()) for x in books] == [1, 2]
+    assert len(problems) == 1 and problems[0].startswith("Broken")
