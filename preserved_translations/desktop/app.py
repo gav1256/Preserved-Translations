@@ -223,6 +223,26 @@ class SettingsDialog(QDialog):
         fr.addRow(self.gocr)
         fr.addRow("API key", self.gkey)
         fr.addRow(gnote)
+        off = set(st.data.get("spot_off") or [])
+        self.sp_dicta = QCheckBox("Dicta's free OCR (Hebrew)")
+        self.sp_dicta.setChecked("dicta" not in off)
+        self.sp_google = QCheckBox("Google Vision (with the key above)")
+        self.sp_google.setChecked("google" not in off)
+        self.sp_first = QComboBox()
+        for name, label in (("dicta", "Dicta"), ("google", "Google Vision"), ("engine", "Our OCR, close up")):
+            self.sp_first.addItem(label, name)
+        self.sp_first.setCurrentIndex(max(0, self.sp_first.findData(st.data.get("spot_first", "dicta"))))
+        chnote = QLabel("Unclear spots (often headings in a display typeface) are read again by these, then by "
+                        "our own OCR close up, then by the AI model below if you turn it on. A reading of real "
+                        "words that two readers agree on, or that is close to what OCR read, is used; you are "
+                        "asked only about the rest, with the readings offered as suggestions. Only the small "
+                        "crop of a spot is sent, never a page. Dicta's service is free for non-commercial use.")
+        chnote.setWordWrap(True)
+        fr.addRow(QLabel("<b>Unclear spots</b>"))
+        fr.addRow(self.sp_dicta)
+        fr.addRow(self.sp_google)
+        fr.addRow("Try first", self.sp_first)
+        fr.addRow(chnote)
         self.spots = QCheckBox("Before asking me, let an AI model try to read unclear spots")
         self.spots.setChecked(bool(st.spot_reader))
         self.spot_backend = QComboBox()
@@ -373,6 +393,9 @@ class SettingsDialog(QDialog):
         self.st.data["tesseract"] = self.tess.text().strip()
         self.st.data["english_ocr"] = "google" if self.gocr.isChecked() else "tesseract"
         self.st.data["spot_reader"] = self.spot_backend.currentData() if self.spots.isChecked() else ""
+        self.st.data["spot_off"] = [n for n, cb in (("dicta", self.sp_dicta), ("google", self.sp_google))
+                                    if not cb.isChecked()]
+        self.st.data["spot_first"] = self.sp_first.currentData()
         self.st.data["spot_model"] = self.spot_model.text().strip()
         if self.gkey.isModified() and not S.Settings.set_api_key(S.Settings.GOOGLE, self.gkey.text().strip()):
             QMessageBox.warning(self, "API key", "No system keychain is available, so the Google key was "
@@ -596,7 +619,7 @@ class Main(QMainWindow):
         self.b_skip = QPushButton("Can't rescan: skip")
         self.b_type = QPushButton("Type the text…")
         self.b_close = QPushButton("Close-up photo…")
-        self.b_ai = QPushButton("Ask AI to read")
+        self.b_ai = QPushButton("Try other readers")
         self.crop = QLabel()
         self.crop.setAlignment(Qt.AlignCenter)
         self.crop.hide()
@@ -772,8 +795,14 @@ class Main(QMainWindow):
         icons = {"add": "➕", "retake": "📷", "move": "↕", "remove": "✂", "unclear": "✎", "check": "🔍",
                  "number": "#", "order": "⇄", "done": "✓"}
         self.rescan_table.setRowCount(len(rows))
+        from .. import spots
         for i, e in enumerate(rows):
             cells = (icons.get(e["action"], "•"),) + jobs.row_cells(e)
+            if e["action"] == "unclear":
+                sg = spots.suggestions_for(b, e)
+                if sg:
+                    cells = cells[:3] + (cells[3] + f". Other readers suggest: “{sg[0]['text'][:50]}”"
+                                         + (f" (+{len(sg) - 1} more)" if len(sg) > 1 else ""),)
             for c, t in enumerate(cells):
                 it = QTableWidgetItem(t)
                 it.setToolTip(e.get("text", ""))
@@ -800,7 +829,7 @@ class Main(QMainWindow):
         for w in (self.b_type, self.b_close, self.b_ai):
             w.setVisible(spot)
             w.setEnabled(not busy)
-        self.b_ai.setVisible(spot and bool(self.st.spot_reader))
+        self.b_ai.setVisible(spot)
         for w in (self.b_replace, self.b_add, self.b_move, self.b_remove):
             w.setVisible(not spot)
         self.crop.hide()
@@ -976,8 +1005,22 @@ class Main(QMainWindow):
 
     def spot_type(self):
         e = self._entry()
-        if e:
-            self._ask_text(e, e.get("ocr", ""), "typed")
+        if not e:
+            return
+        from .. import spots
+        sugg = spots.suggestions_for(self.book(), e)
+        if sugg:
+            mine = "Type it myself…"
+            items = [f"{s['text']}   ({s['by']})" for s in sugg] + [mine]
+            pick, ok = QInputDialog.getItem(self, "Text of this spot", "Other readers read this spot as follows. "
+                                            "Pick the right one (you can correct it next), or type it yourself:",
+                                            items, 0, False)
+            if not ok:
+                return
+            if pick != mine:
+                self._ask_text(e, sugg[items.index(pick)]["text"], "picked")
+                return
+        self._ask_text(e, e.get("ocr", ""), "typed")
 
     def spot_photo(self):
         e = self._entry()
@@ -999,10 +1042,23 @@ class Main(QMainWindow):
 
     def spot_ai(self):
         b = self.book()
-        if b and self.st.spot_reader:
-            self.start("AI reads unclear spots", jobs.read_spots_with_ai, b, self.st.spot_reader,
-                       then=lambda r: self.say(f"AI read {r['read']} spot(s); {r['left']} left for you."),
-                       **self.st.spot_kwargs())
+        if b:
+            self._resolve_spots(b)
+
+    def _resolve_spots(self, b, then=None):
+        """Other readers try every unclear spot; only what they can't settle is left for the person."""
+        from .. import spots
+        self.st.apply_spot_env()
+
+        def done(r):
+            self.say(f"Unclear spots: {r['settled']} settled without asking you"
+                     + (" (" + ", ".join(f"{spots.NAMES[k]} {v}" for k, v in r["by"].items()) + ")" if r["by"] else "")
+                     + f"; {r['left']} left for you.")
+            self.show_rescan(b)
+            if then:
+                then()
+        self.start("Read unclear spots", spots.resolve, b, self.st.spot_chain, self.st.spot_reader,
+                   then=done, **self.st.spot_kwargs())
 
     def rescan_skip(self):
         e, b = self._entry(), self.book()
@@ -1090,10 +1146,8 @@ class Main(QMainWindow):
             return
         def after(result):
             b = self.book()
-            if self.st.spot_reader and b and any(e["action"] == "unclear" for e in jobs.rescan_report(b)["rescan"]):
-                self.start("AI reads unclear spots", jobs.read_spots_with_ai, b, self.st.spot_reader,
-                           then=lambda r: (self.say(f"AI read {r['read']} spot(s); {r['left']} left for you."),
-                                           then and then(result)), **self.st.spot_kwargs())
+            if b and self.st.spot_chain and any(e["action"] == "unclear" for e in jobs.rescan_report(b)["rescan"]):
+                self._resolve_spots(b, then=lambda: then and then(result))
             elif then:
                 then(result)
         self.start("Read pages", jobs.extract_book, self.book(), then=after)

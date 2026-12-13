@@ -111,6 +111,25 @@ class Settings:
         from sefer_ocr import google_ocr
         return "google" if google_ocr.api_key() else "tesseract"
 
+    # readers tried on unclear spots before the person is asked ------------
+    @property
+    def spot_chain(self) -> list[str]:
+        """The readers tried on an unclear spot, in order: 'dicta', 'google',
+        'engine' and (when turned on) 'ai'. Default: Dicta, Google, our OCR."""
+        first = self.data.get("spot_first", "dicta")
+        off = set(self.data.get("spot_off") or [])
+        order = ["dicta", "google", "engine", "ai"]
+        if first in order:
+            order.remove(first)
+            order.insert(0, first)
+        return [r for r in order if r not in off]
+
+    def apply_spot_env(self) -> None:
+        """Google Vision reads spots with the key set on the OCR tab."""
+        k = self.api_key(self.GOOGLE)
+        if k:
+            os.environ["GOOGLE_VISION_API_KEY"] = k
+
     # AI reading of unclear spots (opt-in, off by default) -----------------
     @property
     def spot_reader(self) -> str:
