@@ -36,23 +36,23 @@ def work(tmp_path):
     lay = {"image": "b_001.png", "size": [1200, 400], "extractor": 3, "segments": [head, seg],
            "paragraphs": [{"id": "p1", "stream": "0:0", "segs": ["s1"], "heading": False}],
            "streams": [{"id": "0:0", "paragraphs": ["p1"]}]}
-    (w / "layout" / "b_001.json").write_text(json.dumps(lay))
+    (w / "layout" / "b_001.json").write_text(json.dumps(lay), encoding="utf-8")
     (w / "translations" / "b_001.json").write_text(json.dumps({"s1": "חצר המקדש הייתה מוקפת חומה של אבני גזית."},
-                                                              ensure_ascii=False))
+                                                              ensure_ascii=False), encoding="utf-8")
     (w / "translations" / "b_001.paras.json").write_text(
-        json.dumps({"p1": "חצר המקדש הייתה מוקפת **חומה** של אבני גזית."}, ensure_ascii=False))
+        json.dumps({"p1": "חצר המקדש הייתה מוקפת **חומה** של אבני גזית."}, ensure_ascii=False), encoding="utf-8")
     (w / "glossary.json").write_text(json.dumps({"terms": [
         {"source": "Temple", "target": "המקדש", "note": "", "first": "b_001"},
-        {"source": "hewn stone", "target": "אבני גזית", "note": "", "first": "b_001"}]}, ensure_ascii=False))
+        {"source": "hewn stone", "target": "אבני גזית", "note": "", "first": "b_001"}]}, ensure_ascii=False), encoding="utf-8")
     (w / "book.json").write_text(json.dumps({"title": "Test", "source_language": "English",
-                                             "target_language": "Hebrew"}))
+                                             "target_language": "Hebrew"}), encoding="utf-8")
     return w
 
 
 def test_split_line_finds_word_spaces(work):
     gray = np.asarray(Image.open(work / "pages" / "b_001.png").convert("L"))
     ink = learn.ink_of(gray)
-    lay = json.loads((work / "layout" / "b_001.json").read_text())
+    lay = json.loads((work / "layout" / "b_001.json").read_text(encoding="utf-8"))
     ln = lay["segments"][1]["lines"][0]
     words = ln["text"].split()
     boxes = learn.split_line(ink, ln["bbox"], words, rtl=False)
