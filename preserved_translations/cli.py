@@ -85,7 +85,7 @@ def main(argv=None):
     if a.cmd in ("extract", "run"):
         extract(a.inputs, a.work, a.dpi, a.langs, version=a.extractor, dewarp=not a.no_dewarp,
                 tessdata=a.tessdata_dir, keep_lang=a.keep_lang, source=a.source or "English",
-                target=a.target, rashi_mode=a.rashi)
+                target=a.target, rashi_mode=a.rashi, english_ocr=a.english_ocr)
     if a.cmd in ("translate", "run"):
         kw = {}
         if a.model:

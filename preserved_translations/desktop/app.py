@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
-from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
                                QProgressBar, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget)
@@ -137,6 +137,24 @@ class SettingsDialog(QDialog):
         fo.addRow("Tesseract program", self.tess)
         tabs.addTab(o, "Folders")
 
+        # --- OCR ------------------------------------------------------------
+        r = QWidget()
+        fr = QFormLayout(r)
+        self.gocr = QCheckBox("Read English text with Google Cloud Vision")
+        self.gocr.setChecked(st.english_ocr == "google")
+        self.gkey = QLineEdit(S.Settings.api_key(S.Settings.GOOGLE))
+        self.gkey.setEchoMode(QLineEdit.Password)
+        self.gkey.setPlaceholderText("Google API key with the Cloud Vision API enabled")
+        self.gkey.setModified(False)
+        gnote = QLabel("Reads old English print more accurately (on our test pages 97.5% → 99% of words). "
+                       "Hebrew is always read on this computer. Sends page images to Google; the first "
+                       "1,000 pages a month are free, then $1.50 per 1,000.")
+        gnote.setWordWrap(True)
+        fr.addRow(self.gocr)
+        fr.addRow("API key", self.gkey)
+        fr.addRow(gnote)
+        tabs.addTab(r, "OCR")
+
         bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
@@ -217,6 +235,10 @@ class SettingsDialog(QDialog):
         self.st.backend = self.backend.currentData()
         self.st.data["library"] = self.library.text().strip()
         self.st.data["tesseract"] = self.tess.text().strip()
+        self.st.data["english_ocr"] = "google" if self.gocr.isChecked() else "tesseract"
+        if self.gkey.isModified() and not S.Settings.set_api_key(S.Settings.GOOGLE, self.gkey.text().strip()):
+            QMessageBox.warning(self, "API key", "No system keychain is available, so the Google key was "
+                                "not saved. Set GOOGLE_VISION_API_KEY as an environment variable instead.")
         self.st.save()
         super().accept()
 
