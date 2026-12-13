@@ -65,9 +65,31 @@ def test_split_line_finds_word_spaces(work):
     # the longest word gets the widest box
     widths = [b[2] - b[0] for b in boxes]
     assert widths.index(max(widths)) == words.index("surrounded")
-    # right-to-left: the first word is the rightmost
-    rboxes = learn.split_line(ink, ln["bbox"], words, rtl=True)
+    # right-to-left: the same line read from the right; the first word is the rightmost
+    rboxes = learn.split_line(ink, ln["bbox"], words[::-1], rtl=True)
     assert rboxes == boxes[::-1]
+
+
+def test_split_line_tight_space_beats_wide_gap_in_a_word():
+    """A justified line squeezes one word space below the white inside a word
+    (here: before a superscript note number); the boxes still follow the words."""
+    words = ["increased.", "Thus,", "when", "Temple41", "will"]
+    letter, space = 10, 20
+    ink = np.zeros((40, 800), bool)
+    x, truth = 0, []
+    for w, gap in zip(words, [3, space, space, space, 0]):  # "increased. Thus," almost touch
+        if w == "Temple41":  # "Temple" + wide white + note number
+            ink[5:35, x:x + 60] = True
+            ink[5:20, x + 85:x + 100] = True
+            truth.append((x, x + 100))
+            x += 100
+        else:
+            ink[5:35, x:x + letter * len(w)] = True
+            truth.append((x, x + letter * len(w)))
+            x += letter * len(w)
+        x += gap
+    boxes = learn.split_line(ink, [0, 0, x, 40], words, rtl=False)
+    assert [(b[0], b[2]) for b in boxes] == truth
 
 
 def test_split_line_falls_back_to_lengths():

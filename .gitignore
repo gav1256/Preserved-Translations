@@ -8,4 +8,16 @@ dist/
 packaging/native/
 preserved_translations/lib/
 preserved_translations/fonts/*.ttf
+# the free (OFL) faces of rebuilt pages ship in the repository
+!preserved_translations/fonts/FrankRuhlLibre-*.ttf
+!preserved_translations/fonts/DavidLibre-*.ttf
+!preserved_translations/fonts/NotoRashiHebrew-*.ttf
+!preserved_translations/fonts/NotoSerifHebrew-*.ttf
+!preserved_translations/fonts/Heebo-*.ttf
+!preserved_translations/fonts/EBGaramond-*.ttf
+!preserved_translations/fonts/SuezOne-*.ttf
 .pytest_cache/
+# brand art (no book content) is the only image kept in the repository
+!preserved_translations/web/*.png
+!preserved_translations/web/icons/*.png
+!packaging/brand/*.png

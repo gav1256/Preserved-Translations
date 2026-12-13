@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>{{TITLE}} · DafLingo</title>
+<link rel="icon" href="../../assets/favicon.ico" sizes="any">
+<link rel="icon" href="../../assets/daflingo-icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="../../assets/apple-touch-icon.png">
+<meta name="theme-color" content="#061E47">
+<link rel="stylesheet" href="../../assets/reader.css">
+</head>
+<body>
+<header class="bar">
+  <a class="home" href="../../index.html" title="DafLingo: all books"><img src="../../assets/daflingo-icon-small.svg" alt="DafLingo"></a>
+  <h1 id="title">{{TITLE}}</h1>
+  <nav class="views" role="tablist" aria-label="View">
+    <button data-view="orig" role="tab">Original</button>
+    <button data-view="tr" role="tab">Translation</button>
+    <button data-view="both" role="tab">Side by side</button>
+    <button data-view="text" role="tab">Text</button>
+  </nav>
+  <div class="nav">
+    <button id="prev" title="Previous page">&#8249;</button>
+    <label><input id="pageno" type="number" min="1" inputmode="numeric" aria-label="Page"> <span id="pagecount"></span></label>
+    <button id="next" title="Next page">&#8250;</button>
+    <button id="fit" title="Fit page / fit width">&#8596;</button>
+  </div>
+  <form id="findform" class="find" role="search">
+    <input id="find" type="search" placeholder="Find in this book…" aria-label="Find in this book">
+  </form>
+</header>
+<main id="main">
+  <section id="stage" class="stage" tabindex="-1"></section>
+  <aside id="panel" class="panel" hidden>
+    <button id="closepanel" class="close" title="Close">&times;</button>
+    <div id="panelbody"></div>
+  </aside>
+</main>
+<p id="hint" class="hint">Tap a word on the original page to see its translation. Drag across words to pick a phrase.</p>
+<script src="../../assets/reader.js"></script>
+<script src="book.js"></script>
+</body>
+</html>

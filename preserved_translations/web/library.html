@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>DafLingo</title>
+<link rel="icon" href="assets/favicon.ico" sizes="any">
+<link rel="icon" href="assets/daflingo-icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<meta name="theme-color" content="#061E47">
+<link rel="stylesheet" href="assets/library.css">
+</head>
+<body>
+<header>
+  <h1><picture>
+    <source srcset="assets/daflingo-logo-dark.svg" media="(prefers-color-scheme: dark)">
+    <img class="logo" src="assets/daflingo-logo.svg" alt="DafLingo">
+  </picture><span class="sub">Your books</span></h1>
+  <input id="filter" type="search" placeholder="Find a book…" aria-label="Find a book">
+</header>
+<main id="books" class="grid"></main>
+<footer>Made with DafLingo. These pages hold the books' scans and text: share them only as the books' rights allow.</footer>
+<script>
+var BOOKS = {{BOOKS}};
+var LANG = {Hebrew: "he", English: "en", Yiddish: "yi"};
+function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function draw(q) {
+  var box = document.getElementById("books");
+  box.textContent = "";
+  q = (q || "").trim().toLowerCase();
+  BOOKS.filter(function (b) { return !q || b.title.toLowerCase().indexOf(q) >= 0; }).forEach(function (b) {
+    var a = el("a", "card");
+    a.href = "books/" + encodeURIComponent(b.id) + "/index.html";
+    var img = el("img");
+    img.src = "books/" + encodeURIComponent(b.id) + "/cover.jpg";
+    img.alt = "";
+    img.loading = "lazy";
+    a.appendChild(img);
+    var t = el("span", "t", b.title);
+    t.dir = "auto";
+    a.appendChild(t);
+    var parts = [b.pages + (b.pages === 1 ? " page" : " pages")];
+    if (b.translated) parts.push(b.translated === b.pages ? "translated" : b.translated + " translated");
+    if (b.src && b.tgt && b.translated) parts.push(b.src + " → " + b.tgt);
+    a.appendChild(el("span", "m", parts.join(" · ")));
+    box.appendChild(a);
+  });
+  if (!box.children.length) box.appendChild(el("p", "empty", BOOKS.length ? "No book matches." : "No books yet."));
+}
+document.getElementById("filter").addEventListener("input", function (e) { draw(e.target.value); });
+draw("");
+</script>
+</body>
+</html>

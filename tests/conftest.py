@@ -6,7 +6,13 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
-from PIL import Image, ImageDraw, ImageFont
+
+# FriBiDi before Pillow's font module loads (Pillow looks for it only once; native.py)
+from preserved_translations.native import load_fribidi
+
+load_fribidi()
+
+from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 
 TEXT = ["The Temple courtyard was surrounded by a wall.",
         "Its gates faced the four directions of the world,",

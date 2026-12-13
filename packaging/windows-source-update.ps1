@@ -55,10 +55,11 @@ if (-not (Test-Path $dll)) {
 # Hebrew fonts, the same ones the packaged build downloads (render.py looks in preserved_translations\fonts)
 $fonts = Join-Path $pkg 'fonts'
 New-Item -ItemType Directory $fonts -Force | Out-Null
-foreach ($f in 'NotoSerifHebrew-Regular.ttf', 'NotoSerifHebrew-Bold.ttf') {
+# plus Noto Serif for translations into English (render.py "lregular"/"lbold"; Windows has no Liberation/DejaVu)
+foreach ($f in 'NotoSerifHebrew-Regular.ttf', 'NotoSerifHebrew-Bold.ttf', 'NotoSerif-Regular.ttf', 'NotoSerif-Bold.ttf') {
     $t = Join-Path $fonts $f
     if (-not (Test-Path $t)) {
-        Invoke-WebRequest "https://github.com/notofonts/notofonts.github.io/raw/main/fonts/NotoSerifHebrew/hinted/ttf/$f" -OutFile $t -UseBasicParsing
+        Invoke-WebRequest "https://github.com/notofonts/notofonts.github.io/raw/main/fonts/$($f.Split('-')[0])/hinted/ttf/$f" -OutFile $t -UseBasicParsing
     }
 }
 

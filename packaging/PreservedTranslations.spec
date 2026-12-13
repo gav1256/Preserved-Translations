@@ -8,8 +8,10 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 ROOT = Path(SPECPATH).parent
 pkg = ROOT / "preserved_translations"
+ICON = str(ROOT / "packaging" / "daflingo.ico") if sys.platform == "win32" else None  # DafLingo
 datas = [(str(p), "preserved_translations/fonts") for p in (pkg / "fonts").glob("*.ttf")]
 datas += [(str(pkg / "fonts" / "OFL.txt"), "preserved_translations/fonts")]
+datas += [(str(p), str(Path("preserved_translations") / p.parent.relative_to(pkg))) for p in (pkg / "web").rglob("*") if p.is_file()]
 binaries = [(str(p), ".") for p in (ROOT / "packaging" / "native").glob("*") if p.is_file()]
 hidden = (collect_submodules("preserved_translations") + collect_submodules("sefer_ocr") + collect_submodules("mcp", filter=lambda n: not n.startswith("mcp.cli"))
           + collect_submodules("uvicorn") + ["keyring.backends", "anthropic", "openai", "docx"])
@@ -23,11 +25,12 @@ def analysis(script):
 a = analysis("app_main.py")
 pyz = PYZ(a.pure)
 app_exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="Preserved Translations",
-              console=False, argv_emulation=False)
+              console=False, icon=ICON, argv_emulation=False)
 parts = [app_exe, a.binaries, a.datas]
 if sys.platform == "win32":
     m = analysis("mcp_main.py")
-    mcp_exe = EXE(PYZ(m.pure), m.scripts, [], exclude_binaries=True, name="pt-mcp", console=True)
+    mcp_exe = EXE(PYZ(m.pure), m.scripts, [], exclude_binaries=True, name="pt-mcp", console=True,
+                  icon=ICON)
     parts += [mcp_exe, m.binaries, m.datas]
 coll = COLLECT(*parts, name="Preserved Translations")
 if sys.platform == "darwin":
