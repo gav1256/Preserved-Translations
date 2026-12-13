@@ -1,0 +1,401 @@
+"""Learning mode window: the book in its own language, with the translation
+of the tapped word or selected phrase in a side panel (see ..learn)."""
+from __future__ import annotations
+
+import html
+import threading
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QRectF, Qt, Signal
+from PySide6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QPen, QPixmap, QTextCursor,
+                           QTextDocument)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QGraphicsPixmapItem, QGraphicsRectItem,
+                               QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QMainWindow,
+                               QPushButton, QSplitter, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget)
+
+from ..learn import LearnBook, Word, highlight, is_rtl, markup_html, phrase
+
+SEL = QColor(255, 200, 0, 90)
+HOVER = QColor(80, 140, 255, 45)
+_fonts_loaded = False
+
+
+def book_font(rtl: bool, size: int = 20) -> QFont:
+    """A book face for the text view: Frank Ruehl or Noto Serif Hebrew for
+    Hebrew (the app ships Noto), a serif for Latin script."""
+    global _fonts_loaded
+    if not _fonts_loaded:
+        from ..render import FONT_DIRS
+        for d in FONT_DIRS:
+            if d.is_dir():
+                for f in list(d.glob("*Hebrew*.ttf")) + list(d.glob("FrankRuehl*.ttf")):
+                    QFontDatabase.addApplicationFont(str(f))
+        _fonts_loaded = True
+    fams = set(QFontDatabase.families())
+    want = ["Frank Ruehl CLM", "Noto Serif Hebrew", "David", "Times New Roman"] if rtl else \
+        ["Georgia", "Times New Roman", "Liberation Serif", "Noto Serif", "DejaVu Serif"]
+    f = QFont(next((w for w in want if w in fams), "serif"), size)
+    f.setStyleHint(QFont.Serif)
+    return f
+
+
+class _Signals(QObject):
+    gloss = Signal(str, object, str)  # request key, gloss, error
+
+
+class PageView(QGraphicsView):
+    """The page image with a box over every word. Tap = word, drag = phrase."""
+    picked = Signal(int, int)  # first and last word index (reading order)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setScene(QGraphicsScene(self))
+        self.setDragMode(QGraphicsView.NoDrag)
+        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setMouseTracking(True)
+        self.words: list[Word] = []
+        self.boxes: list[QGraphicsRectItem] = []
+        self.sel: tuple[int, int] | None = None
+        self._anchor: int | None = None
+        self._hover: int | None = None
+        self._fit = True
+
+    def set_page(self, image: Path | None, words: list[Word]):
+        sc = self.scene()
+        sc.clear()
+        self.words, self.boxes, self.sel, self._anchor, self._hover = words, [], None, None, None
+        pm = QPixmap(str(image)) if image and image.exists() else QPixmap()
+        if pm.isNull():
+            sc.addText("The page image is missing from the book's work folder.")
+        else:
+            sc.addItem(QGraphicsPixmapItem(pm))
+            sc.setSceneRect(QRectF(pm.rect()))
+        for w in words:
+            x0, y0, x1, y1 = w.box
+            r = QGraphicsRectItem(x0, y0 - 2, x1 - x0, y1 - y0 + 4)
+            r.setPen(QPen(Qt.NoPen))
+            r.setBrush(QBrush(Qt.transparent))
+            r.setData(0, w.i)
+            sc.addItem(r)
+            self.boxes.append(r)
+        self._fit = True
+        self.fit()
+
+    def fit(self):
+        if self.scene().sceneRect().width() > 0:
+            self.fitInView(self.scene().sceneRect(), Qt.KeepAspectRatio)
+
+    def zoom(self, f: float):
+        self._fit = False
+        self.scale(f, f)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self._fit:
+            self.fit()
+
+    def wheelEvent(self, e):
+        if e.modifiers() & Qt.ControlModifier:
+            self.zoom(1.15 if e.angleDelta().y() > 0 else 1 / 1.15)
+        else:
+            super().wheelEvent(e)
+
+    def _word_at(self, pos) -> int | None:
+        from ..learn import word_at
+        p = self.mapToScene(pos)
+        w = word_at(self.words, p.x(), p.y(), slack=max(3, int(4 / max(self.transform().m11(), 0.05))))
+        return w.i if w else None
+
+    def _paint(self):
+        lo, hi = sorted(self.sel) if self.sel else (-1, -2)
+        for k, r in enumerate(self.boxes):
+            col = SEL if lo <= k <= hi else (HOVER if k == self._hover else None)
+            r.setBrush(QBrush(col) if col else QBrush(Qt.transparent))
+
+    def select(self, a: int, b: int, emit: bool = True):
+        self.sel = (a, b)
+        self._paint()
+        if emit:
+            self.picked.emit(*sorted((a, b)))
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            i = self._word_at(e.position().toPoint())
+            self._anchor = i
+            if i is not None:
+                self.sel = (i, i)
+                self._paint()
+                return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        i = self._word_at(e.position().toPoint())
+        if self._anchor is not None and e.buttons() & Qt.LeftButton:
+            if i is not None:
+                self.sel = (self._anchor, i)
+        elif i != self._hover:
+            self._hover = i
+            self.viewport().setCursor(Qt.PointingHandCursor if i is not None else Qt.ArrowCursor)
+        self._paint()
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self._anchor is not None and self.sel:
+            self._anchor = None
+            self.picked.emit(*sorted(self.sel))
+            return
+        self._anchor = None
+        super().mouseReleaseEvent(e)
+
+
+class TextView(QTextBrowser):
+    """The page's text, paragraph by paragraph, in a book face. Click a word
+    or select a phrase."""
+    picked = Signal(str, str)  # text, paragraph id
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setOpenLinks(False)
+        self.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+        self.pids: list[str] = []
+
+    def set_paragraphs(self, paras: list[dict], rtl: bool):
+        doc = QTextDocument(self)
+        doc.setDefaultFont(book_font(rtl, 18))
+        opt = doc.defaultTextOption()
+        opt.setTextDirection(Qt.RightToLeft if rtl else Qt.LeftToRight)
+        opt.setAlignment(Qt.AlignRight if rtl else Qt.AlignLeft)
+        doc.setDefaultTextOption(opt)
+        cur = QTextCursor(doc)
+        self.pids = []
+        for k, p in enumerate(paras):
+            if k:
+                cur.insertBlock()
+            fmt = cur.blockFormat()
+            fmt.setBottomMargin(12)
+            prtl = is_rtl(p["source"])
+            fmt.setLayoutDirection(Qt.RightToLeft if prtl else Qt.LeftToRight)
+            fmt.setAlignment(Qt.AlignRight if prtl else Qt.AlignLeft)
+            cur.setBlockFormat(fmt)
+            cf = cur.charFormat()
+            cf.setFontWeight(QFont.Bold if p.get("heading") else QFont.Normal)
+            cur.setCharFormat(cf)
+            cur.insertText(p["source"])
+            self.pids.append(p["id"])
+        self.setDocument(doc)
+
+    def mouseReleaseEvent(self, e):
+        super().mouseReleaseEvent(e)
+        if e.button() != Qt.LeftButton:
+            return
+        cur = self.textCursor()
+        if not cur.hasSelection():
+            cur = self.cursorForPosition(e.position().toPoint())
+            cur.select(QTextCursor.WordUnderCursor)
+            self.setTextCursor(cur)
+        text = cur.selectedText().replace(" ", " ").strip()
+        if text:
+            b = self.document().findBlock(cur.selectionStart()).blockNumber()
+            self.picked.emit(text, self.pids[b] if 0 <= b < len(self.pids) else "")
+
+
+class LearnWindow(QMainWindow):
+    """Read the original; the side panel translates what you pick."""
+
+    def __init__(self, work: Path, title: str, src: str, tgt: str, provider_factory=None,
+                 provider_name: str = "", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Learn: {title}")
+        self.resize(1300, 860)
+        self.book = LearnBook(work, src, tgt)
+        self.make_provider = provider_factory
+        self.provider_name = provider_name
+        self.sig = _Signals()
+        self.sig.gloss.connect(self._got_gloss)
+        self.cur: dict | None = None  # what the panel shows: text, stem, pid
+        self._pending: set[str] = set()
+
+        bar = QHBoxLayout()
+        self.prev = QPushButton("◀")
+        self.next = QPushButton("▶")
+        self.pages = QComboBox()
+        for s in self.book.stems:
+            self.pages.addItem(s + ("" if self.book.translated(s) else "  (not translated)"), s)
+        self.mode = QComboBox()
+        self.mode.addItems(["Page (as printed)", "Text"])
+        zin, zout, zfit = QPushButton("+"), QPushButton("−"), QPushButton("Fit")
+        self.prev.clicked.connect(lambda: self.pages.setCurrentIndex(max(0, self.pages.currentIndex() - 1)))
+        self.next.clicked.connect(lambda: self.pages.setCurrentIndex(
+            min(self.pages.count() - 1, self.pages.currentIndex() + 1)))
+        hint = QLabel("Tap a word, or drag across a phrase.")
+        hint.setStyleSheet("color: #666")
+        for w in (self.prev, self.pages, self.next, QLabel("  View"), self.mode, zout, zin, zfit):
+            bar.addWidget(w)
+        bar.addStretch(1)
+        bar.addWidget(hint)
+
+        self.page_view = PageView()
+        self.text_view = TextView()
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.page_view)
+        self.stack.addWidget(self.text_view)
+        zin.clicked.connect(lambda: self.page_view.zoom(1.25))
+        zout.clicked.connect(lambda: self.page_view.zoom(0.8))
+        zfit.clicked.connect(lambda: (setattr(self.page_view, "_fit", True), self.page_view.fit()))
+        self.mode.currentIndexChanged.connect(self.stack.setCurrentIndex)
+
+        side = QWidget()
+        sv = QVBoxLayout(side)
+        self.panel = QTextBrowser()
+        self.panel.setOpenLinks(False)
+        self.ask_btn = QPushButton("Explain with the translator")
+        self.ask_btn.clicked.connect(lambda: self.ask(force=True))
+        self.auto = QCheckBox("Look up words automatically")
+        self.auto.setChecked(self.can_ask())
+        self.auto.setEnabled(self.can_ask())
+        sv.addWidget(self.panel, 1)
+        sv.addWidget(self.ask_btn)
+        sv.addWidget(self.auto)
+
+        split = QSplitter()
+        split.addWidget(self.stack)
+        split.addWidget(side)
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 1)
+        split.setSizes([900, 400])
+        central = QWidget()
+        cv = QVBoxLayout(central)
+        cv.addLayout(bar)
+        cv.addWidget(split, 1)
+        self.setCentralWidget(central)
+
+        self.page_view.picked.connect(self.picked_words)
+        self.text_view.picked.connect(self.picked_text)
+        self.pages.currentIndexChanged.connect(self.show_page)
+        self._intro()
+        if self.book.stems:
+            first = next((k for k, s in enumerate(self.book.stems) if self.book.translated(s)), 0)
+            self.pages.setCurrentIndex(first)
+            self.show_page()
+
+    # --- pages ----------------------------------------------------------------
+    @property
+    def stem(self) -> str:
+        return self.pages.currentData() or ""
+
+    def show_page(self, *_):
+        s = self.stem
+        if not s:
+            return
+        self.page_view.set_page(self.book.image(s), self.book.words(s))
+        paras = self.book.paragraphs(s)
+        self.text_view.set_paragraphs(paras, is_rtl(" ".join(p["source"] for p in paras)))
+        self.prev.setEnabled(self.pages.currentIndex() > 0)
+        self.next.setEnabled(self.pages.currentIndex() < self.pages.count() - 1)
+        self.cur = None
+        self._intro()
+
+    def _intro(self):
+        self.ask_btn.setEnabled(False)
+        msg = ("<p style='color:#555'>Tap a word on the page to see what it means here. Drag across "
+               "several words for a phrase. The paragraph's translation is shown under it.</p>")
+        if not self.can_ask():
+            msg += ("<p style='color:#555'>To have single words and phrases explained, choose an API "
+                    "key or a local model under Settings → Translator. With “Claude or ChatGPT app” "
+                    "or “By hand”, you see the book's glossary and the paragraph's translation.</p>")
+        self.panel.setHtml(msg)
+
+    # --- picking --------------------------------------------------------------
+    def picked_words(self, a: int, b: int):
+        ws = phrase(self.page_view.words, a, b)
+        if not ws:
+            return
+        if len(ws) < abs(b - a) + 1:
+            self.page_view.select(ws[0].i, ws[-1].i, emit=False)
+        self.show_selection(" ".join(w.text for w in ws), ws[0].para)
+
+    def picked_text(self, text: str, pid: str):
+        words = text.split()
+        if len(words) > 40:
+            text = " ".join(words[:40])
+        self.show_selection(text, pid)
+
+    def show_selection(self, text: str, pid: str):
+        text = text.strip(" \t.,;:!?\"'()[]") or text
+        self.cur = {"text": text, "stem": self.stem, "pid": pid}
+        self.render_panel()
+        if self.book.cached_gloss(text, self.stem, pid) is None and self.can_ask() and self.auto.isChecked():
+            self.ask()
+
+    # --- panel ----------------------------------------------------------------
+    def render_panel(self, error: str = ""):
+        c = self.cur
+        if not c:
+            return
+        rtl = is_rtl(c["text"])
+        para = self.book.paragraph(c["stem"], c["pid"]) if c["pid"] else None
+        gloss = self.book.cached_gloss(c["text"], c["stem"], c["pid"])
+        key = LearnBook.gloss_key(c["text"], c["stem"], c["pid"])
+        fam = book_font(rtl).family()
+        out = [f"<div dir='{'rtl' if rtl else 'ltr'}' style=\"font-family:'{fam}'; font-size:26px\">"
+               f"{html.escape(c['text'])}</div>"]
+        if gloss:
+            out.append(f"<p style='font-size:20px'><b>{markup_html(gloss['translation'])}</b></p>")
+            if gloss.get("base_form"):
+                out.append(f"<p style='color:#555'>Dictionary form: {html.escape(gloss['base_form'])}</p>")
+            if gloss.get("note"):
+                out.append(f"<p style='color:#555'>{markup_html(gloss['note'])}</p>")
+        elif key in self._pending:
+            out.append("<p style='color:#777'>Looking it up…</p>")
+        elif error:
+            out.append(f"<p style='color:#b00'>Could not look it up: {html.escape(error)}</p>")
+        hits = self.book.glossary_hits(c["text"])
+        if hits:
+            out.append("<p><b>In this book's glossary</b></p><ul>")
+            for h in hits:
+                note = f" <span style='color:#666'>({html.escape(h['note'])})</span>" if h.get("note") else ""
+                out.append(f"<li>{html.escape(h['source'])} → <b>{html.escape(h['target'])}</b>{note}</li>")
+            out.append("</ul>")
+        if para:
+            tr = para["translation"]
+            tdir = "rtl" if is_rtl(tr) else "ltr"
+            out.append("<hr><p><b>This paragraph</b></p>")
+            if para["keep"]:
+                out.append("<p style='color:#666'>Printed in the translation's language already.</p>")
+            elif tr:
+                out.append(f"<div dir='{tdir}' style='font-size:15px'>"
+                           f"{highlight(tr, (gloss or {}).get('match', ''))}</div>")
+            else:
+                out.append("<p style='color:#666'>This paragraph has not been translated yet.</p>")
+        self.panel.setHtml("".join(out))
+        self.ask_btn.setEnabled(self.can_ask() and key not in self._pending)
+        self.ask_btn.setText("Explain again with the translator" if gloss else "Explain with the translator")
+
+    # --- the model (text only) ------------------------------------------------
+    def can_ask(self) -> bool:
+        return self.make_provider is not None and self.provider_name not in ("", "manual", "mcp")
+
+    def ask(self, force: bool = False):
+        c = self.cur
+        if not c or not self.can_ask():
+            return
+        key = LearnBook.gloss_key(c["text"], c["stem"], c["pid"])
+        if key in self._pending or (not force and self.book.cached_gloss(c["text"], c["stem"], c["pid"])):
+            return
+        self._pending.add(key)
+        self.render_panel()
+        text, stem, pid = c["text"], c["stem"], c["pid"]
+
+        def work():
+            try:
+                g = self.book.ask(self.make_provider(), text, stem, pid)
+                self.sig.gloss.emit(key, g, "")
+            except Exception as e:  # shown in the panel
+                self.sig.gloss.emit(key, None, f"{type(e).__name__}: {e}")
+        threading.Thread(target=work, daemon=True).start()
+
+    def _got_gloss(self, key: str, gloss, err: str):
+        self._pending.discard(key)
+        c = self.cur
+        if c and LearnBook.gloss_key(c["text"], c["stem"], c["pid"]) == key:
+            self.render_panel(error=err)
