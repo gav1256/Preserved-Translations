@@ -20,6 +20,13 @@ missing): Mac `brew install tesseract tesseract-lang`; Windows, the installer
 from <https://github.com/UB-Mannheim/tesseract/wiki> with Hebrew ticked. If it
 lives somewhere unusual, set its path in Settings → Folders.
 
+**Running from source on Windows** (no git needed):
+`powershell -ExecutionPolicy Bypass -File packaging\windows-source-update.ps1`
+downloads this repo and sefer-scanner as zips, sets up `.venv`, and adds what
+the packaged build bundles: FriBiDi (from MSYS2, copied to
+`preserved_translations\lib\fribidi.dll`) and the Noto Serif Hebrew fonts (in
+`preserved_translations\fonts\`). Run it again to update; it keeps both.
+
 ## Using it
 
 1. **Import book…** (or drop files on the window): a Sefer Scanner `.zip`, a
@@ -89,6 +96,15 @@ page's translation back. Our app then renders the PDF.
 * **ChatGPT desktop app**: add a STDIO MCP server with the command the app
   shows (Settings → MCP servers). OpenAI's pages differ on which plans allow
   custom MCP tools in chats; try it on yours.
+* **Google Antigravity / Gemini CLI** (Google AI plan): add the server to
+  `%USERPROFILE%\.gemini\config\mcp_config.json` (Antigravity) or
+  `%USERPROFILE%\.gemini\settings.json` (Gemini CLI), then restart and ask
+  *"Translate the book <title> with Preserved Translations."*
+  ```json
+  {"mcpServers": {"preserved-translations": {
+    "command": "C:\\path\\to\\Preserved-Translations\\.venv\\Scripts\\python.exe",
+    "args": ["-m", "preserved_translations", "mcp"]}}}
+  ```
 * **ChatGPT on the web, Grok connectors**: these only reach servers on the
   internet. `python -m preserved_translations mcp --http 8765` serves the same
   tools at a secret URL for a tunnel (e.g. Cloudflare Tunnel, or OpenAI's
