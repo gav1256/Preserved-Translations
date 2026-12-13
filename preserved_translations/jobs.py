@@ -62,10 +62,72 @@ def check_setup(tesseract: str | None = None) -> list[str]:
 def languages(book: Book) -> tuple[str, str]:
     """(source, target) language names for the pipeline."""
     info = book.info
+    from .scripts import chosen
     from .styles import get as get_style
     sty = get_style(info.get("style"))  # e.g. shiurim: Hebrew, always into English
-    src = {"he": "Hebrew", "en": "English"}.get(info.get("language", ""), sty.source or "English")
-    return src, sty.target or info.get("target") or ("English" if src == "Hebrew" else "Hebrew")
+    sc = chosen(info)  # Hebrew, Aramaic, Biblical Hebrew, Yiddish ... (scripts.py)
+    src = sc.language if sc else {"he": "Hebrew", "en": "English"}.get(info.get("language", ""),
+                                                                    sty.source or "English")
+    rtl = bool(sc) or src == "Hebrew"
+    tgt = info.get("target")
+    if rtl and tgt == "Hebrew":  # the import default; a Hebrew-letter book goes into English
+        tgt = None
+    return src, sty.target or tgt or ("English" if rtl else "Hebrew")
+
+
+def is_hebrew_letters(book: Book) -> bool:
+    """A book printed in Hebrew letters (Hebrew, Aramaic, Yiddish ...)."""
+    from .scripts import chosen
+    return bool(chosen(book.info)) or languages(book)[0] == "Hebrew"
+
+
+def detect_script(book: Book, force: bool = False) -> dict:
+    """Finds what the book is written in from a few sample pages, once
+    (book.json "script_detected"); the person's own choice ("script")
+    always wins. Only for books that may be in Hebrew letters."""
+    info = book.info
+    if not force and (info.get("script_detected") is not None or info.get("language") == "en"):
+        return {"script": info.get("script_detected") or "", "why": info.get("script_why", "")}
+    from . import scripts
+    try:
+        res = scripts.detect(book.inputs())
+    except Exception as e:  # noqa: BLE001 - reading goes on with the default
+        print(f"could not tell the book's script ({e}); reading it as {scripts.SCRIPTS[scripts.DEFAULT].label}",
+              flush=True)
+        res = {"script": scripts.DEFAULT, "why": "not detected"}
+    book.save_info(script_detected=res["script"], script_why=res["why"])
+    if res["script"]:
+        print(f"this book looks like {scripts.SCRIPTS[res['script']].label} ({res['why']}); "
+              "change it next to the book's title if it is not", flush=True)
+    return res
+
+
+def set_aside_reading(book: Book) -> Path | None:
+    """Before reading a book again with other models: move what was read
+    and translated (layout, flow, translations, rendered pages, requests and
+    answers) into work/earlier-<time>/, so nothing is lost. Returns that
+    folder, or None when nothing had been read."""
+    import time
+    w = book.work
+    names = ["layout", "translations", "out", "requests", "answers", "audit", "flow.json", "rescan.json",
+             "style_state.json"]
+    have = [w / n for n in names if (w / n).exists()]
+    if not (w / "layout").is_dir() or not any((w / "layout").glob("*.json")):
+        return None
+    dest = w / time.strftime("earlier-%Y%m%d-%H%M%S")
+    dest.mkdir()
+    for p in have:
+        shutil.move(str(p), str(dest / p.name))
+    return dest
+
+
+def ocr_options(book: Book) -> dict:
+    """The OCR models for the book's script (scripts.py)."""
+    from .scripts import chosen
+    sc = chosen(book.info)
+    if not sc:
+        return {}
+    return {"hebrew_model": sc.hebrew_model, "rashi_mode": sc.rashi, "adapt": sc.adapt}
 
 
 def english_reader() -> str:
@@ -91,6 +153,14 @@ def extract_book(book: Book, dpi: int | None = None, langs: str = "eng+heb",
     # guess fails on pages with large pictures): turn them and read again, once
     if turn_pages(book):
         out = _extract(book, dpi, langs, english_ocr)
+    v = book.info.get("vflat")
+    if v and not v.get("order_checked"):
+        # vFlat saved some right-to-left books' facing pages swapped, pair by pair
+        from . import vflat
+        swapped = vflat.fix_facing_order(book)
+        if swapped:
+            print(f"vFlat saved {len(swapped)} pairs of facing pages swapped; put them back in order", flush=True)
+        book.save_info(vflat={**book.info["vflat"], "order_checked": True})
     # the same page photographed twice: one page, read from both photos
     if merge_retakes(book):
         out = [p for p in out if p.exists()]
@@ -180,12 +250,17 @@ def turn_pages(book: Book) -> list[str]:
 
 def _extract(book: Book, dpi: int | None, langs: str, english_ocr: str | None) -> list[Path]:
     from sefer_ocr import extract as ex
+    if not (book.work / "layout").is_dir() or not any((book.work / "layout").glob("*.json")):
+        detect_script(book)
     info = book.info
     src, tgt = languages(book)
+    # the OCR reads every Hebrew-letter book as Hebrew script; the models come from its script
+    src = "Hebrew" if is_hebrew_letters(book) else src
+    opts = ocr_options(book)
     eng = english_ocr or english_reader()
     if not info.get("pages_are_single"):
         out = ex.extract(book.inputs(), book.work, dpi or min(300, info.get("dpi", 200)), langs,
-                         source=src, target=tgt, english_ocr=eng)
+                         source=src, target=tgt, english_ocr=eng, **opts)
         if info.get("text_layer"):
             from sefer_ocr.textlayer import apply_to_work
             for pdf in book.inputs():
@@ -199,12 +274,18 @@ def _extract(book: Book, dpi: int | None, langs: str, english_ocr: str | None) -
     layout_dir = book.work / "layout"
     layout_dir.mkdir(parents=True, exist_ok=True)
     keep = "heb" if tgt == "Hebrew" else ""
-    out = []
+    heb = "heb"
+    if src == "Hebrew":  # the same Hebrew and Rashi-script models as a PDF book
+        from sefer_ocr import models
+        ex.TESSDATA, heb = models.hebrew_setup(opts.get("hebrew_model", "rivok"), None)
+    out, new = [], []
     for img in book.inputs():
         lp = layout_dir / (img.stem + ".json")
         if not lp.exists():
             ex.upright(img)
-            data = ex.analyse_v3(img, langs, gutter=0, source=src, target=tgt, keep_lang=keep)  # 0 = no fold
+            data = ex.analyse_v3(img, langs, gutter=0, source=src, target=tgt, keep_lang=keep,  # 0 = no fold
+                                 rashi_mode=opts.get("rashi_mode", "auto"), heb_model=heb)
+            new.append(lp)
             data["curl"] = []
             if eng == "google":
                 from sefer_ocr import google_ocr
@@ -213,6 +294,9 @@ def _extract(book: Book, dpi: int | None, langs: str, english_ocr: str | None) -
             lp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
             print(f"extracted {img.name}: {len(data['segments'])} segments", flush=True)
         out.append(lp)
+    if new and src == "Hebrew":
+        from sefer_ocr import adapt
+        adapt.fix_square(new)  # Rashi-script letters read into square-type words
     links = ex.write_links(book.work)
     print(f"{len(links)} paragraphs run on to the next page", flush=True)
     check_pages(book, quiet=True)
@@ -317,7 +401,7 @@ def read_photo_text(photo: Path, book: Book) -> str:
     """OCR a close-up photo of one spot (shown to the person before it is used)."""
     from sefer_ocr import rescan
     src, _ = languages(book)
-    return rescan.read_closeup(Path(photo), src == "Hebrew")
+    return rescan.read_closeup(Path(photo), is_hebrew_letters(book))
 
 
 def skip_rescan(book: Book, entry: dict) -> None:
