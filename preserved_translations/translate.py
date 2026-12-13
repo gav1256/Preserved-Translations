@@ -6,6 +6,13 @@ images; this module decides what it reads and puts the answer back:
 * units: whole paragraphs, in the order a reader reads them (layout
   "paragraphs", from extractor 3). A paragraph that runs on over the page
   (work/flow.json) is sent once, whole, with the page it starts on.
+* units: requests of a few paragraphs (chunk_budget: the translation type's
+  size, smaller for local models), whole paragraphs only; a paragraph longer
+  than that goes in parts cut at sentence ends, and the parts are joined
+  again. A cut-off or malformed answer is asked again in halves, and
+  paragraphs the model left out are asked again on their own.
+* type: the translation type (styles: instructions, fixed glossary) and the
+  book's optional glossaries (styles/packs.py).
 * context: the book's profile (work/book.json: what the book is, so that a
   word with several meanings is read in this book's sense), the glossary
   (work/glossary.json: one rendering per term for the whole book, grown as
@@ -27,7 +34,7 @@ import unicodedata
 from pathlib import Path
 
 from sefer_ocr import flow
-from .prompt import PROFILE_SYSTEM, request_text, system
+from .prompt import PROFILE_SYSTEM, request_text
 from .providers import get_provider, parse_json_object
 
 BEFORE_N = 4          # translated paragraphs given as context before
@@ -115,10 +122,12 @@ def save_glossary(work: Path, terms: list[dict]) -> None:
     (work / "glossary.json").write_text(json.dumps({"terms": terms}, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
-def merge_terms(terms: list[dict], new: list, page: str) -> int:
-    """Add the model's new terms; a term already in the glossary keeps its
-    rendering (so the book stays consistent; edit glossary.json to change one)."""
-    have = {_norm(t["source"]) for t in terms}
+def merge_terms(terms: list[dict], new: list, page: str, fixed: list[dict] = ()) -> int:
+    """Add the model's new terms; a term already in the glossary (or in the
+    fixed glossary of the translation type and the book's chosen glossaries)
+    keeps its rendering, so the book stays consistent; edit glossary.json to
+    change one."""
+    have = {_norm(t["source"]) for t in [*fixed, *terms]}
     n = 0
     for t in new or []:
         if not isinstance(t, dict) or not t.get("source") or not t.get("target"):
@@ -135,7 +144,12 @@ def merge_terms(terms: list[dict], new: list, page: str) -> int:
 def relevant_terms(terms: list[dict], text: str) -> list[dict]:
     """Glossary entries whose term occurs in the text being translated."""
     t = " " + _norm(text) + " "
-    hits = [x for x in terms if (" " + _norm(x["source"]) + " ") in t]
+    hits, seen = [], set()
+    for x in terms:
+        k = _norm(x["source"])
+        if k and k not in seen and (" " + k + " ") in t:  # the first entry for a term wins
+            seen.add(k)
+            hits.append(x)
     return [{k: v for k, v in x.items() if k in ("source", "target", "note") and v} for x in hits[:GLOSSARY_MAX]]
 
 
@@ -192,32 +206,152 @@ def is_done(work: Path, stem: str) -> bool:
     return p.exists() and not json.loads(p.read_text(encoding="utf-8")).get("_partial")
 
 
+# ---------------------------------------------------------------- requests in chunks
+
+LOCAL_CHUNK = 2500    # local models: smaller requests translate better
+SENTENCE_END = re.compile(r"(?<=[.:?!׃])\s+")
+
+
+def chunk_budget(style, provider: str, chunk_chars: int | None = None) -> int:
+    """Source characters per request. A request holds whole paragraphs up to
+    this size (one paragraph longer than this goes in parts, cut at sentence
+    ends), so the model translates a few paragraphs with full attention and
+    a cut-off or dropped answer costs little to ask again."""
+    if chunk_chars:
+        return max(500, int(chunk_chars))
+    from .providers.llm import BACKENDS
+    b = BACKENDS.get(provider)
+    return min(style.chunk_chars, LOCAL_CHUNK) if b is not None and b.local else style.chunk_chars
+
+
+def split_parts(text: str, budget: int) -> list[str]:
+    """A paragraph longer than the budget, cut at sentence ends (or, failing
+    that, between words) into parts of about the budget."""
+    if len(text) <= budget:
+        return [text]
+    pieces = [s for s in SENTENCE_END.split(text) if s]
+    out, cur = [], ""
+    for s in pieces:
+        while len(s) > budget:  # one huge sentence: cut between words
+            cut = s.rfind(" ", 0, budget)
+            cut = cut if cut > budget // 3 else budget
+            if cur:
+                out.append(cur)
+                cur = ""
+            out.append(s[:cut].strip())
+            s = s[cut:].strip()
+        if cur and len(cur) + 1 + len(s) > budget:
+            out.append(cur)
+            cur = s
+        else:
+            cur = (cur + " " + s).strip()
+    if cur:
+        out.append(cur)
+    return out
+
+
+def make_chunks(items: list[dict], budget: int) -> list[list[dict]]:
+    """Group a page's paragraphs into requests of at most `budget` source
+    characters, never cutting a paragraph (long ones are already in parts).
+    "keep" paragraphs ride along with the paragraphs next to them."""
+    chunks, cur, n = [], [], 0
+    for it in items:
+        size = len(it["text"])
+        if cur and n + size > budget and any(not c.get("keep") for c in cur):
+            chunks.append(cur)
+            cur, n = [], 0
+        cur.append(it)
+        n += size
+    if cur:
+        if chunks and all(c.get("keep") for c in cur):
+            chunks[-1] += cur  # trailing kept text: context for the last request
+        else:
+            chunks.append(cur)
+    return chunks
+
+
+def _state(work: Path, style_id: str) -> dict:
+    p = work / "style_state.json"
+    try:
+        st = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        st = {}
+    if st.get("style") != style_id:
+        st = {"style": style_id, "glossed": []}
+    return st
+
+
+def _note_glosses(state: dict, style, texts) -> None:
+    """Established terms that have now appeared in the translation: from here
+    on they are written bare ("already_glossed")."""
+    blob = " ".join(texts)
+    for term in style.first_glosses:
+        if term not in state["glossed"] and re.search(r"\b" + re.escape(term) + r"\b", blob, re.I):
+            state["glossed"].append(term)
+
+
+def _apply_changes(got: dict, changes) -> int:
+    """Audit corrections: 'old' must occur exactly once in that paragraph."""
+    n = 0
+    for c in changes or []:
+        if not isinstance(c, dict):
+            continue
+        pid, old, new = c.get("id"), c.get("old"), c.get("new")
+        cur = got.get(pid)
+        if not isinstance(cur, str) or not isinstance(old, str) or not isinstance(new, str) or not old:
+            continue
+        if cur.count(old) == 1:
+            got[pid] = cur.replace(old, new)
+            n += 1
+    return n
+
+
 # ---------------------------------------------------------------- main loop
 
 def translate(work: Path, provider: str = "anthropic", src: str | None = None, tgt: str = "Hebrew",
-              notes: str = "", **kw) -> list[str]:
+              notes: str = "", style: str | None = None, glossaries=(), chunk_chars: int | None = None,
+              edit_pass: bool = False, audit_pass: bool = False, **kw) -> list[str]:
     """Translate every page that has no finished translation yet, in book
     order. Returns the pages still missing (e.g. with the manual provider,
-    the page whose answer is awaited and everything after it)."""
+    the page whose answer is awaited and everything after it).
+
+    style: translation type (styles.STYLES); glossaries: optional per-book
+    glossaries (styles.packs); chunk_chars: source characters per request
+    (default: the type's size, smaller for local models); edit_pass /
+    audit_pass: a second request per chunk that edits the draft against the
+    source / checks it and applies minimal corrections (API back-ends)."""
+    from . import styles
+    from .styles import packs
+    sty = styles.get(style)
     pages = load_pages(work)
     if not pages:
         return []
     src = src or kw.pop("source", None) or pages[0][1].get("source") or "English"
-    tgt = kw.pop("target", None) or tgt
+    tgt = sty.target or kw.pop("target", None) or tgt
+    kw.pop("target", None)
     if provider == "manual":
         kw = {"work": work}
     else:
         kw.pop("tgt", None)
         kw.pop("src", None)
     p = get_provider(provider, **kw)
+    manual = provider == "manual"
     (work / "translations").mkdir(parents=True, exist_ok=True)
+    nxt_marker = work / "requests" / "next.json"
+    if manual and nxt_marker.exists():
+        nxt_marker.unlink()
     links = load_links(work, pages)
     byname = {stem: lay for stem, lay in pages}
     pmap = {(stem, para["id"]): para for stem, lay in pages for para in lay["paragraphs"]}
     continued = set(links.values())  # paragraphs that are the rest of one before
     profile = book_profile(work, p, pages, src, tgt, notes)
+    pack_terms, rules = packs.load(glossaries)
+    book_ctx = dict(profile, house_rules=rules) if rules else profile
+    fixed = list(pack_terms) + list(sty.glossary)  # a book's own glossary wins over the type's
     terms = load_glossary(work)
-    sys_prompt = system(src, tgt)
+    budget = chunk_budget(sty, provider, chunk_chars)
+    state = _state(work, sty.id)
+    sys_prompt = sty.system(src, tgt)
     before: list[dict] = []
     missing = []
 
@@ -228,6 +362,75 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             s, q = links[f"{out[-1][0]}/{out[-1][1]}"].split("/")
             out.append((s, q))
         return out
+
+    def payload(items, after):
+        text = " ".join(i["text"] for i in items)
+        pl = {"book": book_ctx, "glossary": relevant_terms(fixed + terms, text)}
+        if sty.first_glosses:
+            pl["already_glossed"] = list(state["glossed"])
+        pl.update(before=before, paragraphs=[{k: v for k, v in i.items() if not k.startswith("_")} for i in items],
+                  after=after)
+        return pl
+
+    def ask(items, after, stem, retry=True) -> dict:
+        """API back-ends: translations of these items by id. A reply that is
+        cut off or not JSON is asked again in two halves; ids the model left
+        out are asked again once on their own."""
+        try:
+            ans = parse_json_object(p.complete(sys_prompt, request_text(payload(items, after))))
+        except (ValueError, RuntimeError) as e:
+            if sum(not i.get("keep") for i in items) <= 1:
+                raise
+            print(f"  {stem}: {e}; asking again in smaller pieces", flush=True)
+            h = len(items) // 2
+            got = ask(items[:h], [{"role": i["role"], "text": i["text"][:AFTER_CHARS]} for i in items[h:h + 2]]
+                      + after, stem, retry)
+            got.update(ask(items[h:], after, stem, retry))
+            return got
+        got = ans.get("translations", ans) if isinstance(ans, dict) else {}
+        got = {k: v if isinstance(v, str) else str(v) for k, v in got.items()} if isinstance(got, dict) else {}
+        if isinstance(ans, dict) and merge_terms(terms, ans.get("terms", []), stem.split("~")[0], fixed):
+            save_glossary(work, terms)
+        lost = [i for i in items if not i.get("keep") and i["id"] not in got]
+        if lost and retry:
+            print(f"  {stem}: {len(lost)} paragraphs did not come back; asking for them again", flush=True)
+            got.update(ask(lost, after, stem, retry=False))
+        return got
+
+    def second_passes(items, after, got, name):
+        todo = [i for i in items if not i.get("keep") and i["id"] in got]
+        if not todo:
+            return
+        if edit_pass:
+            pl = payload(items, after)
+            pl["draft"] = {i["id"]: got[i["id"]] for i in todo}
+            try:
+                ans = parse_json_object(p.complete(sty.editor_system(src, tgt), request_text(pl)))
+                ed = ans.get("translations", {}) if isinstance(ans, dict) else {}
+                n = 0
+                for i in todo:
+                    v = ed.get(i["id"])
+                    if isinstance(v, str) and v.strip() and v != got[i["id"]]:
+                        got[i["id"]] = v
+                        n += 1
+                print(f"  {name}: editor changed {n} of {len(todo)} paragraphs", flush=True)
+            except Exception as e:  # noqa: BLE001 - the draft stands
+                print(f"  {name}: editor pass skipped ({e})", flush=True)
+        if audit_pass:
+            pl = {"book": book_ctx, "glossary": relevant_terms(fixed + terms, " ".join(i["text"] for i in todo)),
+                  "review": [{"id": i["id"], "source": i["text"], "english": got[i["id"]]} for i in todo],
+                  "context_only": before[-2:]}
+            try:
+                ans = parse_json_object(p.complete(sty.audit_system(src, tgt), request_text(pl)))
+                n = _apply_changes(got, ans.get("changes"))
+                adir = work / "audit"
+                adir.mkdir(exist_ok=True)
+                (adir / f"{name}.json").write_text(json.dumps(ans, ensure_ascii=False, indent=1), encoding="utf-8")
+                amb = len(ans.get("ambiguities") or [])
+                print(f"  {name}: checker made {n} corrections" + (f", noted {amb} doubts (work/audit)" if amb else ""),
+                      flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"  {name}: check skipped ({e})", flush=True)
 
     for k, (stem, lay) in enumerate(pages):
         if is_done(work, stem):
@@ -244,7 +447,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
         if missing:  # translate in order: a later page needs the earlier ones as context
             missing.append(stem)
             continue
-        units, req_paras, src_text = [], [], []
+        units, items = [], []
         for para in lay["paragraphs"]:
             if f"{stem}/{para['id']}" in continued:
                 continue  # its translation came with the page before
@@ -255,20 +458,25 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             text = " ".join(para_text(byname[s], pmap[(s, q)]) for s, q in ch).strip()
             if not text:
                 continue
-            item = {"id": para["id"], "role": role_of(lay, para), "text": text}
+            base = {"role": role_of(lay, para)}
             if len(ch) > 1:
-                item["runs_onto_next_page"] = True
+                base["runs_onto_next_page"] = True
             if kind == "keep":
-                item["keep"] = True
-            req_paras.append(item)
-            src_text.append(text)
-            if kind != "keep":
-                units.append((para["id"], ch))
+                items.append({"id": para["id"], **base, "text": text, "keep": True, "_pid": para["id"]})
+                continue
+            parts = split_parts(text, budget)
+            for j, part in enumerate(parts):
+                it = {"id": para["id"] if len(parts) == 1 else f"{para['id']}~{j + 1}", **base, "text": part,
+                      "_pid": para["id"]}
+                if len(parts) > 1:
+                    it["part"] = f"{j + 1} of {len(parts)}"
+                items.append(it)
+            units.append((para["id"], ch))
         if not units:
             kept = {k2: v for k2, v in _load_tr(work, stem).items() if k2 != "_partial"}
             _tr_path(work, stem).write_text(json.dumps(kept, ensure_ascii=False, indent=1), encoding="utf-8")
             continue
-        after = []
+        next_after = []
         if k + 1 < len(pages):
             nstem, nlay = pages[k + 1]
             n = 0
@@ -277,35 +485,65 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                     continue
                 t = para_text(nlay, para)
                 if t:
-                    after.append({"role": role_of(nlay, para), "text": t[:AFTER_CHARS]})
+                    next_after.append({"role": role_of(nlay, para), "text": t[:AFTER_CHARS]})
                     n += len(t)
                 if n > AFTER_CHARS:
                     break
-        payload = {"book": profile, "glossary": relevant_terms(terms, " ".join(src_text)),
-                   "before": before, "paragraphs": req_paras, "after": after}
-        user = request_text(payload)
-        if provider == "manual":
-            reply = p.complete(sys_prompt, user, name=stem)
-            if reply is None:
-                print(f"waiting for work/answers/{stem}.json (request: work/requests/{stem}.txt)")
-                missing.append(stem)
-                continue
-        else:
-            reply = p.complete(sys_prompt, user)
-        ans = parse_json_object(reply)
-        got = ans.get("translations", ans) if isinstance(ans, dict) else {}
-        added = merge_terms(terms, ans.get("terms", []) if isinstance(ans, dict) else [], stem)
-        if added:
-            save_glossary(work, terms)
+        chunks = make_chunks(items, budget)
+        page_got: dict[str, str] = {}
+        waiting = False
+        for ci, chunk in enumerate(chunks):
+            name = stem if ci == 0 else f"{stem}~{ci + 1}"
+            rest = [it for c in chunks[ci + 1:] for it in c]
+            after, n = [], 0
+            for it in rest:
+                if n > AFTER_CHARS:
+                    break
+                after.append({"role": it["role"], "text": it["text"][:AFTER_CHARS]})
+                n += len(it["text"])
+            after = after if n > AFTER_CHARS else after + next_after
+            if manual:
+                reply = p.complete(sys_prompt, request_text(payload(chunk, after)), name=name)
+                if reply is None:
+                    print(f"waiting for work/answers/{name}.json (request: work/requests/{name}.txt)")
+                    nxt_marker.write_text(json.dumps({"request": name, "page": stem}), encoding="utf-8")
+                    waiting = True
+                    break
+                ans = parse_json_object(reply)
+                got = ans.get("translations", ans) if isinstance(ans, dict) else {}
+                got = {k2: v if isinstance(v, str) else str(v) for k2, v in got.items()}
+                if isinstance(ans, dict) and merge_terms(terms, ans.get("terms", []), stem, fixed):
+                    save_glossary(work, terms)
+            else:
+                got = ask(chunk, after, name)
+                second_passes(chunk, after, got, name)
+            page_got.update(got)
+            for it in chunk:
+                if not it.get("keep") and it["id"] in got:
+                    before.append({"role": it["role"], "source": it["text"][-BEFORE_CHARS:],
+                                   "translation": got[it["id"]][-BEFORE_CHARS:]})
+            before = before[-BEFORE_N:]
+            if sty.first_glosses:
+                _note_glosses(state, sty, got.values())
+                (work / "style_state.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+            if len(chunks) > 1:
+                print(f"  {stem}: request {ci + 1} of {len(chunks)} done", flush=True)
+        if waiting:
+            missing.append(stem)
+            continue
+        # a paragraph sent in parts: join its parts' translations
+        for pid, _ in units:
+            parts = [it["id"] for it in items if it["_pid"] == pid and "part" in it]
+            if parts and all(x in page_got for x in parts):
+                page_got[pid] = " ".join(page_got[x].strip() for x in parts)
         # share each paragraph out over the boxes it is printed in
         per_page: dict[str, dict] = {}
         per_page_paras: dict[str, dict] = {}
         for pid, ch in units:
-            text = got.get(pid)
+            text = page_got.get(pid)
             if text is None:
                 print(f"  {stem}: no translation came back for {pid}")
                 continue
-            text = text if isinstance(text, str) else str(text)
             pieces = [(s, sid) for s, q in ch for sid in pmap[(s, q)]["segs"]]
             segs = [_seg_index(byname[s])[sid] for s, sid in pieces]
             parts = flow.split_text(text, [_weight(sg) for sg in segs])
@@ -314,10 +552,6 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             for s, q in ch:
                 own = [part for (s2, sid), part in zip(pieces, parts) if s2 == s and sid in pmap[(s, q)]["segs"]]
                 per_page_paras.setdefault(s, {})[q] = " ".join(own)
-            before.append({"role": role_of(lay, pmap[(stem, pid)]),
-                           "source": " ".join(para_text(byname[s], pmap[(s, q)]) for s, q in ch)[-BEFORE_CHARS:],
-                           "translation": text[-BEFORE_CHARS:]})
-        before = before[-BEFORE_N:]
         for s, tr in per_page.items():
             cur = _load_tr(work, s)
             cur.update(tr)
@@ -335,6 +569,6 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             cur = json.loads(pj.read_text(encoding="utf-8")) if pj.exists() else {}
             cur.update(pp)
             pj.write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
-        print(f"translated {stem}: {len(units)} paragraphs" + (f", {added} new glossary terms" if added else ""),
-              flush=True)
+        many = f" in {len(chunks)} requests" if len(chunks) > 1 else ""
+        print(f"translated {stem}: {len(units)} paragraphs{many}", flush=True)
     return missing

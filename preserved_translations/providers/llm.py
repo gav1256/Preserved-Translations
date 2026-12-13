@@ -38,7 +38,7 @@ BACKENDS: dict[str, Backend] = {b.name: b for b in [
     Backend("openai", "ChatGPT models (OpenAI API key)", None, "OPENAI_API_KEY", "gpt-5"),
     Backend("xai", "Grok (xAI API key)", "https://api.x.ai/v1", "XAI_API_KEY", "grok-4"),
     Backend("gemini", "Gemini (Google AI API key)", "https://generativelanguage.googleapis.com/v1beta/openai/",
-            "GEMINI_API_KEY", "gemini-2.5-pro"),
+            "GEMINI_API_KEY", "gemini-pro-latest"),
     Backend("openrouter", "OpenRouter (one key, many models)", "https://openrouter.ai/api/v1",
             "OPENROUTER_API_KEY", "openrouter/auto"),
     Backend("ollama", "Local model: Ollama", "http://localhost:11434/v1", None, "qwen3:14b", local=True),
@@ -87,6 +87,8 @@ class LLM:
                 msg = stream.get_final_message()
             if msg.stop_reason == "refusal":
                 raise RuntimeError("the model declined this page")
+            if msg.stop_reason == "max_tokens":
+                raise RuntimeError("the reply was cut off (too long)")
             return "".join(b.text for b in msg.content if b.type == "text")
         kw = {}
         if json_reply and not self.b.local:
@@ -95,6 +97,8 @@ class LLM:
             model=self.model,
             messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
             **kw)
+        if r.choices[0].finish_reason == "length":
+            raise RuntimeError("the reply was cut off (too long)")
         return r.choices[0].message.content or ""
 
     def read_image(self, png: bytes, prompt: str) -> str:

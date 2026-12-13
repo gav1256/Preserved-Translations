@@ -15,4 +15,6 @@ class OpenAIProvider:
             response_format={"type": "json_object"},
             messages=[{"role": "system", "content": system},
                       {"role": "user", "content": user}])
+        if r.choices[0].finish_reason == "length":
+            raise RuntimeError("the reply was cut off (too long)")
         return r.choices[0].message.content
