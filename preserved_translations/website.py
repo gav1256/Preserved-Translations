@@ -74,6 +74,18 @@ def _page_label(i: int, stem: str) -> str:
     return str(i + 1)
 
 
+def _cover(src: Path, dst: Path, page: dict) -> None:
+    """The library's picture of a book: the first book page of its first photo."""
+    if _fresh(dst, src):
+        return
+    a, b = page["cuts"][0]
+    with Image.open(src) as im:
+        k = im.width / page["w"]
+        im = im.convert("RGB").crop((int(a * k), 0, int(b * k), im.height))
+        im.thumbnail((THUMB_SIDE, THUMB_SIDE), Image.LANCZOS)
+        im.save(dst, "JPEG", quality=JPEG_QUALITY)
+
+
 def _book_pages(lay: dict, img: Path, width: int) -> list[list[int]]:
     """x ranges of the book pages in the photo (two for a spread), as the
     facing edition cuts them."""
@@ -159,8 +171,7 @@ def export_book(work: Path, dest: Path, title: str, book_id: str, src: str = "",
     for p in pages:
         if not p["tr"]:
             (dest / "img" / f"{p['stem']}.t.jpg").unlink(missing_ok=True)
-    thumb = dest / "cover.jpg"
-    _save_image(dest / "img" / f"{pages[0]['stem']}.o.jpg", thumb, THUMB_SIDE)
+    _cover(dest / "img" / f"{pages[0]['stem']}.o.jpg", dest / "cover.jpg", pages[0])
     n_tr = sum(1 for p in pages if p["translated"])
     log(f"✓ {title}: {len(pages)} pages, {n_tr} translated")
     return {"id": book_id, "title": title, "src": lb.src, "tgt": lb.tgt, "pages": len(pages),

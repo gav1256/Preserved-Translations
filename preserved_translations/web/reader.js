@@ -1,4 +1,4 @@
-/* Preserved Translations: the book reader.
+/* Daflingo: the book reader (Preserved Translations).
  *
  * Data comes in .js files that call PT.book / PT.page / PT.search (so the
  * site works straight from the disk, where a page may not fetch its own files). Nothing
@@ -116,7 +116,7 @@
   // ---------------------------------------------------------------- start
   function start() {
     stage = $("stage"); panel = $("panel"); body = $("panelbody");
-    document.title = B.title;
+    document.title = B.title + " · Daflingo";
     $("title").textContent = B.title;
     $("title").dir = "auto";
     $("pagecount").textContent = "of " + B.pages.length;

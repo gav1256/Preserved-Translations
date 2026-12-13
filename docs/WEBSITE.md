@@ -1,6 +1,6 @@
-# Reading website
+# Reading website (Daflingo)
 
-Read your scanned and translated books in a web browser, on a computer, tablet
+The reading website is called **Daflingo**. Read your scanned and translated books in a web browser, on a computer, tablet
 or phone.
 
 * Desktop app: **Website** (makes the site for every book in the library and

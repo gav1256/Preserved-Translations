@@ -17,3 +17,5 @@ footer { padding: 0 28px 28px; color: var(--muted); font-size: 13px; }
   :root { --ink: #ece7dd; --muted: #a39b8e; --paper: #1b1a18; --card: #26241f; --line: #3a362f; }
   #filter { background: #26241f; color: var(--ink); }
 }
+.brand { color: var(--accent); }
+h1 .sub { font: 400 18px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--muted); margin-left: 8px; }
