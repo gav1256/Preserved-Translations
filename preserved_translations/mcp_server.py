@@ -33,7 +33,9 @@ repeat get_next_page / save_page until no page is left -> render_book.
 Pages come in reading order with the context of the pages before, so
 translate them one at a time, in order. Follow the instructions in each
 request exactly, and save each page as soon as it is translated. Tell the
-user the PDF path at the end."""
+user the PDF path at the end. After read_pages, tell the user which photos
+pages_to_rescan asks for (missing, blurred or cut-off pages), by image number
+and printed page; they may not be able to rescan, so carry on translating."""
 
 
 def build(library: Library | None = None, remote: bool = False) -> _Server:
@@ -60,6 +62,29 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
     if not remote:
         server.tool()(import_book)
 
+    def replace_page(book_id: str, page_key: str, photo_path: str) -> str:
+        """Put a new photo (an image or a one-page PDF on this computer) in
+        place of a page named in pages_to_rescan (its "key"), and read it."""
+        from pathlib import Path
+        b = lib.get(book_id)
+        files = jobs.photos_from([Path(photo_path).expanduser()], b.work)
+        b.replace_page(page_key, files[0])
+        quiet(jobs.extract_book, b)
+        return pages_to_rescan(book_id)
+
+    def add_pages(book_id: str, after_key: str, photo_paths: list[str]) -> str:
+        """Add photos of missing pages (images or a PDF, in order) after the
+        page named by after_key (the "after" key in pages_to_rescan), and read them."""
+        from pathlib import Path
+        b = lib.get(book_id)
+        files = jobs.photos_from([Path(p).expanduser() for p in photo_paths], b.work)
+        b.add_pages(after_key, files)
+        quiet(jobs.extract_book, b)
+        return pages_to_rescan(book_id)
+    if not remote:
+        server.tool()(replace_page)
+        server.tool()(add_pages)
+
     @server.tool()
     def read_pages(book_id: str) -> str:
         """Run OCR and layout analysis on every page of a book that has not been
@@ -69,7 +94,22 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
             return "Cannot read pages: " + " ".join(problems)
         b = lib.get(book_id)
         quiet(jobs.extract_book, b)
-        return json.dumps(b.status(), ensure_ascii=False)
+        return json.dumps(b.status(), ensure_ascii=False) + "\n\n" + pages_to_rescan(book_id)
+
+    @server.tool()
+    def pages_to_rescan(book_id: str) -> str:
+        """Photos the person should take again, if they still have the book:
+        pages missing by the printed page numbers, pages out of order or sent
+        twice, and pages that read badly (blurred, glare, text cut off at the
+        edge, low OCR confidence). Each names the upload image number, the
+        file, and the book's printed page. Tell the person; do not stop the
+        translation for it."""
+        from sefer_ocr import rescan
+        b = lib.get(book_id)
+        rep = jobs.rescan_report(b)
+        if not rep.get("images"):
+            return "This book has not been read yet: call read_pages first."
+        return rescan.summary(rep) + ("\n\n" + json.dumps(rep["rescan"], ensure_ascii=False) if rep["rescan"] else "")
 
     @server.tool()
     def get_next_page(book_id: str) -> str:

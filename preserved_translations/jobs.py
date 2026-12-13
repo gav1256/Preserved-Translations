@@ -84,6 +84,44 @@ def extract_book(book: Book, dpi: int | None = None, langs: str = "eng+heb",
     Pages from Sefer Scanner are already flat single pages, so they are not
     split at a fold or dewarped again. A PDF's own text layer (vFlat and
     other scanner apps) is then checked against our OCR."""
+    out = _extract(book, dpi, langs, english_ocr)
+    # photos OCR read sideways or upside down (tesseract's own orientation
+    # guess fails on pages with large pictures): turn them and read again, once
+    if turn_pages(book):
+        out = _extract(book, dpi, langs, english_ocr)
+    check_pages(book)
+    return out
+
+
+def turn_pages(book: Book) -> list[str]:
+    """Turn the page images the check found read the wrong way up, and drop
+    what was read from them. Returns their keys."""
+    from PIL import Image
+    p = book.work / "rescan.json"
+    if not p.exists():
+        return []
+    done = []
+    rep = json.loads(p.read_text(encoding="utf-8"))
+    turns: dict[str, int] = {}
+    for pg in rep.get("pages_to_check", []):
+        if pg.get("turn"):
+            turns.setdefault(pg["key"], pg["turn"])   # both pages of a spread turn together
+    for key, deg in turns.items():
+        lp = book.work / "layout" / f"{key}.json"
+        if not lp.exists():
+            continue
+        img = book.work / "pages" / json.loads(lp.read_text(encoding="utf-8")).get("image", key + ".png")
+        if not img.exists():
+            continue
+        with Image.open(img) as im:
+            im.rotate(-deg, expand=True).save(img)
+        book._forget(key)
+        print(f"turned {img.name} by {deg}° and reading it again", flush=True)
+        done.append(key)
+    return done
+
+
+def _extract(book: Book, dpi: int | None, langs: str, english_ocr: str | None) -> list[Path]:
     from sefer_ocr import extract as ex
     info = book.info
     src, tgt = languages(book)
@@ -99,6 +137,7 @@ def extract_book(book: Book, dpi: int | None = None, langs: str = "eng+heb",
                     if st["pages"]:
                         print(f"compared with the PDF's own text on {st['pages']} pages: "
                               f"{st['matched']} lines matched, {st['words_changed']} words corrected", flush=True)
+        check_pages(book, quiet=True)
         return out
     layout_dir = book.work / "layout"
     layout_dir.mkdir(parents=True, exist_ok=True)
@@ -119,7 +158,117 @@ def extract_book(book: Book, dpi: int | None = None, langs: str = "eng+heb",
         out.append(lp)
     links = ex.write_links(book.work)
     print(f"{len(links)} paragraphs run on to the next page", flush=True)
+    check_pages(book, quiet=True)
     return out
+
+
+def check_pages(book: Book, quiet: bool = False) -> dict:
+    """Which photos to take again (missing pages by the printed page
+    numbers, blurred, glare, cut off, badly read): work/rescan.json, and
+    its summary printed. Items the person chose to skip are left out."""
+    from sefer_ocr import rescan
+    report = rescan.check(book.work, upload_names=book.upload_names())
+    skip = set(book.info.get("rescan_skipped") or [])
+    report["rescan"] = [e for e in report["rescan"] if item_id(e) not in skip]
+    if not quiet:
+        print(rescan.summary(report), flush=True)
+    return report
+
+
+def item_id(entry: dict) -> str:
+    """A name for one rescan request that stays the same when the book is
+    checked again (the page keys, not the image numbers, which shift)."""
+    refs = [entry.get(k) for k in ("where", "after", "before") if entry.get(k)]
+    return entry["action"] + ":" + ",".join(r["key"] + (r.get("side") or "") for r in refs)
+
+
+def rescan_report(book: Book) -> dict:
+    """The last check of the book's pages (made by extract_book), or a new one."""
+    p = book.work / "rescan.json"
+    if not (book.work / "layout").is_dir():
+        return {"rescan": [], "images": 0, "pages": 0, "numbering": {}}
+    report = check_pages(book, quiet=True) if not p.exists() else json.loads(p.read_text(encoding="utf-8"))
+    skip = set(book.info.get("rescan_skipped") or [])
+    report["rescan"] = [e for e in report.get("rescan", []) if item_id(e) not in skip]
+    return report
+
+
+def photos_from(files: list[Path], work: Path, dpi: int = 300) -> list[Path]:
+    """Page images from what the person sent back: images as they are, a
+    PDF (a vFlat export of the pages rescanned) as one image per page."""
+    out = []
+    for f in files:
+        f = Path(f)
+        if f.suffix.lower() == ".pdf":
+            from sefer_ocr.extract import render_pdf
+            out += render_pdf(f, work / "incoming", dpi)
+        else:
+            out.append(f)
+    return out
+
+
+UNREADABLE = "UNREADABLE"
+
+
+def spot_prompt(src: str) -> str:
+    return (f"This is a small piece of a scanned page of a {src} book. Transcribe exactly the printed text "
+            "you see, line by line joined with spaces, keeping vowel points and punctuation as printed. "
+            "Do not translate, explain or guess at text that is cut off. Reply with the text only. If you "
+            f"cannot read it with confidence, reply only {UNREADABLE}.")
+
+
+def read_spots_with_ai(book: Book, backend: str, **kw) -> dict:
+    """Opt-in: an AI model reads each unclear spot (only its crop is sent).
+    Its readings go into the layout; spots it cannot read stay for the
+    person. Returns {"read": n, "left": n}."""
+    from sefer_ocr import rescan
+    from .providers.llm import LLM
+    rep = rescan_report(book)
+    spots = [e for e in rep.get("rescan", []) if e["action"] == "unclear" and e.get("crop")]
+    if not spots:
+        return {"read": 0, "left": 0}
+    llm = LLM(backend, model=kw.get("model") or None, api_key=kw.get("api_key"), base_url=kw.get("base_url"))
+    src, _ = languages(book)
+    n = 0
+    for e in spots:
+        crop = book.work / e["crop"]
+        if not crop.exists():
+            continue
+        try:
+            text = llm.read_image(crop.read_bytes(), spot_prompt(src))
+        except Exception as err:  # noqa: BLE001 - one spot failing must not stop the rest
+            print(f"AI could not read the spot on image {e['where']['image']}: {err}", flush=True)
+            continue
+        if text and UNREADABLE not in text:
+            rescan.set_text(book.work, e["where"]["key"], e["seg"], text, "ai")
+            print(f"AI read the spot on image {e['where']['image']}: {text[:80]}", flush=True)
+            n += 1
+    rep = check_pages(book, quiet=True)
+    left = sum(1 for e in rep["rescan"] if e["action"] == "unclear")
+    return {"read": n, "left": left}
+
+
+def fix_spot(book: Book, entry: dict, text: str, how: str) -> None:
+    """The person typed the text of an unclear spot (how='typed'), or sent a
+    close-up photo of it that we read (how='photo')."""
+    from sefer_ocr import rescan
+    rescan.set_text(book.work, entry["where"]["key"], entry["seg"], text, how)
+    check_pages(book, quiet=True)
+
+
+def read_photo_text(photo: Path, book: Book) -> str:
+    """OCR a close-up photo of one spot (shown to the person before it is used)."""
+    from sefer_ocr import rescan
+    src, _ = languages(book)
+    return rescan.read_closeup(Path(photo), src == "Hebrew")
+
+
+def skip_rescan(book: Book, entry: dict) -> None:
+    """The person cannot or will not rescan this: stop asking."""
+    skip = list(book.info.get("rescan_skipped") or [])
+    if item_id(entry) not in skip:
+        skip.append(item_id(entry))
+    book.save_info(rescan_skipped=skip)
 
 
 def translate_book(book: Book, provider: str, **kw) -> list[str]:

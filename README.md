@@ -65,6 +65,21 @@ or your Claude/ChatGPT desktop app through MCP. Only the extracted text is
 sent to a model, never the page image. See [docs/DESKTOP.md](docs/DESKTOP.md)
 and [docs/BOOK-PACKAGE.md](docs/BOOK-PACKAGE.md).
 
+After reading, the app lists **pages to rescan** (sefer_ocr's `rescan` check),
+each named by its upload image number and file and by the book's printed page:
+pages missing by the printed page numbers (with where they go), pages out of
+place or sent twice, and photos that read badly (blurred, glare, shadow, text
+cut off at the edge). Buttons replace a photo, add the missing pages (photos
+or a vFlat PDF), move or remove an image, or skip the request when the book
+is no longer at hand; only the pages changed are read again. Photos read
+sideways or upside down are turned and read again by themselves. An
+**unclear spot** on a page that otherwise reads well is shown as a crop, to
+type out or replace with a clear close-up photo. Optional, off by default
+(Settings, OCR tab): an AI model (Claude Opus by default) tries to read
+each unclear spot first. Only the small crop of the spot is sent, never a
+page; what it cannot read is still shown to you. The MCP server has
+`pages_to_rescan`, `replace_page` and `add_pages` too.
+
 ## Setup
 
 ```
