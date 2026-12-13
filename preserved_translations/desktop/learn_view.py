@@ -10,8 +10,9 @@ from PySide6.QtCore import QObject, QRectF, Qt, Signal
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QPen, QPixmap, QTextCursor,
                            QTextDocument)
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QGraphicsPixmapItem, QGraphicsRectItem,
-                               QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QMainWindow,
-                               QPushButton, QSplitter, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget)
+                               QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem, QMainWindow, QPushButton, QSplitter, QStackedWidget,
+                               QTextBrowser, QVBoxLayout, QWidget)
 
 from ..learn import LearnBook, Word, highlight, is_rtl, markup_html, phrase
 
@@ -118,6 +119,15 @@ class PageView(QGraphicsView):
         if emit:
             self.picked.emit(*sorted((a, b)))
 
+    def show_words(self, a: int, b: int):
+        """Mark words a..b (a search hit) and bring them into view."""
+        if not (0 <= a < len(self.boxes)):
+            return
+        b = min(b, len(self.boxes) - 1)
+        self.select(a, b, emit=False)
+        r = self.boxes[a].sceneBoundingRect().united(self.boxes[b].sceneBoundingRect())
+        self.centerOn(r.center())
+
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
             i = self._word_at(e.position().toPoint())
@@ -184,6 +194,19 @@ class TextView(QTextBrowser):
             self.pids.append(p["id"])
         self.setDocument(doc)
 
+    def show_text(self, text: str, pid: str):
+        """Select a search hit, looked for from the start of its paragraph."""
+        doc = self.document()
+        start = 0
+        if pid in self.pids:
+            start = doc.findBlockByNumber(self.pids.index(pid)).position()
+        cur = doc.find(text, start)
+        if cur.isNull():
+            cur = doc.find(text, 0)
+        if not cur.isNull():
+            self.setTextCursor(cur)
+            self.ensureCursorVisible()
+
     def mouseReleaseEvent(self, e):
         super().mouseReleaseEvent(e)
         if e.button() != Qt.LeftButton:
@@ -203,7 +226,7 @@ class LearnWindow(QMainWindow):
     """Read the original; the side panel translates what you pick."""
 
     def __init__(self, work: Path, title: str, src: str, tgt: str, provider_factory=None,
-                 provider_name: str = "", parent=None):
+                 provider_name: str = "", parent=None, find: str = ""):
         super().__init__(parent)
         self.setWindowTitle(f"Learn: {title}")
         self.resize(1300, 860)
@@ -227,12 +250,15 @@ class LearnWindow(QMainWindow):
         self.prev.clicked.connect(lambda: self.pages.setCurrentIndex(max(0, self.pages.currentIndex() - 1)))
         self.next.clicked.connect(lambda: self.pages.setCurrentIndex(
             min(self.pages.count() - 1, self.pages.currentIndex() + 1)))
-        hint = QLabel("Tap a word, or drag across a phrase.")
-        hint.setStyleSheet("color: #666")
+        self.find = QLineEdit()
+        self.find.setPlaceholderText("Find a word or phrase in the book…")
+        self.find.setClearButtonEnabled(True)
+        self.find.setMinimumWidth(260)
+        self.find.returnPressed.connect(self.do_find)
         for w in (self.prev, self.pages, self.next, QLabel("  View"), self.mode, zout, zin, zfit):
             bar.addWidget(w)
         bar.addStretch(1)
-        bar.addWidget(hint)
+        bar.addWidget(self.find)
 
         self.page_view = PageView()
         self.text_view = TextView()
@@ -253,7 +279,24 @@ class LearnWindow(QMainWindow):
         self.auto = QCheckBox("Look up words automatically")
         self.auto.setChecked(self.can_ask())
         self.auto.setEnabled(self.can_ask())
-        sv.addWidget(self.panel, 1)
+        self.found_lbl = QLabel()
+        self.found = QListWidget()
+        self.found.setWordWrap(True)
+        self.found.currentItemChanged.connect(self.go_to_hit)
+        self.found_box = QWidget()
+        fv = QVBoxLayout(self.found_box)
+        fv.setContentsMargins(0, 0, 0, 0)
+        fv.addWidget(self.found_lbl)
+        fv.addWidget(self.found, 1)
+        self.found_box.hide()
+        vs = QSplitter(Qt.Vertical)
+        vs.addWidget(self.panel)
+        vs.addWidget(self.found_box)
+        vs.setSizes([500, 300])
+        tip = QLabel("Tap a word, or drag across a phrase.")
+        tip.setStyleSheet("color: #666")
+        sv.addWidget(tip)
+        sv.addWidget(vs, 1)
         sv.addWidget(self.ask_btn)
         sv.addWidget(self.auto)
 
@@ -277,6 +320,14 @@ class LearnWindow(QMainWindow):
             first = next((k for k, s in enumerate(self.book.stems) if self.book.translated(s)), 0)
             self.pages.setCurrentIndex(first)
             self.show_page()
+        if find:
+            self.find_text(find)
+
+    def find_text(self, q: str):
+        """Search the book (also called from the main window)."""
+        self.find.setText(q)
+        self._last_q = None
+        self.do_find()
 
     # --- pages ----------------------------------------------------------------
     @property
@@ -305,12 +356,55 @@ class LearnWindow(QMainWindow):
                     "or “By hand”, you see the book's glossary and the paragraph's translation.</p>")
         self.panel.setHtml(msg)
 
+    # --- search ---------------------------------------------------------------
+    def do_find(self):
+        q = self.find.text().strip()
+        if not q:
+            self.found_box.hide()
+            return
+        if q == getattr(self, "_last_q", None) and self.found.count():
+            # Enter again: the next match
+            self.found.setCurrentRow((self.found.currentRow() + 1) % self.found.count())
+            return
+        self._last_q = q
+        hits = self.book.search(q)
+        self.found.blockSignals(True)
+        self.found.clear()
+        for h in hits:
+            rtl = is_rtl(h["text"])
+            snip = f"{h['before']} «{h['text']}» {h['after']}".strip()
+            it = QListWidgetItem(f"{h['stem']}:  {snip}")
+            it.setData(Qt.UserRole, h)
+            if rtl:
+                it.setTextAlignment(Qt.AlignRight)
+            self.found.addItem(it)
+        self.found.blockSignals(False)
+        n = len(hits)
+        self.found_lbl.setText(f"<b>{n}{'+' if n >= 500 else ''} place{'s' if n != 1 else ''}</b> with "
+                               f"“{html.escape(q)}”" + ("" if n else ": not in the book's text"))
+        self.found_box.show()
+        if hits:
+            self.found.setCurrentRow(0)
+
+    def go_to_hit(self, item, *_):
+        if item is None:
+            return
+        h = item.data(Qt.UserRole)
+        k = self.pages.findData(h["stem"])
+        if k >= 0 and k != self.pages.currentIndex():
+            self.pages.setCurrentIndex(k)  # loads the page
+        self.page_view.show_words(h["first"], h["last"])
+        ws = self.page_view.words
+        if 0 <= h["first"] < len(ws):
+            self.text_view.show_text(h["text"], ws[h["first"]].para)
+        self.picked_words(h["first"], h["last"], mark=False)
+
     # --- picking --------------------------------------------------------------
-    def picked_words(self, a: int, b: int):
+    def picked_words(self, a: int, b: int, mark: bool = True):
         ws = phrase(self.page_view.words, a, b)
         if not ws:
             return
-        if len(ws) < abs(b - a) + 1:
+        if mark and len(ws) < abs(b - a) + 1:
             self.page_view.select(ws[0].i, ws[-1].i, emit=False)
         self.show_selection(" ".join(w.text for w in ws), ws[0].para)
 

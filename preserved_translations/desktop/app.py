@@ -281,6 +281,13 @@ class Main(QMainWindow):
         row.addWidget(QLabel("Translate into"))
         row.addWidget(self.target)
         row.addStretch(1)
+        self.find = QLineEdit()
+        self.find.setPlaceholderText("Find a word or phrase in this book…")
+        self.find.setClearButtonEnabled(True)
+        self.find.setMinimumWidth(240)
+        self.find.setToolTip("Searches the text read from the pages (OCR) and opens the page where it is.")
+        self.find.returnPressed.connect(self.find_in_book)
+        row.addWidget(self.find)
         row.addWidget(self.backend_lbl)
         sett = QPushButton("Settings…")
         sett.clicked.connect(self.open_settings)
@@ -293,7 +300,7 @@ class Main(QMainWindow):
         self.b_open = QPushButton("Open PDF")
         self.b_learn = QPushButton("Learn")
         self.b_learn.setToolTip("Read the book in its own language; tap a word or select a phrase to see "
-                                "its translation beside the page.")
+                                "its translation beside the page. Search the book's text there too.")
         self.b_folder = QPushButton("Show files")
         self.b_del = QPushButton("Remove book")
         for b, fn in ((self.b_read, self.do_read), (self.b_tr, self.do_translate), (self.b_ren, self.do_render),
@@ -354,8 +361,8 @@ class Main(QMainWindow):
     def show_book(self, *_):
         b = self.book()
         has = b is not None
-        for w in (self.b_read, self.b_tr, self.b_ren, self.b_all, self.b_open, self.b_learn, self.b_folder,
-                  self.b_del, self.target):
+        for w in (self.b_read, self.b_tr, self.b_ren, self.b_all, self.b_open, self.b_learn, self.find,
+                  self.b_folder, self.b_del, self.target):
             w.setEnabled(has and self.thread is None)
         if not has:
             self.title.setText("No books yet")
@@ -372,7 +379,8 @@ class Main(QMainWindow):
         self.target.setCurrentText(st["target"])
         self.target.blockSignals(False)
         self.b_open.setEnabled(bool(st["pdf"]) and self.thread is None)
-        self.b_learn.setEnabled(st["translated"] > 0)
+        self.b_learn.setEnabled(st["extracted"] > 0)
+        self.find.setEnabled(st["extracted"] > 0)
 
     def set_target(self, t):
         b = self.book()
@@ -482,11 +490,25 @@ class Main(QMainWindow):
         if st["pdf"]:
             QDesktopServices.openUrl(QUrl.fromLocalFile(st["pdf"]))
 
-    def open_learn(self):
+    def find_in_book(self):
+        q = self.find.text().strip()
+        if q:
+            self.open_learn(find=q)
+
+    def open_learn(self, *_, find: str = ""):
         """Learning mode: the original page, with the translation of a tapped
-        word or selected phrase in a side panel (text-only model look-ups)."""
+        word or selected phrase in a side panel (text-only model look-ups).
+        find: a word or phrase to look for in the book's OCR text."""
+        old = getattr(self, "_learn", None)
+        b = self.book()
+        if old is not None and old.isVisible() and old.book.work == b.work:
+            old.raise_()
+            old.activateWindow()
+            if find:
+                old.find_text(find)
+            return
         from .learn_view import LearnWindow
-        b, name = self.book(), self.st.backend
+        name = self.st.backend
         src, tgt = jobs.languages(b)
 
         def make_provider():
@@ -496,7 +518,7 @@ class Main(QMainWindow):
                 kw["effort"] = "low"  # a word or phrase: quick answers
             return get_provider(name, **kw)
         factory = None if name in ("manual", "mcp") else make_provider
-        self._learn = LearnWindow(b.work, b.title, src, tgt, factory, name, self)
+        self._learn = LearnWindow(b.work, b.title, src, tgt, factory, name, self, find=find)
         self._learn.show()
 
     def open_folder(self):

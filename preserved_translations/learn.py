@@ -154,6 +154,35 @@ def reading_segments(lay: dict) -> list[dict]:
     return [segs[s] for s in order if segs[s]["kind"] != "skip"]
 
 
+def word_texts(lay: dict) -> list[str]:
+    """The page's words in the same reading order as page_words(), without
+    their boxes (no page image needed: for searching the whole book)."""
+    return [w for sg in reading_segments(lay) for ln in sg.get("lines", []) for w in (ln.get("text") or "").split()]
+
+
+def match_words(words: list[str], query: str) -> list[tuple[int, int]]:
+    """(first, last) word indices where the query occurs. Vowel points,
+    cantillation, punctuation and case are ignored. One word matches inside a
+    word (so a Hebrew word is found with its prefixes, ו ה ב ל ...); a phrase
+    matches whole words in between, its first word may carry a prefix and its
+    last word may go on (a suffix)."""
+    from .translate import _norm
+    q = _norm(query).split()
+    if not q:
+        return []
+    toks = [(i, _norm(w).replace(" ", "")) for i, w in enumerate(words)]
+    toks = [(i, t) for i, t in toks if t]
+    out = []
+    if len(q) == 1:
+        return [(i, i) for i, t in toks if q[0] in t]
+    for k in range(len(toks) - len(q) + 1):
+        win = [t for _, t in toks[k:k + len(q)]]
+        if (win[0].endswith(q[0]) and win[-1].startswith(q[-1]) and
+                all(a == b for a, b in zip(win[1:-1], q[1:-1]))):
+            out.append((toks[k][0], toks[k + len(q) - 1][0]))
+    return out
+
+
 def page_words(work: Path, stem: str, lay: dict | None = None) -> list[Word]:
     """Every word of a page with its box, in reading order (cached)."""
     lay = lay or json.loads((work / "layout" / f"{stem}.json").read_text(encoding="utf-8"))
@@ -304,6 +333,21 @@ class LearnBook:
 
     def paragraph(self, stem: str, pid: str) -> dict | None:
         return next((p for p in self.paragraphs(stem) if p["id"] == pid), None)
+
+    # --- search -----------------------------------------------------------------
+    def search(self, query: str, limit: int = 500, context: int = 6) -> list[dict]:
+        """Every place in the book's OCR text where the word or phrase occurs:
+        page, first and last word index (as in words()), and a snippet."""
+        hits = []
+        for stem in self.stems:
+            ws = word_texts(self.layout(stem))
+            for a, b in match_words(ws, query):
+                hits.append({"stem": stem, "first": a, "last": b, "text": " ".join(ws[a:b + 1]),
+                             "before": " ".join(ws[max(0, a - context):a]),
+                             "after": " ".join(ws[b + 1:b + 1 + context])})
+                if len(hits) >= limit:
+                    return hits
+        return hits
 
     # --- look-ups ---------------------------------------------------------------
     def glossary_hits(self, text: str, limit: int = 6) -> list[dict]:

@@ -158,3 +158,36 @@ def test_learn_window(work):
     app.processEvents()
     assert "חומה" in w.panel.toPlainText()
     w.close()
+
+
+def test_search(work):
+    m = learn.match_words
+    assert m("ולהגרים: גרים שנתגיירו".split(), "גרים") == [(0, 0), (1, 1)]  # with prefixes
+    assert m("הַמִּקְדָּשׁ".split(), "מקדש") == [(0, 0)]                        # vowel points ignored
+    assert m("The Temple, was".split(), "temple was") == [(1, 2)]
+    assert m("a b c".split(), "") == []
+    b = learn.LearnBook(work)
+    hits = b.search("hewn stone")
+    assert [(h["stem"], h["first"], h["last"], h["text"]) for h in hits] == [("b_001", 9, 10, "hewn stone.")]
+    assert hits[0]["before"].endswith("wall of")
+    # word indices are those of the page's word boxes
+    assert [w.text for w in b.words("b_001")[9:11]] == ["hewn", "stone."]
+    assert b.search("nowhere") == []
+
+
+def test_learn_window_find(work):
+    pytest.importorskip("PySide6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    try:
+        from PySide6.QtWidgets import QApplication
+    except ImportError as e:
+        pytest.skip(str(e))
+    from preserved_translations.desktop.learn_view import LearnWindow
+    QApplication.instance() or QApplication([])
+    w = LearnWindow(work, "Test", "English", "Hebrew", None, "manual", find="courtyard was")
+    assert w.found.count() == 1
+    assert w.page_view.sel == (2, 3) and w.cur["text"] == "courtyard was"
+    assert w.text_view.textCursor().selectedText() == "courtyard was"
+    w.find_text("zzz")
+    assert w.found.count() == 0 and "not in the book" in w.found_lbl.text()
+    w.close()

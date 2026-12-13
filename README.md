@@ -74,6 +74,12 @@ selection, its paragraph and that paragraph's translation) and are kept in
 `work/learn/`. A **Text** view shows the page's paragraphs in a book face for
 selecting text.
 
+**Find** (the search box in the main window, and in the Learn window) looks
+for a word or phrase in the book's OCR text, on every page, and opens the page
+with it marked; it works in both views and for books that are read but not
+yet translated. Vowel points, punctuation and case are ignored, and a Hebrew
+word is found with its prefixes (ו, ה, ב, ל ...).
+
 ## Setup
 
 ```
