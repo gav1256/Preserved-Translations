@@ -10,7 +10,7 @@ ROOT = Path(SPECPATH).parent
 pkg = ROOT / "preserved_translations"
 datas = [(str(p), "preserved_translations/fonts") for p in (pkg / "fonts").glob("*.ttf")]
 binaries = [(str(p), ".") for p in (ROOT / "packaging" / "native").glob("*") if p.is_file()]
-hidden = (collect_submodules("preserved_translations") + collect_submodules("mcp", filter=lambda n: not n.startswith("mcp.cli"))
+hidden = (collect_submodules("preserved_translations") + collect_submodules("sefer_ocr") + collect_submodules("mcp", filter=lambda n: not n.startswith("mcp.cli"))
           + collect_submodules("uvicorn") + ["keyring.backends", "anthropic", "openai"])
 datas += collect_data_files("mcp")
 

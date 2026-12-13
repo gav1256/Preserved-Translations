@@ -26,7 +26,7 @@ import re
 import unicodedata
 from pathlib import Path
 
-from . import flow
+from sefer_ocr import flow
 from .prompt import PROFILE_SYSTEM, request_text, system
 from .providers import get_provider, parse_json_object
 
@@ -62,7 +62,7 @@ def load_pages(work: Path) -> list[tuple[str, dict]]:
 def load_links(work: Path, pages) -> dict[str, str]:
     """'stem/pid' -> 'stem/pid' of the paragraph that continues it."""
     if any(lay.get("extractor") == 3 for _, lay in pages):
-        from .extract import write_links
+        from sefer_ocr.extract import write_links
         links = write_links(work)
     else:
         links = []

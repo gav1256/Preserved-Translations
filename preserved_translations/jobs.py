@@ -12,7 +12,7 @@ from .library import Book
 
 
 def find_tesseract(extra: str | None = None) -> str | None:
-    """Path of the tesseract program; adds its folder to PATH so extract.py finds it."""
+    """Path of the tesseract program; adds its folder to PATH so sefer_ocr finds it."""
     cands = [extra] if extra else []
     cands += [shutil.which("tesseract"),
               r"C:\Program Files\Tesseract-OCR\tesseract.exe",
@@ -71,14 +71,14 @@ def extract_book(book: Book, dpi: int | None = None, langs: str = "eng+heb") -> 
     Pages from Sefer Scanner are already flat single pages, so they are not
     split at a fold or dewarped again. A PDF's own text layer (vFlat and
     other scanner apps) is then checked against our OCR."""
-    from . import extract as ex
+    from sefer_ocr import extract as ex
     info = book.info
     src, tgt = languages(book)
     if not info.get("pages_are_single"):
         out = ex.extract(book.inputs(), book.work, dpi or min(300, info.get("dpi", 200)), langs,
                          source=src, target=tgt)
         if info.get("text_layer"):
-            from .textlayer import apply_to_work
+            from sefer_ocr.textlayer import apply_to_work
             for pdf in book.inputs():
                 if pdf.suffix.lower() == ".pdf":
                     st = apply_to_work(pdf, book.work)

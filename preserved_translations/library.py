@@ -271,7 +271,7 @@ class Library:
                 page_files.append(name)
             book.save_info(input="pages")
         else:
-            from .textlayer import has_text_layer
+            from sefer_ocr.textlayer import has_text_layer
             rel = [p.relative_to(book.root / "source").as_posix() for p in pkg["pdfs"]]
             layer = any(has_text_layer(p) for p in pkg["pdfs"])
             book.save_info(input="pdf", pdf=rel[0], pdfs=rel, text_layer=layer)
