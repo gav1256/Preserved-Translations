@@ -32,7 +32,9 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-from . import preprocess, sizes
+from sefer_ocr import preprocess
+
+from . import sizes
 from .render import rtl_text
 
 

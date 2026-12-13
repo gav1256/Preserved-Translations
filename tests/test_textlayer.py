@@ -5,7 +5,7 @@ import pymupdf
 
 from preserved_translations import jobs
 from preserved_translations.library import Library
-from preserved_translations.textlayer import logical_order, merge_line, plausible, reconcile
+from sefer_ocr.textlayer import logical_order, merge_line, plausible, reconcile
 
 from .conftest import TEXT, make_page, needs_tesseract
 

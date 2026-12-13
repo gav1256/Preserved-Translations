@@ -4,7 +4,9 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from .extract import extract
+from sefer_ocr.cli import add_extract_args
+from sefer_ocr.extract import extract
+
 from .facing import facing, to_facing_pdf
 from .providers.llm import BACKENDS
 from .render import render, to_pdf
@@ -19,22 +21,7 @@ def main(argv=None):
         s = sub.add_parser(name)
         s.add_argument("inputs", nargs="+", type=Path, help="PDF files or page images, in reading order")
         s.add_argument("-o", "--work", type=Path, required=True)
-        s.add_argument("--dpi", type=int, default=150)
-        s.add_argument("--langs", default="eng+heb", help="tesseract languages present on the page")
-        s.add_argument("--extractor", type=int, default=3, choices=[1, 2, 3],
-                       help="3 (default): extractor 2 plus reading order, columns and commentary "
-                            "streams, paragraphs and paragraphs that run over the page; "
-                            "2: split spreads, dewarp, lighting fix, better Hebrew, OCR's own grouping; "
-                            "1: the original extractor, to reuse translations made with it")
-        s.add_argument("--tessdata-dir", default=None,
-                       help="folder with extra tesseract models, e.g. tessdata_best or DictaRashi")
-        s.add_argument("--keep-lang", default="heb",
-                       help="tesseract model for re-reading kept (target-script) text; '' to skip")
-        s.add_argument("--rashi", default="auto", choices=["auto", "all", "off"],
-                       help="Hebrew books: re-read Rashi-script commentary with Dicta's DictaRashi model "
-                            "(downloaded once, CC BY-NC 4.0). auto (default): commentary streams, kept where "
-                            "it reads better; all: every Hebrew line; off: stock tesseract only")
-        s.add_argument("--no-dewarp", action="store_true", help="extractor 2 without straightening curved lines")
+        add_extract_args(s)
     for name in ("translate", "run"):
         s = sub.choices.get(name) or sub.add_parser(name)
         if name == "translate":

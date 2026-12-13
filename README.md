@@ -17,7 +17,7 @@ right-to-left translation.
    read again in Hebrew only with the vowel points removed, which tesseract
    reads far better.
    Extractor 3 (the default) then works out the **reading order and the
-   paragraphs** from the ink itself (`preserved_translations/flow.py`): it
+   paragraphs** from the ink itself (`sefer_ocr/flow.py`): it
    finds the text lines and columns, tells a column gutter from a word space,
    groups text by type size into streams (main text, notes; for a Talmud page
    the central text, the commentary columns on either side and the margin
@@ -129,7 +129,11 @@ reads every Hebrew line with it, `--rashi off` turns it off.
 
 ## Accuracy
 
-`docs/RESEARCH.md` surveys the methods for each stage (dewarping, layout,
-Hebrew OCR, vision-model OCR, inpainting), what this repository adopts, and
-the measured results. `tools/eval_ocr.py manifest.json` scores the extractor
-against hand-checked reference text for any pages you supply.
+The extract step (OCR, dewarping, reading order, columns, paragraphs, Rashi
+script) is its own package, **sefer-ocr**, developed in
+[gav1256/sefer-scanner](https://github.com/gav1256/sefer-scanner) and
+installed by `requirements.txt`. Its `docs/RESEARCH.md` surveys the methods
+for each stage and the measured results, `tools/eval_ocr.py` scores the
+extractor against hand-checked reference text, and `tools/layout_corpus/`
+scores it on a 68-page generated sefer corpus. To work on both at once:
+`pip install -e ../sefer-scanner`.
