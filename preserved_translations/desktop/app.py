@@ -8,7 +8,7 @@ import sys
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QObject, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
@@ -16,10 +16,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QProgressBar, QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
 
-from .. import jobs
+from .. import jobs, vflat
 from ..library import Library, PackageError
 from ..providers import models
 from ..providers.llm import BACKENDS, LLM
+from ..scripts import SCRIPTS
 from ..styles import STYLES, packs
 from . import settings as S
 
@@ -451,6 +452,85 @@ class DropZone(QLabel):
         self.clicked.emit()
 
 
+class VflatDialog(QDialog):
+    """vFlat's folders as books: tick the ones to import."""
+
+    def __init__(self, st: S.Settings, lib: Library, parent=None):
+        super().__init__(parent)
+        self.st, self.lib = st, lib
+        self.setWindowTitle("Books from vFlat")
+        self.resize(640, 480)
+        v = QVBoxLayout(self)
+        intro = QLabel(
+            "In vFlat on your phone, open a folder and use <b>Send to PC</b>; vFlat Desktop "
+            "(<a href='https://pc.vflat.com'>pc.vflat.com</a>, a vFlat Premium feature) saves the photos on this "
+            "computer, one folder per vFlat folder. Each folder is a book here. Photos you send later to a book "
+            "you imported (pages you were asked to rescan) are picked up and put in their place.")
+        intro.setWordWrap(True)
+        intro.setOpenExternalLinks(True)
+        v.addWidget(intro)
+        row = QHBoxLayout()
+        self.dir_lbl = QLabel()
+        self.dir_lbl.setWordWrap(True)
+        ch = QPushButton("Change folder…")
+        ch.clicked.connect(self.change_dir)
+        row.addWidget(self.dir_lbl, 1)
+        row.addWidget(ch)
+        v.addLayout(row)
+        self.list = QListWidget()
+        v.addWidget(self.list, 1)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Import ticked books")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self.fill()
+
+    def folder(self) -> Path | None:
+        d = self.st.vflat_dir
+        return Path(d) if d and Path(d).is_dir() else vflat.find_save_dir()
+
+    def change_dir(self):
+        cur = self.folder()
+        d = QFileDialog.getExistingDirectory(self, "The folder vFlat Desktop saves into", str(cur or Path.home()))
+        if d:
+            self.st.vflat_dir = d
+            self.st.save()
+            self.fill()
+
+    def fill(self):
+        self.list.clear()
+        d = self.folder()
+        if not d:
+            self.dir_lbl.setText("vFlat's folder was not found. Install vFlat Desktop and send a folder from "
+                                 "your phone, or pick the folder it saves into.")
+            return
+        self.dir_lbl.setText(f"vFlat folder: <b>{d}</b>")
+        books = vflat.list_books(d, self.lib)
+        if not books:
+            self.list.addItem("No vFlat folders here yet. Send one from vFlat on your phone (Send to PC).")
+        for b in books:
+            text = f"{b['name']}  ·  {b['photos']} photos" + (f"  ·  from {b['device']}" if b["device"] else "")
+            it = QListWidgetItem()
+            if b["book"]:
+                text += "  ·  in your library" + (f", {b['new']} new photo(s) to take in" if b["new"] else "")
+                it.setFlags(it.flags() & ~Qt.ItemIsUserCheckable & ~Qt.ItemIsEnabled)
+            else:
+                it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+                it.setCheckState(Qt.Unchecked)
+            it.setText(text)
+            it.setData(Qt.UserRole, b["path"])
+            self.list.addItem(it)
+
+    def chosen(self) -> list[Path]:
+        out = []
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            if it.flags() & Qt.ItemIsUserCheckable and it.checkState() == Qt.Checked:
+                out.append(Path(it.data(Qt.UserRole)))
+        return out
+
+
 class Main(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -476,6 +556,9 @@ class Main(QMainWindow):
                         "(e.g. VFlat_Scans with a folder per book): each sub-folder becomes its own book, "
                         "named after the folder.")
         impd.clicked.connect(self.import_folder_dialog)
+        impv = QPushButton("From vFlat…")
+        impv.setToolTip("Your vFlat folders (sent with vFlat's Send to PC) as books: pick which to import.")
+        impv.clicked.connect(self.vflat_dialog)
         logo = QLabel()
         logo.setPixmap(brand_logo(self))
         logo.setToolTip("DafLingo")
@@ -485,6 +568,7 @@ class Main(QMainWindow):
         imps = QHBoxLayout()
         imps.addWidget(imp)
         imps.addWidget(impd)
+        imps.addWidget(impv)
         lv.addLayout(imps)
 
         right = QWidget()
@@ -533,6 +617,13 @@ class Main(QMainWindow):
                                        "keys), the Claude/ChatGPT desktop app (MCP), a local model, or by hand.")
         self.translator_box.currentIndexChanged.connect(self.set_translator)
         trow.addWidget(self.translator_box)
+        self.script = QComboBox()
+        self.script.setToolTip("What the book is written in. It picks the OCR models (Hebrew print, Rashi "
+                               "script, Yiddish) and tells the translator the language. Found from a few "
+                               "pages when the book is first read; change it if it is wrong.")
+        self.script.currentIndexChanged.connect(self.set_script)
+        trow.addWidget(QLabel("Written in:"))
+        trow.addWidget(self.script)
         trow.addStretch(1)
         sett = QPushButton("Settings…")
         sett.clicked.connect(self.open_settings)
@@ -616,12 +707,30 @@ class Main(QMainWindow):
         rb.addWidget(self.crop)
         rb.addLayout(rrow)
         self.rescan_box.hide()
+        # photos sent from vFlat after the book was imported
+        self.vflat_row = QWidget()
+        vr = QHBoxLayout(self.vflat_row)
+        vr.setContentsMargins(0, 0, 0, 0)
+        self.vflat_lbl = QLabel()
+        self.vflat_lbl.setWordWrap(True)
+        self.b_vflat = QPushButton("Take them in")
+        self.b_vflat.setToolTip("Read each new photo's page number and put it in its place: a missing page is "
+                                "added, a page you were asked to retake is replaced, and a page already there "
+                                "is used as a second reading.")
+        self.b_vflat.clicked.connect(self.vflat_sync)
+        vr.addWidget(self.vflat_lbl, 1)
+        vr.addWidget(self.b_vflat)
+        self.vflat_row.hide()
+        self.vflat_timer = QTimer(self)
+        self.vflat_timer.timeout.connect(self.show_vflat)
+        self.vflat_timer.start(20000)
         rv.addWidget(self.title)
         rv.addWidget(self.stat)
         rv.addLayout(trow)
         rv.addLayout(row)
         rv.addLayout(btns)
         rv.addWidget(self.progress)
+        rv.addWidget(self.vflat_row)
         rv.addWidget(self.rescan_box, 1)
         rv.addWidget(self.log, 1)
 
@@ -684,6 +793,37 @@ class Main(QMainWindow):
                 b.save_info(target=fixed)
             self._lock_target()
 
+    def fill_script(self):
+        """Auto (with what was found) and the Hebrew-letter scripts."""
+        b = self.book()
+        box = self.script
+        box.blockSignals(True)
+        box.clear()
+        found = SCRIPTS.get((b.info.get("script_detected") or "") if b else "")
+        box.addItem("Auto: " + (found.label if found else "found when the pages are read"), "auto")
+        for sc in SCRIPTS.values():
+            box.addItem(sc.label, sc.id)
+        box.setCurrentIndex(max(0, box.findData((b.info.get("script") or "auto") if b else "auto")))
+        box.setEnabled(b is not None and self.thread is None)
+        box.blockSignals(False)
+
+    def set_script(self, *_):
+        b = self.book()
+        if not b:
+            return
+        old = jobs.ocr_options(b)
+        b.save_info(script=self.script.currentData() or "auto")
+        if jobs.ocr_options(b) == old or not b.status()["extracted"]:
+            return  # same OCR models, or nothing read yet: the translator just uses the new language
+        if QMessageBox.question(self, "Read again?", "This book was read with the models for another script. "
+                                "Read its pages again with the models for this one?\n\nWhat was read and "
+                                "translated so far is moved to an “earlier-…” folder in the book's work "
+                                "folder, not deleted.") == QMessageBox.Yes:
+            moved = jobs.set_aside_reading(b)
+            if moved:
+                self.say(f"Moved the earlier reading to {moved}.")
+            self.do_read()
+
     def set_packs(self, *_):
         b = self.book()
         if b:
@@ -738,7 +878,7 @@ class Main(QMainWindow):
                           f"translated: {st['translated']} · rendered: {st['rendered']}"
                           + (f"<br>PDF: {st['pdf']}" if st["pdf"] else ""))
         self.target.blockSignals(True)
-        self.target.setCurrentText(st["target"])
+        self.target.setCurrentText(jobs.languages(b)[1])
         self.target.blockSignals(False)
         info = b.info
         chosen = ((self.style, info.get("style") or "general"), (self.packs, (info.get("glossaries") or [""])[0]))
@@ -748,10 +888,69 @@ class Main(QMainWindow):
             box.blockSignals(False)
         self._lock_target()
         self.fill_translators()
+        self.fill_script()
         self.b_open.setEnabled(bool(st["pdf"]) and self.thread is None)
         self.b_learn.setEnabled(st["extracted"] > 0)
         self.find.setEnabled(st["extracted"] > 0)
         self.show_rescan(b)
+        self.show_vflat()
+
+    # --- photos sent from vFlat later --------------------------------------------
+    def show_vflat(self):
+        b = self.book()
+        new = vflat.new_photos(b) if b else []
+        if not new:
+            self.vflat_row.hide()
+            return
+        self.vflat_lbl.setText(f"<b>{len(new)} new photo(s)</b> in this book's vFlat folder.")
+        self.b_vflat.setEnabled(self.thread is None)
+        self.vflat_row.show()
+
+    def vflat_sync(self):
+        b = self.book()
+        if not b:
+            return
+
+        def work():
+            res = vflat.sync(b)
+            if res["added"] or res["replaced"]:
+                jobs.extract_book(b)          # read the new pages; the rescan table is checked again
+            return res
+
+        def then(res):
+            parts = [f"{len(res[k])} {w}" for k, w in (("added", "added"), ("replaced", "replaced"),
+                                                       ("second", "kept as second readings")) if res[k]]
+            if res["unplaced"]:
+                parts.append(f"{len(res['unplaced'])} without a readable page number (place them with the "
+                             "buttons in the rescan list: " + ", ".join(res["unplaced"]) + ")")
+            self.say("vFlat photos: " + ("; ".join(parts) or "nothing new"))
+        self.start("New photos from vFlat", work, then=then)
+
+    def vflat_dialog(self):
+        dlg = VflatDialog(self.st, self.lib, self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        folders = dlg.chosen()
+        if not folders:
+            return
+        problems: list[str] = []
+
+        def work():
+            ids = []
+            for f in folders:
+                try:
+                    ids.append(vflat.import_book(self.lib, f).id)
+                except (PackageError, OSError) as e:
+                    problems.append(f"{f.name}: {e}")
+            return ids
+
+        def then(ids):
+            self.say(f"Imported {len(ids)} book(s) from vFlat.")
+            if problems:
+                QMessageBox.warning(self, "Import", "These could not be imported:\n\n" + "\n".join(problems))
+            if ids:
+                self.refresh(select=ids[-1])
+        self.start("Import from vFlat", work, then=then)
 
     # --- pages to rescan --------------------------------------------------------
     def show_rescan(self, b):
