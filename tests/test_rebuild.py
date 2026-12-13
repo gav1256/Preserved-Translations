@@ -1,0 +1,158 @@
+"""Clean rebuild on a made-up page (no book text or images in the repo)."""
+import json
+import zipfile
+
+import numpy as np
+import pytest
+from PIL import Image, ImageDraw, ImageFont
+
+pytest.importorskip("pymupdf")
+pytest.importorskip("docx")
+
+from preserved_translations import rebuild as RB  # noqa: E402
+from preserved_translations.rebuild import analyze as A  # noqa: E402
+from preserved_translations.rebuild import fonts as F  # noqa: E402
+
+W, H, BODY = 1200, 1700, 20
+LINES = [  # two columns of Hebrew text (right column first)
+    "שלום עולם זה משפט ראשון בעמוד של הספר הזה",
+    "וזה משפט אחר שבא אחריו בשורה השנייה כאן",
+    "ועוד שורה שלישית עם כמה מילים נוספות לבדיקה",
+    "והשורה הרביעית מסיימת את הפסקה הראשונה",
+]
+
+
+def _font(size):
+    return ImageFont.truetype(str(F.FONT_DIR / "FrankRuhlLibre-Medium.ttf"), size)
+
+
+def make_work(tmp_path):
+    work = tmp_path / "book"
+    for d in ("pages", "layout", "translations"):
+        (work / d).mkdir(parents=True)
+    im = Image.new("RGB", (W, H), (246, 242, 232))
+    d = ImageDraw.Draw(im)
+    f = _font(34)
+    segs = []
+
+    def line(x1, y, text, font=f):
+        w = d.textlength(text, font=font, direction="rtl") if hasattr(d, "textlength") else 0
+        box = d.textbbox((x1 - w, y), text, font=font, direction="rtl")
+        d.text((x1 - w, y), text, font=font, fill=(20, 20, 20), direction="rtl")
+        return [int(v) for v in box]
+
+    try:
+        line(100, 10, "א")
+    except Exception:  # pragma: no cover  (Pillow without raqm/fribidi)
+        pytest.skip("Pillow cannot draw right-to-left text here")
+    im = Image.new("RGB", (W, H), (246, 242, 232))
+    d = ImageDraw.Draw(im)
+    # a framed title
+    d.rectangle((300, 120, 900, 260), outline=(40, 40, 40), width=6)
+    d.rectangle((316, 136, 884, 244), outline=(40, 40, 40), width=2)
+    tb = line(780, 160, "כותרת הפרק", _font(52))
+    segs.append({"id": "s0", "kind": "text", "bbox": tb, "role": "heading", "para": "p0", "stream": "0:0",
+                 "text": "כותרת הפרק",
+                 "lines": [{"bbox": tb, "text": "כותרת הפרק", "conf": 92, "height": tb[3] - tb[1], "body": 36}]})
+    # two columns, a rule between text and footnote
+    for c, (x1, x0) in enumerate(((1100, 640), (560, 100))):
+        ls = []
+        for i, t in enumerate(LINES):
+            b = line(x1, 360 + i * 60, t)
+            ls.append({"bbox": [x0, b[1], x1, b[3]], "text": t, "conf": 90, "height": b[3] - b[1], "body": BODY})
+        bb = [x0, ls[0]["bbox"][1], x1, ls[-1]["bbox"][3]]
+        segs.append({"id": f"s{c + 1}", "kind": "text", "bbox": bb, "role": "", "para": f"p{c + 1}",
+                     "stream": "0:0", "text": " ".join(LINES), "lines": ls})
+    d.line((100, 1400, 1100, 1400), fill=(30, 30, 30), width=3)
+    pb = line(620, 1560, "יב", _font(34))
+    segs.append({"id": "s9", "kind": "text", "bbox": pb, "role": "foot", "para": "p9", "stream": "0:h",
+                 "text": "יב", "lines": [{"bbox": pb, "text": "יב", "conf": 90, "height": pb[3] - pb[1],
+                                          "body": BODY}]})
+    im.save(work / "pages" / "001.png")
+    lay = {"image": "001.png", "body_size": BODY, "direction": "rtl", "segments": segs,
+           "paragraphs": [{"id": s["para"], "stream": s["stream"], "segs": [s["id"]]} for s in segs],
+           "streams": []}
+    (work / "layout" / "001.json").write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    tr = {"s0": "The Chapter Title", "s1": "**Hello** world, " * 12, "s2": "And another paragraph here. " * 6,
+          "s9": "12"}
+    (work / "translations" / "001.json").write_text(json.dumps(tr), encoding="utf-8")
+    return work
+
+
+def test_fonts_are_bundled_and_weights_map_to_real_faces():
+    for fam, ws in F.FAMILIES.items():
+        for f in ws.values():
+            assert (F.FONT_DIR / f).exists(), f
+    assert F.face("EB Garamond", 500) == "EB Garamond 400"
+    assert F.face("Frank Ruhl Libre", 900) == "Frank Ruhl Libre 900"
+    assert F.family_for("שלום", F.FONT_SETS["seforim"]) == "Frank Ruhl Libre"
+    assert F.family_for("Hello", F.FONT_SETS["seforim"]) == "EB Garamond"
+    assert (F.FONT_DIR / "OFL.txt").exists()
+
+
+def test_words_bold_markup_and_lead():
+    ws = RB._words("**Bold words** then plain", 400, 1)
+    assert ws[0] == ("Bold", RB.LEAD_WEIGHT)
+    assert ws[1][1] >= 700 and ws[2][1] == 400
+
+
+def test_page_columns_drop_a_paragraph_run_across_the_gutter():
+    def it(c, n=3):
+        return {"role": "body", "column": list(c), "lines": [{}] * n}
+    cols = RB._page_columns([it((100, 560)), it((102, 558)), it((640, 1100)), it((100, 1100))])
+    assert sorted(cols) == [(100, 560), (640, 1100)]
+
+
+def test_drop_found_text_takes_out_only_added_lines():
+    lay = {"segments": [{"id": "s1"}, {"id": "r1", "found_by": "rebuild"}],
+           "paragraphs": [{"id": "p1", "segs": ["s1"]}, {"id": "p2", "segs": ["r1"]}],
+           "streams": [{"id": "0:0", "paragraphs": ["p1", "p2"]}]}
+    assert RB.drop_found_text(lay)
+    assert [s["id"] for s in lay["segments"]] == ["s1"]
+    assert lay["streams"][0]["paragraphs"] == ["p1"]
+    assert not RB.drop_found_text(lay)
+
+
+def test_rebuild_original_and_translation(tmp_path):
+    import pymupdf
+    work = make_work(tmp_path)
+    m = dict(RB.page_models(work, progress=lambda *a: None))["001"]
+    kinds = {(i["type"], i.get("kind")) for i in m["items"]}
+    assert ("rule", None) in kinds
+    roles = {i.get("seg"): i["role"] for i in m["items"] if i["type"] == "text"}
+    assert roles["s1"] == "body" and roles["s2"] == "body"
+
+    out = RB.rebuild(work, "original", progress=lambda *a: None)
+    doc = pymupdf.open(out["pdf"])
+    text = doc[0].get_text()
+    assert "שלום" in text or "םולש" in text
+    fonts = {f[3] for f in doc[0].get_fonts()}
+    assert any("Frank Ruhl" in f for f in fonts)
+    assert out["docx"].exists()
+    with zipfile.ZipFile(out["docx"]) as z:
+        xml = z.read("word/document.xml").decode("utf-8")
+        assert "<w:bidi" in xml and "<w:rtl" in xml
+        assert any(n.endswith(".odttf") for n in z.namelist())  # fonts travel inside the file
+        styles = z.read("word/styles.xml").decode("utf-8")
+        assert "PT Body" in styles
+
+    out = RB.rebuild(work, "translation", progress=lambda *a: None)
+    doc = pymupdf.open(out["pdf"])
+    text = doc[0].get_text()
+    assert "Hello" in text and "**" not in text
+    assert "Chapter Title" in text
+    # the translation never runs over the page's foot
+    for b in doc[0].get_text("dict")["blocks"]:
+        for ln in b.get("lines", []):
+            assert ln["bbox"][3] <= doc[0].rect.height
+
+
+def test_text_like_rows_join_words_but_not_heads_of_two_sizes():
+    art = np.zeros((200, 800), bool)
+    for x in range(100, 300, 30):   # big letters
+        art[50:90, x:x + 18] = True
+    for x in range(320, 500, 20):   # small letters, close by
+        art[60:84, x:x + 12] = True
+    regions = [[100, 50, 300, 90], [320, 60, 500, 84]]
+    out = A._join_text_rows(regions, art, 20)
+    assert len(out) == 2

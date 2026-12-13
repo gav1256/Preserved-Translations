@@ -20,8 +20,8 @@ FONTS = {
     "regular": ["FrankRuehlCLM-Medium.ttf", "NotoSerifHebrew-Regular.ttf"],
     "bold": ["FrankRuehlCLM-Bold.ttf", "NotoSerifHebrew-Bold.ttf"],
     # Latin type for translations into a left-to-right language (Hebrew -> English)
-    "lregular": ["LiberationSerif-Regular.ttf", "NotoSerif-Regular.ttf", "DejaVuSerif.ttf"],
-    "lbold": ["LiberationSerif-Bold.ttf", "NotoSerif-Bold.ttf", "DejaVuSerif-Bold.ttf"],
+    "lregular": ["LiberationSerif-Regular.ttf", "EBGaramond-Regular.ttf", "NotoSerif-Regular.ttf", "DejaVuSerif.ttf"],
+    "lbold": ["LiberationSerif-Bold.ttf", "EBGaramond-Bold.ttf", "NotoSerif-Bold.ttf", "DejaVuSerif-Bold.ttf"],
 }
 _font_cache: dict = {}
 

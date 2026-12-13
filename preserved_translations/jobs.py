@@ -313,6 +313,34 @@ def render_book(book: Book) -> Path:
     return pdf
 
 
+def rebuild_book(book: Book, which: str = "both") -> list[Path]:
+    """Clean rebuild (rebuild/): the book set again on fresh pages, from its
+    OCR, instead of painted over the scans. Writes a vector PDF and an
+    editable Word file of the original text and, when there are
+    translations, of the translation, next to the book. which: original,
+    translation or both."""
+    import shutil
+
+    from .rebuild import rebuild
+    from .library import slugify
+    trs = list((book.work / "translations").glob("*.json")) if (book.work / "translations").is_dir() else []
+    texts = ["original", "translation"] if which == "both" else [which]
+    if "translation" in texts and not trs:
+        texts.remove("translation")
+    out = []
+    for text in texts:
+        res = rebuild(book.work, text, progress=lambda m: print(m, flush=True))
+        tag = "rebuilt" if text == "original" else "rebuilt-translated"
+        for key, ext in (("pdf", ".pdf"), ("docx", ".docx")):
+            if res.get(key):
+                dst = book.root / f"{slugify(book.title)}-{tag}{ext}"
+                shutil.copyfile(res[key], dst)
+                out.append(dst)
+    if not out:
+        raise RuntimeError("nothing to rebuild: read the pages first")
+    return out
+
+
 def pages_to_translate(book: Book) -> list[str]:
     from .translate import is_done
     return [p.stem for p in sorted((book.work / "layout").glob("*.json")) if not is_done(book.work, p.stem)]

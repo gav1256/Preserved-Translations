@@ -457,3 +457,46 @@ def to_facing_pdf(images: list[Path], pdf: Path, rtl: bool, spreads: bool = Fals
         doc.xref_set_key(cat, "ViewerPreferences", "<</Direction/R2L>>")
     doc.save(pdf, garbage=3, deflate=True)
     doc.close()
+
+
+def facing_clean(work: Path, out_dir: Path | None = None, book_dir: str = "auto",
+                 spreads: bool = False) -> tuple[list[Path], bool]:
+    """The facing edition from clean rebuilt pages (rebuild/): each page set
+    anew in its own language faces the same page set anew in the
+    translation. Both are made if they are not there yet."""
+    from .rebuild import rebuild
+
+    out_dir = out_dir or work / "facing"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for old in out_dir.glob("*.jpg"):
+        old.unlink()
+    dirs = {}
+    for text in ("original", "translation"):
+        d = work / "clean" / text
+        if not (d / "pages.json").exists():
+            rebuild(work, text, pdf=False, docx=False)
+        dirs[text] = d
+    names = json.loads((dirs["original"] / "pages.json").read_text(encoding="utf-8"))
+    layouts = [json.loads(p.read_text(encoding="utf-8")) for p in sorted((work / "layout").glob("*.json"))]
+    rtl = source_is_rtl(layouts) if book_dir == "auto" else book_dir == "rtl"
+    out = []
+    for name in names:
+        o, t = dirs["original"] / f"{name}.jpg", dirs["translation"] / f"{name}.jpg"
+        if not (o.exists() and t.exists()):
+            continue
+        oi, ti = Image.open(o).convert("RGB"), Image.open(t).convert("RGB")
+        if spreads:
+            left, right = (ti, oi) if rtl else (oi, ti)
+            sp = Image.new("RGB", (left.width + right.width, max(left.height, right.height)), (255, 255, 255))
+            sp.paste(left, (0, 0))
+            sp.paste(right, (left.width, 0))
+            p = out_dir / f"{name}.jpg"
+            sp.save(p, quality=92)
+            out.append(p)
+        else:
+            for tag, im in (("a", oi), ("b", ti)):
+                p = out_dir / f"{name}{tag}.jpg"
+                im.save(p, quality=92)
+                out.append(p)
+    print(f"facing edition (clean pages): {len(out) // (1 if spreads else 2)} book pages in {out_dir}", flush=True)
+    return out, rtl

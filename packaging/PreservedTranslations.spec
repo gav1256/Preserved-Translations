@@ -9,10 +9,12 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 ROOT = Path(SPECPATH).parent
 pkg = ROOT / "preserved_translations"
 datas = [(str(p), "preserved_translations/fonts") for p in (pkg / "fonts").glob("*.ttf")]
+datas += [(str(pkg / "fonts" / "OFL.txt"), "preserved_translations/fonts")]
 binaries = [(str(p), ".") for p in (ROOT / "packaging" / "native").glob("*") if p.is_file()]
 hidden = (collect_submodules("preserved_translations") + collect_submodules("sefer_ocr") + collect_submodules("mcp", filter=lambda n: not n.startswith("mcp.cli"))
-          + collect_submodules("uvicorn") + ["keyring.backends", "anthropic", "openai"])
+          + collect_submodules("uvicorn") + ["keyring.backends", "anthropic", "openai", "docx"])
 datas += collect_data_files("mcp")
+datas += collect_data_files("docx")   # python-docx's blank document and styles
 
 def analysis(script):
     return Analysis([str(ROOT / "packaging" / script)], pathex=[str(ROOT)], binaries=binaries, datas=datas,
