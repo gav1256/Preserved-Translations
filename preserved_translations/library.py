@@ -189,6 +189,127 @@ class Book:
     def output_pdf(self) -> Path:
         return self.root / f"{slugify(self.title)}-translated.pdf"
 
+    # --- pages sent again (rescan) ------------------------------------------
+    def upload_names(self) -> dict[str, str]:
+        """Page key (p001) -> the file name the person uploaded, so a request
+        to rescan names the photo they know."""
+        info = self.info
+        return {Path(n).stem: src for n, src in zip(info.get("page_files", []), info.get("page_sources", []))}
+
+    def _as_pages(self) -> None:
+        """A PDF book becomes a book of page images (the pages the extract
+        step already rendered), so single pages can be replaced or added."""
+        info = self.info
+        if info.get("input") == "pages":
+            return
+        pages = self.work / "pages"
+        names = sorted(p.name for p in pages.glob("*.png")) if pages.is_dir() else []
+        if not names:
+            raise PackageError("read the pages first (step 1), then replace or add pages")
+        self.save_info(input="pages", page_files=names, pages_are_single=False,
+                       page_sources=[f"{n} (from the PDF)" for n in names])
+
+    def _forget(self, stem: str) -> None:
+        """Drop everything made from one page (it will be read again)."""
+        w = self.work
+        for f in (w / "rescan.json", w / "layout" / f"{stem}.json", w / "translations" / f"{stem}.json", w / "out" / f"{stem}.jpg",
+                  w / "requests" / f"{stem}.txt", w / "answers" / f"{stem}.json"):
+            if f.exists():
+                f.unlink()
+
+    def _save_page(self, src: Path, name: str) -> None:
+        from PIL import Image
+        dst = self.work / "pages" / name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with Image.open(src) as im:
+            im.convert("RGB").save(dst)
+
+    def replace_page(self, key: str, photo: Path) -> str:
+        """Put a new photo in place of page `key` (its layout file's name);
+        it is read again on the next 'Read pages'."""
+        self._as_pages()
+        info = self.info
+        files = info["page_files"]
+        i = next((i for i, n in enumerate(files) if Path(n).stem == key), None)
+        if i is None:
+            raise KeyError(f"no page {key!r} in this book")
+        self._save_page(Path(photo), files[i])
+        srcs = info.get("page_sources") or list(files)
+        srcs += [""] * (len(files) - len(srcs))
+        srcs[i] = Path(photo).name
+        self._forget(key)
+        self.save_info(page_sources=srcs)
+        return key
+
+    def add_pages(self, after: str | None, photos: list[Path]) -> list[str]:
+        """Insert new photos after page `after` (None: before the first), in
+        the order given. Their names sort between the neighbours (p012a,
+        p012b...), so every step keeps the book's order."""
+        self._as_pages()
+        info = self.info
+        files = list(info["page_files"])
+        srcs = info.get("page_sources") or list(files)
+        srcs += [""] * (len(files) - len(srcs))
+        ext = ".png"
+        if after is None:
+            # before the first page: p001 -> p000a
+            i, base = 0, (Path(files[0]).stem[:-1] + "0") if files else "p000"
+        else:
+            i = next((i + 1 for i, n in enumerate(files) if Path(n).stem == after), None)
+            if i is None:
+                raise KeyError(f"no page {after!r} in this book")
+            base = Path(files[i - 1]).stem
+        taken = {Path(n).stem for n in files}
+        new = []
+        letters = "abcdefghijklmnopqrstuvwxyz"
+        k = 0
+        for ph in photos:
+            while True:
+                stem = base + letters[k % 26] * (k // 26 + 1)
+                k += 1
+                if stem not in taken:
+                    break
+            taken.add(stem)
+            self._save_page(Path(ph), stem + ext)
+            files.insert(i, stem + ext)
+            srcs.insert(i, Path(ph).name)
+            i += 1
+            new.append(stem)
+        self.save_info(page_files=files, page_sources=srcs)
+        (self.work / "rescan.json").unlink(missing_ok=True)
+        return new
+
+    def move_page(self, key: str, after: str) -> str:
+        """Put page `key` after page `after` (a page uploaded out of order)."""
+        self._as_pages()
+        name = next((n for n in self.info["page_files"] if Path(n).stem == key), None)
+        if name is None:
+            raise KeyError(f"no page {key!r} in this book")
+        new = self.add_pages(after, [self.work / "pages" / name])[0]
+        srcs = dict(zip(self.info["page_files"], self.info.get("page_sources") or []))
+        self.remove_page(key)
+        files = self.info["page_files"]
+        self.save_info(page_sources=[srcs.get(name, "") if Path(n).stem == new else srcs.get(n, "") for n in files])
+        return new
+
+    def remove_page(self, key: str) -> None:
+        """Take a page out of the book (a photo uploaded twice)."""
+        self._as_pages()
+        info = self.info
+        files = list(info["page_files"])
+        srcs = info.get("page_sources") or list(files)
+        i = next((i for i, n in enumerate(files) if Path(n).stem == key), None)
+        if i is None:
+            raise KeyError(f"no page {key!r} in this book")
+        self._forget(key)
+        f = self.work / "pages" / files[i]
+        if f.exists():
+            f.unlink()
+        del files[i]
+        if i < len(srcs):
+            del srcs[i]
+        self.save_info(page_files=files, page_sources=srcs)
+
 
 class Library:
     def __init__(self, root: Path | None = None):
@@ -269,7 +390,7 @@ class Library:
                     with Image.open(p) as im:
                         im.convert("RGB").save(pages_dir / name)
                 page_files.append(name)
-            book.save_info(input="pages")
+            book.save_info(input="pages", page_sources=[p.name for p in pkg["pages"]])
         else:
             from sefer_ocr.textlayer import has_text_layer
             rel = [p.relative_to(book.root / "source").as_posix() for p in pkg["pdfs"]]

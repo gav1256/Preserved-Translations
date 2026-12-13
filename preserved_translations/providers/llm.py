@@ -1,6 +1,8 @@
 """Text-only chat back-ends behind one call: complete(system, user) -> reply text.
 
-The model never sees the page image. Our own OCR and layout step finds the
+The model never sees the page image. (One opt-in exception, off by
+default: read_image() shows a model a small crop of a spot OCR could not
+read, when the person turns on "AI reads unclear spots".) Our own OCR and layout step finds the
 text; the model only translates that text, and render.py puts the result back
 into the page. That keeps every back-end interchangeable, including local
 models without vision.
@@ -94,6 +96,26 @@ class LLM:
             messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
             **kw)
         return r.choices[0].message.content or ""
+
+    def read_image(self, png: bytes, prompt: str) -> str:
+        """Only for the opt-in "AI reads unclear spots" mode: the model gets a
+        small cropped picture of one spot OCR could not read, never a page.
+        Returns its plain-text answer."""
+        import base64
+        data = base64.b64encode(png).decode()
+        if self.b.name == "anthropic":
+            msg = self.client.messages.create(
+                model=self.model, max_tokens=2000,
+                messages=[{"role": "user", "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}},
+                    {"type": "text", "text": prompt}]}])
+            return "".join(b.text for b in msg.content if b.type == "text").strip()
+        r = self.client.chat.completions.create(
+            model=self.model,
+            messages=[{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{data}"}},
+                {"type": "text", "text": prompt}]}])
+        return (r.choices[0].message.content or "").strip()
 
     def list_models(self) -> list[str]:
         """Models the server offers (local servers and OpenAI-compatible APIs)."""

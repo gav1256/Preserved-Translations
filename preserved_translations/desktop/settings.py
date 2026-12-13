@@ -78,6 +78,20 @@ class Settings:
         from sefer_ocr import google_ocr
         return "google" if google_ocr.api_key() else "tesseract"
 
+    # AI reading of unclear spots (opt-in, off by default) -----------------
+    @property
+    def spot_reader(self) -> str:
+        """'' (off) or the back-end that reads unclear spots from their crops."""
+        b = self.data.get("spot_reader", "")
+        return b if b in BACKENDS else ""
+
+    def spot_kwargs(self) -> dict:
+        b = self.spot_reader
+        if not b:
+            return {}
+        return {"model": self.data.get("spot_model") or self.model(b) or BACKENDS[b].default_model,
+                "api_key": self.api_key(b) or None, "base_url": self.base_url(b) or None}
+
     @property
     def tesseract(self) -> str:
         return self.data.get("tesseract", "")

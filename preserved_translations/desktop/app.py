@@ -153,6 +153,24 @@ class SettingsDialog(QDialog):
         fr.addRow(self.gocr)
         fr.addRow("API key", self.gkey)
         fr.addRow(gnote)
+        self.spots = QCheckBox("Before asking me, let an AI model try to read unclear spots")
+        self.spots.setChecked(bool(st.spot_reader))
+        self.spot_backend = QComboBox()
+        for b in BACKENDS.values():
+            if not b.local or b.name == "ollama":
+                self.spot_backend.addItem(b.label, b.name)
+        self.spot_backend.setCurrentIndex(max(0, self.spot_backend.findData(st.spot_reader or "anthropic")))
+        self.spot_model = QLineEdit(st.data.get("spot_model", ""))
+        self.spot_model.setPlaceholderText("default: the back-end's default model (Claude: claude-opus-5-5)")
+        snote = QLabel("Off by default. When on, only the small cropped picture of each spot OCR could not "
+                       "read is sent to this model (never whole pages); what it cannot read is still shown "
+                       "to you. Uses the API key set for that back-end on the Translator tab. The model "
+                       "must accept images (Claude, GPT, Gemini, Grok; local: a vision model).")
+        snote.setWordWrap(True)
+        fr.addRow(self.spots)
+        fr.addRow("AI reader", self.spot_backend)
+        fr.addRow("Model", self.spot_model)
+        fr.addRow(snote)
         tabs.addTab(r, "OCR")
 
         bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
@@ -236,6 +254,8 @@ class SettingsDialog(QDialog):
         self.st.data["library"] = self.library.text().strip()
         self.st.data["tesseract"] = self.tess.text().strip()
         self.st.data["english_ocr"] = "google" if self.gocr.isChecked() else "tesseract"
+        self.st.data["spot_reader"] = self.spot_backend.currentData() if self.spots.isChecked() else ""
+        self.st.data["spot_model"] = self.spot_model.text().strip()
         if self.gkey.isModified() and not S.Settings.set_api_key(S.Settings.GOOGLE, self.gkey.text().strip()):
             QMessageBox.warning(self, "API key", "No system keychain is available, so the Google key was "
                                 "not saved. Set GOOGLE_VISION_API_KEY as an environment variable instead.")
@@ -314,11 +334,46 @@ class Main(QMainWindow):
         self.progress.hide()
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
+        # pages to photograph again (sefer_ocr.rescan), after reading
+        self.rescan_box = QWidget()
+        rb = QVBoxLayout(self.rescan_box)
+        rb.setContentsMargins(0, 0, 0, 0)
+        self.rescan_lbl = QLabel()
+        self.rescan_lbl.setWordWrap(True)
+        self.rescan_list = QListWidget()
+        self.rescan_list.setWordWrap(True)
+        self.rescan_list.currentItemChanged.connect(self.rescan_selected)
+        rrow = QHBoxLayout()
+        self.b_replace = QPushButton("Replace with new photo…")
+        self.b_add = QPushButton("Add missing pages…")
+        self.b_move = QPushButton("Move to its place")
+        self.b_remove = QPushButton("Remove this image")
+        self.b_skip = QPushButton("Can't rescan: skip")
+        self.b_type = QPushButton("Type the text…")
+        self.b_close = QPushButton("Close-up photo…")
+        self.b_ai = QPushButton("Ask AI to read")
+        self.crop = QLabel()
+        self.crop.setAlignment(Qt.AlignCenter)
+        self.crop.hide()
+        for b, fn in ((self.b_replace, self.rescan_replace), (self.b_add, self.rescan_add),
+                      (self.b_move, self.rescan_move), (self.b_remove, self.rescan_remove), (self.b_skip, self.rescan_skip)):
+            b.clicked.connect(fn)
+            rrow.addWidget(b)
+        for b, fn in ((self.b_type, self.spot_type), (self.b_close, self.spot_photo), (self.b_ai, self.spot_ai)):
+            b.clicked.connect(fn)
+            rrow.insertWidget(rrow.count() - 1, b)
+        self.b_skip.setToolTip("Keep the page as it is and stop asking (e.g. the book is no longer at hand).")
+        rb.addWidget(self.rescan_lbl)
+        rb.addWidget(self.rescan_list, 1)
+        rb.addWidget(self.crop)
+        rb.addLayout(rrow)
+        self.rescan_box.hide()
         rv.addWidget(self.title)
         rv.addWidget(self.stat)
         rv.addLayout(row)
         rv.addLayout(btns)
         rv.addWidget(self.progress)
+        rv.addWidget(self.rescan_box, 1)
         rv.addWidget(self.log, 1)
 
         split = QSplitter()
@@ -381,6 +436,175 @@ class Main(QMainWindow):
         self.b_open.setEnabled(bool(st["pdf"]) and self.thread is None)
         self.b_learn.setEnabled(st["extracted"] > 0)
         self.find.setEnabled(st["extracted"] > 0)
+        self.show_rescan(b)
+
+    # --- pages to rescan --------------------------------------------------------
+    def show_rescan(self, b):
+        rep = jobs.rescan_report(b) if b and b.status()["extracted"] else {"rescan": []}
+        items = rep.get("rescan") or []
+        self.rescan_list.clear()
+        if not items:
+            self.rescan_box.hide()
+            return
+        n = rep.get("numbering") or {}
+        nums = f" Printed page numbers found from {n['first']} to {n['last']}." if n.get("found") else ""
+        self.rescan_lbl.setText(f"<b>Pages to rescan</b> ({len(items)}). If you still have the book, photograph "
+                                f"these again and send them in; the rest of the book is kept.{nums}")
+        icons = {"add": "➕", "retake": "📷", "move": "↕", "remove": "✂", "unclear": "✎", "check": "🔍"}
+        for e in items:
+            it = QListWidgetItem(f"{icons.get(e['action'], '•')} {e['text']}")
+            it.setData(Qt.UserRole, e)
+            self.rescan_list.addItem(it)
+        self.rescan_box.show()
+        self.rescan_list.setCurrentRow(0)
+
+    def rescan_selected(self, *_):
+        it = self.rescan_list.currentItem()
+        e = it.data(Qt.UserRole) if it else None
+        busy = self.thread is not None
+        act = e["action"] if e else ""
+        self.b_replace.setEnabled(not busy and act in ("retake", "check"))
+        self.b_move.setEnabled(not busy and act == "move")
+        self.b_add.setEnabled(not busy and act == "add")
+        self.b_remove.setEnabled(not busy and act == "remove")
+        self.b_skip.setEnabled(not busy and bool(e))
+        spot = act == "unclear"
+        for w in (self.b_type, self.b_close, self.b_ai):
+            w.setVisible(spot)
+            w.setEnabled(not busy)
+        self.b_ai.setVisible(spot and bool(self.st.spot_reader))
+        for w in (self.b_replace, self.b_add, self.b_move, self.b_remove):
+            w.setVisible(not spot)
+        self.crop.hide()
+        b = self.book()
+        if spot and b and e.get("crop") and (b.work / e["crop"]).exists():
+            from PySide6.QtGui import QPixmap
+            pm = QPixmap(str(b.work / e["crop"]))
+            if pm.width() > 900:
+                pm = pm.scaledToWidth(900, Qt.SmoothTransformation)
+            self.crop.setPixmap(pm)
+            self.crop.show()
+
+    def _entry(self):
+        it = self.rescan_list.currentItem()
+        return it.data(Qt.UserRole) if it else None
+
+    def _photos(self, title: str, many: bool) -> list[Path]:
+        filt = "Pages (*.png *.jpg *.jpeg *.tif *.tiff *.webp *.pdf);;All files (*)"
+        start = str(Path.home() / "Downloads")
+        if many:
+            files, _ = QFileDialog.getOpenFileNames(self, title, start, filt)
+        else:
+            f, _ = QFileDialog.getOpenFileName(self, title, start, filt)
+            files = [f] if f else []
+        return [Path(f) for f in files]
+
+    def _reread(self, what: str):
+        self.say(what + " Reading the new pages…")
+        self.do_read()
+
+    def rescan_replace(self):
+        e, b = self._entry(), self.book()
+        if not e:
+            return
+        ref = e["where"]
+        files = self._photos(f"New photo for image {ref['image']}", many=False)
+        if not files:
+            return
+        try:
+            files = jobs.photos_from(files, b.work)
+            b.replace_page(ref["key"], files[0])
+        except (KeyError, ValueError, OSError) as err:
+            QMessageBox.warning(self, "Replace page", str(err))
+            return
+        self._reread(f"Replaced image {ref['image']} with {files[0].name}.")
+
+    def rescan_add(self):
+        e, b = self._entry(), self.book()
+        if not e:
+            return
+        files = self._photos("Photos of the missing pages, in order", many=True)
+        if not files:
+            return
+        try:
+            files = jobs.photos_from(files, b.work)
+            new = b.add_pages(e["after"]["key"], files)
+        except (KeyError, ValueError, OSError) as err:
+            QMessageBox.warning(self, "Add pages", str(err))
+            return
+        self._reread(f"Added {len(new)} photo(s) after image {e['after']['image']}.")
+
+    def rescan_move(self):
+        e, b = self._entry(), self.book()
+        if not e:
+            return
+        try:
+            b.move_page(e["where"]["key"], e["after"]["key"])
+        except KeyError as err:
+            QMessageBox.warning(self, "Move page", str(err))
+            return
+        self._reread(f"Moved image {e['where']['image']} to after image {e['after']['image']}.")
+
+    def rescan_remove(self):
+        e, b = self._entry(), self.book()
+        if not e:
+            return
+        ref = e["where"]
+        if QMessageBox.question(self, "Remove image", f"Remove image {ref['image']} from the book? "
+                                "(Its photo and anything made from it.)") != QMessageBox.Yes:
+            return
+        b.remove_page(ref["key"])
+        self.say(f"Removed image {ref['image']}.")
+        jobs.check_pages(b)
+        self.refresh()
+
+    def _ask_text(self, e, start: str, how: str):
+        from PySide6.QtWidgets import QInputDialog
+        text, ok = QInputDialog.getMultiLineText(
+            self, "Text of this spot", f"Image {e['where']['image']}"
+            + (f", {e['where']['printed']}" if e['where'].get('printed') else "")
+            + ": type or correct the text exactly as printed.", start)
+        if ok and text.strip():
+            jobs.fix_spot(self.book(), e, text, how)
+            self.say(f"Saved the text of the spot on image {e['where']['image']}; that page will be "
+                     "translated again.")
+            self.show_rescan(self.book())
+
+    def spot_type(self):
+        e = self._entry()
+        if e:
+            self._ask_text(e, e.get("ocr", ""), "typed")
+
+    def spot_photo(self):
+        e = self._entry()
+        if not e:
+            return
+        files = self._photos("Close-up photo of this spot", many=False)
+        if not files:
+            return
+        try:
+            files = jobs.photos_from(files, self.book().work)
+            text = jobs.read_photo_text(files[0], self.book())
+        except OSError as err:
+            QMessageBox.warning(self, "Close-up photo", str(err))
+            return
+        if not text:
+            QMessageBox.information(self, "Close-up photo", "No text could be read in that photo; type it "
+                                    "instead, or try a sharper photo.")
+        self._ask_text(e, text or e.get("ocr", ""), "photo")
+
+    def spot_ai(self):
+        b = self.book()
+        if b and self.st.spot_reader:
+            self.start("AI reads unclear spots", jobs.read_spots_with_ai, b, self.st.spot_reader,
+                       then=lambda r: self.say(f"AI read {r['read']} spot(s); {r['left']} left for you."),
+                       **self.st.spot_kwargs())
+
+    def rescan_skip(self):
+        e, b = self._entry(), self.book()
+        if e:
+            jobs.skip_rescan(b, e)
+            self.show_rescan(b)
 
     def set_target(self, t):
         b = self.book()
@@ -447,7 +671,15 @@ class Main(QMainWindow):
         if problems:
             QMessageBox.warning(self, "Tesseract OCR", "\n".join(problems))
             return
-        self.start("Read pages", jobs.extract_book, self.book(), then=then)
+        def after(result):
+            b = self.book()
+            if self.st.spot_reader and b and any(e["action"] == "unclear" for e in jobs.rescan_report(b)["rescan"]):
+                self.start("AI reads unclear spots", jobs.read_spots_with_ai, b, self.st.spot_reader,
+                           then=lambda r: (self.say(f"AI read {r['read']} spot(s); {r['left']} left for you."),
+                                           then and then(result)), **self.st.spot_kwargs())
+            elif then:
+                then(result)
+        self.start("Read pages", jobs.extract_book, self.book(), then=after)
 
     def do_translate(self, *_, then=None):
         b, name = self.book(), self.st.backend
