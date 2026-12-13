@@ -86,10 +86,10 @@ def test_provider_registry(monkeypatch):
         get_provider("xai", model="grok-4")
 
 
-def _images(folder, names):
+def _images(folder, names, start=1):
     from .conftest import make_page
     folder.mkdir(parents=True, exist_ok=True)
-    for i, n in enumerate(names, 1):
+    for i, n in enumerate(names, start):
         make_page(folder / n, i)
     return [folder / n for n in names]
 
@@ -107,9 +107,12 @@ def test_several_images_are_one_book_in_natural_order(tmp_path):
 
 def test_same_names_from_two_folders_are_kept(tmp_path):
     a = _images(tmp_path / "a", ["1.png"])
-    c = _images(tmp_path / "c", ["1.png"])
+    c = _images(tmp_path / "c", ["1.png"], start=2)      # another page, same file name
     b = Library(tmp_path / "lib").import_any(a + c)[0]
     assert len(b.inputs()) == 2
+    d = _images(tmp_path / "d", ["1.png"])                # the same picture again: left out
+    b = Library(tmp_path / "lib").import_any(a + d)[0]
+    assert len(b.inputs()) == 1 and len(b.info["dropped_copies"]) == 1
 
 
 def test_folder_of_book_folders(tmp_path, package):

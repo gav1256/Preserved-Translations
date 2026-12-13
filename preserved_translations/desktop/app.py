@@ -10,10 +10,11 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QPixmap
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
-                               QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
-                               QProgressBar, QPushButton, QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+                               QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
+                               QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
+                               QProgressBar, QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
+                               QTabWidget, QVBoxLayout, QWidget)
 
 from .. import jobs
 from ..library import Library, PackageError
@@ -380,6 +381,76 @@ class SettingsDialog(QDialog):
         super().accept()
 
 
+def _dropped_paths(e) -> list[Path]:
+    return [Path(u.toLocalFile()) for u in e.mimeData().urls() if u.isLocalFile()]
+
+
+class RescanTable(QTableWidget):
+    """The "Pages to rescan" table: Page number, Image, Reason. A photo
+    dropped on a row is put in for that row."""
+    dropped = Signal(int, list)          # row, paths
+
+    def __init__(self):
+        super().__init__(0, 4)
+        self.setHorizontalHeaderLabels(["", "Page number", "Image", "Reason"])
+        self.verticalHeader().hide()
+        self.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.setWordWrap(True)
+        h = self.horizontalHeader()
+        h.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        h.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        h.setSectionResizeMode(2, QHeaderView.Interactive)
+        h.setStretchLastSection(True)
+        self.setColumnWidth(2, 220)
+        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
+        self.setDragDropMode(QAbstractItemView.DropOnly)
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dragMoveEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        paths = _dropped_paths(e)
+        if paths:
+            e.acceptProposedAction()
+            self.dropped.emit(self.rowAt(int(e.position().y())), paths)
+
+
+class DropZone(QLabel):
+    """Drop new photos here: each is matched to its row by its page number."""
+    dropped = Signal(list)
+    clicked = Signal()
+
+    def __init__(self, text: str):
+        super().__init__(text)
+        self.setAlignment(Qt.AlignCenter)
+        self.setWordWrap(True)
+        self.setMinimumHeight(54)
+        self.setStyleSheet("QLabel{border:2px dashed #888;border-radius:8px;padding:8px;color:#555}")
+        self.setAcceptDrops(True)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        paths = _dropped_paths(e)
+        if paths:
+            e.acceptProposedAction()
+            self.dropped.emit(paths)
+
+    def mousePressEvent(self, e):
+        self.clicked.emit()
+
+
 class Main(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -503,9 +574,20 @@ class Main(QMainWindow):
         rb.setContentsMargins(0, 0, 0, 0)
         self.rescan_lbl = QLabel()
         self.rescan_lbl.setWordWrap(True)
-        self.rescan_list = QListWidget()
-        self.rescan_list.setWordWrap(True)
-        self.rescan_list.currentItemChanged.connect(self.rescan_selected)
+        self.rescan_table = RescanTable()
+        self.rescan_table.itemSelectionChanged.connect(self.rescan_selected)
+        self.rescan_table.dropped.connect(self.rescan_row_drop)
+        self._rows: list[dict] = []
+        self.dropzone = DropZone("Drop new photos here (or click to choose them). Each one's page number is "
+                                 "read and it goes to its row; a photo that can't be matched is listed below, "
+                                 "to drop on its row.")
+        self.dropzone.dropped.connect(self.rescan_drop_any)
+        self.dropzone.clicked.connect(lambda: self.rescan_drop_any(self._photos("New photos", many=True)))
+        self.unmatched = QLabel()
+        self.unmatched.setWordWrap(True)
+        self.unmatched.hide()
+        self.b_number = QPushButton("Type page number…")
+        self.b_number.clicked.connect(self.rescan_number)
         rrow = QHBoxLayout()
         self.b_replace = QPushButton("Replace with new photo…")
         self.b_add = QPushButton("Add missing pages…")
@@ -526,8 +608,11 @@ class Main(QMainWindow):
             b.clicked.connect(fn)
             rrow.insertWidget(rrow.count() - 1, b)
         self.b_skip.setToolTip("Keep the page as it is and stop asking (e.g. the book is no longer at hand).")
+        rrow.insertWidget(0, self.b_number)
         rb.addWidget(self.rescan_lbl)
-        rb.addWidget(self.rescan_list, 1)
+        rb.addWidget(self.dropzone)
+        rb.addWidget(self.unmatched)
+        rb.addWidget(self.rescan_table, 1)
         rb.addWidget(self.crop)
         rb.addLayout(rrow)
         self.rescan_box.hide()
@@ -671,33 +756,46 @@ class Main(QMainWindow):
     # --- pages to rescan --------------------------------------------------------
     def show_rescan(self, b):
         rep = jobs.rescan_report(b) if b and b.status()["extracted"] else {"rescan": []}
-        items = rep.get("rescan") or []
-        self.rescan_list.clear()
-        if not items:
+        rows = jobs.table_rows(b, rep) if b and b.status()["extracted"] else []
+        self.rescan_table.setRowCount(0)
+        self._rows = rows
+        todo = [r for r in rows if not r.get("done")]
+        if not rows:
             self.rescan_box.hide()
             return
         n = rep.get("numbering") or {}
         nums = f" Printed page numbers found from {n['first']} to {n['last']}." if n.get("found") else ""
-        self.rescan_lbl.setText(f"<b>Pages to rescan</b> ({len(items)}). If you still have the book, photograph "
-                                f"these again and send them in; the rest of the book is kept.{nums}")
-        icons = {"add": "➕", "retake": "📷", "move": "↕", "remove": "✂", "unclear": "✎", "check": "🔍"}
-        for e in items:
-            it = QListWidgetItem(f"{icons.get(e['action'], '•')} {e['text']}")
-            it.setData(Qt.UserRole, e)
-            self.rescan_list.addItem(it)
+        notes = [r["text"] for r in rep.get("rescan", []) if r["action"] in ("order",)]
+        self.rescan_lbl.setText(f"<b>{b.title}</b>: pages to rescan ({len(todo)}). Photograph these again and "
+                                f"drop the photos here; the rest of the book is kept.{nums}"
+                                + ("<br>" + "<br>".join(notes) if notes else ""))
+        icons = {"add": "➕", "retake": "📷", "move": "↕", "remove": "✂", "unclear": "✎", "check": "🔍",
+                 "number": "#", "order": "⇄", "done": "✓"}
+        self.rescan_table.setRowCount(len(rows))
+        for i, e in enumerate(rows):
+            cells = (icons.get(e["action"], "•"),) + jobs.row_cells(e)
+            for c, t in enumerate(cells):
+                it = QTableWidgetItem(t)
+                it.setToolTip(e.get("text", ""))
+                if e.get("done"):
+                    it.setForeground(Qt.darkGreen)
+                self.rescan_table.setItem(i, c, it)
+        self.rescan_table.resizeRowsToContents()
         self.rescan_box.show()
-        self.rescan_list.setCurrentRow(0)
+        first = next((i for i, r in enumerate(rows) if not r.get("done")), 0)
+        self.rescan_table.selectRow(first)
 
     def rescan_selected(self, *_):
-        it = self.rescan_list.currentItem()
-        e = it.data(Qt.UserRole) if it else None
+        e = self._entry()
         busy = self.thread is not None
         act = e["action"] if e else ""
-        self.b_replace.setEnabled(not busy and act in ("retake", "check"))
+        self.b_replace.setEnabled(not busy and act in ("retake", "check", "number"))
         self.b_move.setEnabled(not busy and act == "move")
         self.b_add.setEnabled(not busy and act == "add")
         self.b_remove.setEnabled(not busy and act == "remove")
-        self.b_skip.setEnabled(not busy and bool(e))
+        self.b_skip.setEnabled(not busy and bool(e) and not e.get("done") and act not in ("order", "number"))
+        self.b_number.setVisible(act == "number")
+        self.b_number.setEnabled(not busy)
         spot = act == "unclear"
         for w in (self.b_type, self.b_close, self.b_ai):
             w.setVisible(spot)
@@ -707,17 +805,93 @@ class Main(QMainWindow):
             w.setVisible(not spot)
         self.crop.hide()
         b = self.book()
+        pic = None
         if spot and b and e.get("crop") and (b.work / e["crop"]).exists():
-            from PySide6.QtGui import QPixmap
-            pm = QPixmap(str(b.work / e["crop"]))
-            if pm.width() > 900:
-                pm = pm.scaledToWidth(900, Qt.SmoothTransformation)
+            pic, width = b.work / e["crop"], 900
+        elif act == "number" and b:
+            lp = b.work / "layout" / f"{e['where']['key']}.json"
+            if lp.exists():
+                import json
+                pic = b.work / "pages" / json.loads(lp.read_text(encoding="utf-8")).get("image", "")
+            width = 420
+        if pic is not None and pic.is_file():
+            pm = QPixmap(str(pic))
+            if act == "number":
+                pm = pm.scaledToHeight(min(pm.height(), 560), Qt.SmoothTransformation)
+            elif pm.width() > width:
+                pm = pm.scaledToWidth(width, Qt.SmoothTransformation)
             self.crop.setPixmap(pm)
             self.crop.show()
 
     def _entry(self):
-        it = self.rescan_list.currentItem()
-        return it.data(Qt.UserRole) if it else None
+        r = self.rescan_table.currentRow()
+        return self._rows[r] if 0 <= r < len(self._rows) else None
+
+    def rescan_row_drop(self, row: int, paths: list):
+        """Photos dropped on one row: put in for that row (its page number is
+        checked first), then the new pages are read."""
+        b = self.book()
+        if not b or self.thread:
+            return
+        if not (0 <= row < len(self._rows)) or self._rows[row].get("done"):
+            self.rescan_drop_any(paths)
+            return
+        e = self._rows[row]
+        try:
+            files = jobs.photos_from([Path(p) for p in paths], b.work)
+            r = jobs.place_on_row(b, e, files)
+            if not r["ok"] and r.get("number") is not None:
+                if QMessageBox.question(self, "Page number", f"{r['file']} shows page {r['number']}, but this row "
+                                        f"is for {r['expected']}. Put it here anyway?") != QMessageBox.Yes:
+                    return
+                r = jobs.place_on_row(b, e, files, number_check=False)
+        except (KeyError, ValueError, OSError) as err:
+            QMessageBox.warning(self, "New photo", str(err))
+            return
+        if not r["ok"]:
+            QMessageBox.information(self, "New photo", r.get("reason", "Not placed."))
+            return
+        if r.get("copies"):
+            self.say("Left out (already in the book, the same picture): " + ", ".join(r["copies"]))
+        self.show_rescan(b)
+        self._reread(f"✓ {jobs.row_cells(e)[0] or 'Row'}: photo {r['how']}.")
+
+    def rescan_drop_any(self, paths: list):
+        """Photos dropped on the drop zone: each goes to its row by the page
+        number read on it; the ones that can't be matched are listed."""
+        b = self.book()
+        if not b or not paths or self.thread:
+            return
+
+        def then(r):
+            msg = [f"Placed {len(r['placed'])} photo(s) by their page numbers."]
+            if r["copies"]:
+                msg.append(f"Left out {len(r['copies'])} exact copy(ies) of photos already in the book: "
+                           + ", ".join(r["copies"]) + ".")
+            self.say(" ".join(msg))
+            if r["unmatched"]:
+                self.unmatched.setText("<b>Not matched</b>, drop these on their row: " + ", ".join(
+                    f"{u['file']} ({'no page number read' if u['number'] is None else 'p. %d: no row for it' % u['number']})"
+                    for u in r["unmatched"]))
+                self.unmatched.show()
+            else:
+                self.unmatched.hide()
+            self.show_rescan(b)
+            if r["placed"]:
+                self._reread("Reading the new photos…")
+        self.start("Place new photos", jobs.place_photo_files, b, [Path(p) for p in paths], then=then)
+
+    def rescan_number(self):
+        e, b = self._entry(), self.book()
+        if not e or e["action"] != "number":
+            return
+        guess = jobs._label_value(e["where"].get("printed", "")) or 1
+        n, ok = QInputDialog.getInt(self, "Page number", f"The page number printed on {e['where'].get('file')}:",
+                                    int(guess), 1, 99999)
+        if ok:
+            jobs.set_page_number(b, e["where"], n)
+            self.say(f"{e['where'].get('file')} is p. {n}.")
+            self.show_rescan(b)
 
     def _photos(self, title: str, many: bool) -> list[Path]:
         filt = "Pages (*.png *.jpg *.jpeg *.tif *.tiff *.webp *.pdf);;All files (*)"
