@@ -65,6 +65,21 @@ or your Claude/ChatGPT desktop app through MCP. Only the extracted text is
 sent to a model, never the page image. See [docs/DESKTOP.md](docs/DESKTOP.md)
 and [docs/BOOK-PACKAGE.md](docs/BOOK-PACKAGE.md).
 
+**Learn** (once a book has translated pages) opens a reading view of the
+original page as printed. Tap a word, or drag across a phrase, and a side
+panel shows what it means there, the book's glossary entries for it, and the
+paragraph's translation with the matching words marked. Word and phrase
+explanations come from the translator back-end you chose (text only: the
+selection, its paragraph and that paragraph's translation) and are kept in
+`work/learn/`. A **Text** view shows the page's paragraphs in a book face for
+selecting text.
+
+**Find** (the search box in the main window, and in the Learn window) looks
+for a word or phrase in the book's OCR text, on every page, and opens the page
+with it marked; it works in both views and for books that are read but not
+yet translated. Vowel points, punctuation and case are ignored, and a Hebrew
+word is found with its prefixes (ו, ה, ב, ל ...).
+
 ## Setup
 
 ```

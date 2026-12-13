@@ -381,10 +381,10 @@ def facing(work: Path, out_dir: Path | None = None, book_dir: str = "auto",
     translated_dir = translated_dir or work / "out"
     layouts = []
     for lp in sorted((work / "layout").glob("*.json")):
-        lay = json.loads(lp.read_text())
+        lay = json.loads(lp.read_text(encoding="utf-8"))
         tp = work / "translations" / lp.name
         if tp.exists():
-            apply_translations(lay, json.loads(tp.read_text()))
+            apply_translations(lay, json.loads(tp.read_text(encoding="utf-8")))
         layouts.append((lp.stem, lay))
     rtl = source_is_rtl([l for _, l in layouts]) if book_dir == "auto" else book_dir == "rtl"
 
@@ -399,7 +399,7 @@ def facing(work: Path, out_dir: Path | None = None, book_dir: str = "auto",
         if tr.size != orig.size:
             tr = tr.resize(orig.size, Image.LANCZOS)
         fp = tp.with_suffix(".fit.json")
-        fit = json.loads(fp.read_text()) if fp.exists() else {}
+        fit = json.loads(fp.read_text(encoding="utf-8")) if fp.exists() else {}
         for k, (a, b) in enumerate(book_pages(orig.width, fold_of(lay, orig), rtl)):
             box = (a, 0, b, orig.height)
             if overflow == "always" or (overflow == "auto" and page_is_tight(fit, (a, b), orig.height)):

@@ -17,6 +17,6 @@ class ManualProvider:
         ans = self.work / "answers"
         req.mkdir(parents=True, exist_ok=True)
         ans.mkdir(parents=True, exist_ok=True)
-        (req / f"{name}.txt").write_text("SYSTEM:\n" + system + "\n\nUSER:\n" + user)
+        (req / f"{name}.txt").write_text("SYSTEM:\n" + system + "\n\nUSER:\n" + user, encoding="utf-8")
         a = ans / f"{name}.json"
-        return a.read_text() if a.exists() else None
+        return a.read_text(encoding="utf-8") if a.exists() else None
