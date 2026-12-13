@@ -116,6 +116,16 @@ whose number could not be read (a title page, a number cut off at the foot)
 is a row of its own, marked *assumed*: the page is shown, and you can type
 its number or drop a new photo.
 
+**Unclear spots are settled before you are asked.** Each one's crop is read
+again by other readers, in the order set on the Settings OCR tab: Dicta's
+free OCR (Hebrew), Google Vision (with a key), our own OCR close up (enlarged,
+each Hebrew model), then the AI model you connected, if you turned that on. A
+reading of the same line with clearly more real words than OCR's, or one two
+readers agree on, is used (`fixed_by: "auto: …"`); only the rest are left in
+the table, with the readings offered as suggestions to pick from
+(`work/rescan/suggestions.json`). Only the crop of a spot is ever sent. On
+Pninei Simcha our own close-up reading alone settled 40 of 76 spots.
+
 **The same page twice.** An exact copy of a photo already in the book (the
 same picture saved again) is left out at import and when adding pages. Another
 photo of a page already in the book is read, then used as a second reading:
