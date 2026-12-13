@@ -4,6 +4,7 @@ kind keep/skip and coloured handwriting are left untouched."""
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -15,13 +16,16 @@ from . import sizes
 
 FONT_DIRS = [Path("/usr/share/fonts/truetype/culmus"), Path("/usr/share/fonts/truetype/noto"),
              Path("/usr/share/fonts/truetype/liberation"), Path("/usr/share/fonts/truetype/dejavu"),
-             Path(__file__).parent / "fonts"]
+             Path(__file__).parent / "fonts",
+             # last resort for Latin type: the system's Times New Roman (Windows, Mac)
+             Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts",
+             Path("/System/Library/Fonts/Supplemental"), Path("/Library/Fonts")]
 FONTS = {
     "regular": ["FrankRuehlCLM-Medium.ttf", "NotoSerifHebrew-Regular.ttf"],
     "bold": ["FrankRuehlCLM-Bold.ttf", "NotoSerifHebrew-Bold.ttf"],
     # Latin type for translations into a left-to-right language (Hebrew -> English)
-    "lregular": ["LiberationSerif-Regular.ttf", "NotoSerif-Regular.ttf", "DejaVuSerif.ttf"],
-    "lbold": ["LiberationSerif-Bold.ttf", "NotoSerif-Bold.ttf", "DejaVuSerif-Bold.ttf"],
+    "lregular": ["LiberationSerif-Regular.ttf", "NotoSerif-Regular.ttf", "DejaVuSerif.ttf", "times.ttf", "Times New Roman.ttf"],
+    "lbold": ["LiberationSerif-Bold.ttf", "NotoSerif-Bold.ttf", "DejaVuSerif-Bold.ttf", "timesbd.ttf", "Times New Roman Bold.ttf"],
 }
 _font_cache: dict = {}
 
