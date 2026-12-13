@@ -38,7 +38,8 @@ jobs:
         run: |
           brew install fribidi
           mkdir -p packaging/native
-          cp "$(brew --prefix fribidi)/lib/libfribidi.0.dylib" packaging/native/
+          # Pillow dlopens "libfribidi.dylib" by that exact name (native.py)
+          cp -L "$(brew --prefix fribidi)/lib/libfribidi.0.dylib" packaging/native/libfribidi.dylib
       - name: FriBiDi for right-to-left text (Windows)
         if: runner.os == 'Windows'
         shell: bash
