@@ -237,10 +237,17 @@ class SettingsDialog(QDialog):
                        "to you. Uses the API key set for that back-end on the Translator tab. The model "
                        "must accept images (Claude, GPT, Gemini, Grok; local: a vision model).")
         snote.setWordWrap(True)
+        self.initials = QCheckBox("Let the AI model above name decorated first letters our OCR cannot read")
+        self.initials.setChecked(bool(st.initial_reader))
+        inote = QLabel("On when a Claude key is set. Only a small crop of the letter and the start of its "
+                       "line is sent, and the model answers with the letter alone.")
+        inote.setWordWrap(True)
         fr.addRow(self.spots)
         fr.addRow("AI reader", self.spot_backend)
         fr.addRow("Model", self.spot_model)
         fr.addRow(snote)
+        fr.addRow(self.initials)
+        fr.addRow(inote)
         tabs.addTab(r, "OCR")
 
         bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
@@ -374,6 +381,7 @@ class SettingsDialog(QDialog):
         self.st.data["english_ocr"] = "google" if self.gocr.isChecked() else "tesseract"
         self.st.data["spot_reader"] = self.spot_backend.currentData() if self.spots.isChecked() else ""
         self.st.data["spot_model"] = self.spot_model.text().strip()
+        self.st.data["initial_reader"] = self.spot_backend.currentData() if self.initials.isChecked() else ""
         if self.gkey.isModified() and not S.Settings.set_api_key(S.Settings.GOOGLE, self.gkey.text().strip()):
             QMessageBox.warning(self, "API key", "No system keychain is available, so the Google key was "
                                 "not saved. Set GOOGLE_VISION_API_KEY as an environment variable instead.")
@@ -1115,6 +1123,11 @@ class Main(QMainWindow):
             return
         def after(result):
             b = self.book()
+            if self.st.initial_reader and b and not getattr(after, "letters_done", False):
+                after.letters_done = True
+                self.start("AI reads decorated first letters", jobs.read_initials_with_ai, b,
+                           self.st.initial_reader, then=lambda r: after(result), **self.st.initial_kwargs())
+                return
             if self.st.spot_reader and b and any(e["action"] == "unclear" for e in jobs.rescan_report(b)["rescan"]):
                 self.start("AI reads unclear spots", jobs.read_spots_with_ai, b, self.st.spot_reader,
                            then=lambda r: (self.say(f"AI read {r['read']} spot(s); {r['left']} left for you."),

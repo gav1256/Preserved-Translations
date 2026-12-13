@@ -115,3 +115,26 @@ def test_ai_unreadable_stays_for_the_person(tmp_path, package, monkeypatch):
     b = _book_with_spot(tmp_path, package)
     jobs.check_pages(b, quiet=True)
     assert jobs.read_spots_with_ai(b, "anthropic") == {"read": 0, "left": 1}
+
+
+def test_ai_names_a_decorated_first_letter(tmp_path, package, monkeypatch):
+    """A drop cap our OCR guessed (טוב for רוב): the AI gets only a crop of
+    the letter and the start of its line, and its letter is joined again."""
+    from preserved_translations.providers import llm
+    sent = []
+    monkeypatch.setattr(llm.LLM, "__init__", lambda self, *a, **k: None)
+    monkeypatch.setattr(llm.LLM, "read_image", lambda self, png, prompt: sent.append(png) or "ר")
+    b = _book_with_spot(tmp_path, package)
+    lp = b.work / "layout" / "p001.json"
+    lay = json.loads(lp.read_text())
+    lay["direction"] = "rtl"
+    lay["segments"][0].update(text="טוב השיחות", lines=[{"bbox": [150, 170, 900, 210], "text": "טוב השיחות"}])
+    lay["elements"] = [{"type": "initial", "bbox": [920, 165, 1000, 250], "holds": ["s1"], "text": "ט",
+                        "guessed": True, "rest": "וב", "word": "טוב", "line": [150, 170, 900, 210]}]
+    lp.write_text(json.dumps(lay))
+    assert jobs.read_initials_with_ai(b, "anthropic") == {"asked": 1, "changed": 1}
+    crop = Image.open(__import__("io").BytesIO(sent[0]))
+    assert crop.height < 150 and crop.width < 400      # the letter and a little of its line, never the page
+    out = json.loads(lp.read_text())
+    assert out["segments"][0]["text"] == "רוב השיחות" and out["elements"][0]["read_by"] == "ai"
+    assert jobs.read_initials_with_ai(b, "anthropic") == {"asked": 0, "changed": 0}   # asked once only

@@ -134,6 +134,27 @@ class Settings:
         return {"model": self.data.get("spot_model") or self.model(b) or BACKENDS[b].default_model,
                 "api_key": self.api_key(b) or None, "base_url": self.base_url(b) or None}
 
+    # AI reading of decorated first letters (drop caps) -------------------
+    @property
+    def initial_reader(self) -> str:
+        """The back-end that names decorated first letters from their crops:
+        the person's choice; by default the spot reader, else Claude when a
+        Claude key is set ('' = off)."""
+        if "initial_reader" in self.data:
+            b = self.data["initial_reader"]
+            return b if b in BACKENDS else ""
+        if self.spot_reader:
+            return self.spot_reader
+        return "anthropic" if self.api_key("anthropic") else ""
+
+    def initial_kwargs(self) -> dict:
+        b = self.initial_reader
+        if not b:
+            return {}
+        model = self.data.get("spot_model") if b == self.spot_reader else ""
+        return {"model": model or self.model(b) or BACKENDS[b].default_model,
+                "api_key": self.api_key(b) or None, "base_url": self.base_url(b) or None}
+
     @property
     def tesseract(self) -> str:
         return self.data.get("tesseract", "")

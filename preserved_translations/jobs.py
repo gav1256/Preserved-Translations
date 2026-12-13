@@ -334,6 +334,33 @@ def read_spots_with_ai(book: Book, backend: str, **kw) -> dict:
     return {"read": n, "left": left}
 
 
+def read_initials_with_ai(book: Book, backend: str, **kw) -> dict:
+    """Decorated first letters (drop caps) that our OCR could not read, or
+    read without being sure: the connected AI model names the letter from a
+    small crop of it and the start of its line (nothing else is sent), and
+    the letter is joined to its word again. Until our own letter model reads
+    them. Returns {"asked": n, "changed": n}."""
+    from sefer_ocr import elements
+    from .providers.llm import LLM
+    items = [e for e in elements.initials(book.work) if e.get("crop") and not e.get("read_by")]
+    if not items:
+        return {"asked": 0, "changed": 0}
+    llm = LLM(backend, model=kw.get("model") or None, api_key=kw.get("api_key"), base_url=kw.get("base_url"))
+    asked = changed = 0
+    for e in items:
+        try:
+            ans = llm.read_image((book.work / e["crop"]).read_bytes(), elements.INITIAL_PROMPT)
+        except Exception as err:  # noqa: BLE001 - one letter failing must not stop the rest
+            print(f"AI could not read the first letter on page {e['key']}: {err}", flush=True)
+            continue
+        asked += 1
+        word = elements.set_initial(book.work, e["key"], e["index"], ans, "ai")
+        if word and word != e["word"]:
+            changed += 1
+            print(f"AI read the first letter on page {e['key']}: {e['word']} -> {word}", flush=True)
+    return {"asked": asked, "changed": changed}
+
+
 def fix_spot(book: Book, entry: dict, text: str, how: str) -> None:
     """The person typed the text of an unclear spot (how='typed'), or sent a
     close-up photo of it that we read (how='photo')."""
