@@ -74,6 +74,15 @@ class Settings:
     def library(self) -> str:
         return self.data.get("library", "")
 
+    @property
+    def vflat_dir(self) -> str:
+        """The folder vFlat Desktop ("Send to PC") saves into; empty: found from vFlat's own settings."""
+        return self.data.get("vflat_dir", "")
+
+    @vflat_dir.setter
+    def vflat_dir(self, v: str):
+        self.data["vflat_dir"] = v
+
     # translation requests ------------------------------------------------
     @property
     def chunk_chars(self) -> int:

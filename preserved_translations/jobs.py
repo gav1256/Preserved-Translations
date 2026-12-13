@@ -91,6 +91,14 @@ def extract_book(book: Book, dpi: int | None = None, langs: str = "eng+heb",
     # guess fails on pages with large pictures): turn them and read again, once
     if turn_pages(book):
         out = _extract(book, dpi, langs, english_ocr)
+    v = book.info.get("vflat")
+    if v and not v.get("order_checked"):
+        # vFlat saved some right-to-left books' facing pages swapped, pair by pair
+        from . import vflat
+        swapped = vflat.fix_facing_order(book)
+        if swapped:
+            print(f"vFlat saved {len(swapped)} pairs of facing pages swapped; put them back in order", flush=True)
+        book.save_info(vflat={**book.info["vflat"], "order_checked": True})
     check_pages(book)
     return out
 
