@@ -243,6 +243,46 @@ class Book:
         self.save_info(input="pages", page_files=names, pages_are_single=False,
                        page_sources=[f"{n} (from the PDF)" for n in names])
 
+    # --- the same picture twice ---------------------------------------------
+    def _keys(self) -> dict:
+        """Page key -> (file hash, thumbnail) of the photo it was made from,
+        in work/pictures.json (to know a photo sent again byte for byte, or
+        saved again in another format)."""
+        try:
+            raw = json.loads((self.work / "pictures.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        import numpy as np
+        return {k: (v[0], np.asarray(v[1], dtype=np.float32)) for k, v in raw.items()}
+
+    def _save_keys(self, keys: dict) -> None:
+        self.work.mkdir(parents=True, exist_ok=True)
+        (self.work / "pictures.json").write_text(
+            json.dumps({k: [h, [[round(float(x), 1) for x in row] for row in th]] for k, (h, th) in keys.items()}),
+            encoding="utf-8")
+
+    def copy_of(self, photo: Path, keys: dict | None = None) -> str | None:
+        """The page this photo is an exact copy of, if any."""
+        from sefer_ocr.retakes import picture_key, same_picture
+        keys = self._keys() if keys is None else keys
+        k = picture_key(photo)
+        return next((stem for stem, v in keys.items() if same_picture(k, v) and self._same_as_page(photo, stem)), None)
+
+    def _same_as_page(self, photo: Path, stem: str) -> bool:
+        """Close-up check against the page's own image (thumbnails can't tell
+        two blank pages with different numbers apart)."""
+        from sefer_ocr.retakes import same_pixels
+        name = next((n for n in self.info.get("page_files", []) if Path(n).stem == stem), None)
+        page = self.work / "pages" / name if name else None
+        try:
+            return bool(page and page.exists() and same_pixels(Path(photo), page))
+        except OSError:
+            return False
+
+    def _note_dropped(self, names: list[str]) -> None:
+        if names:
+            self.save_info(dropped_copies=(self.info.get("dropped_copies") or []) + names)
+
     def _forget(self, stem: str) -> None:
         """Drop everything made from one page (it will be read again)."""
         w = self.work
@@ -268,6 +308,10 @@ class Book:
         if i is None:
             raise KeyError(f"no page {key!r} in this book")
         self._save_page(Path(photo), files[i])
+        from sefer_ocr.retakes import picture_key
+        keys = self._keys()
+        keys[key] = picture_key(Path(photo))
+        self._save_keys(keys)
         srcs = info.get("page_sources") or list(files)
         srcs += [""] * (len(files) - len(srcs))
         srcs[i] = Path(photo).name
@@ -275,11 +319,29 @@ class Book:
         self.save_info(page_sources=srcs)
         return key
 
-    def add_pages(self, after: str | None, photos: list[Path]) -> list[str]:
+    def add_pages(self, after: str | None, photos: list[Path], skipped: list[str] | None = None) -> list[str]:
         """Insert new photos after page `after` (None: before the first), in
         the order given. Their names sort between the neighbours (p012a,
-        p012b...), so every step keeps the book's order."""
+        p012b...), so every step keeps the book's order. A photo that is an
+        exact copy of a page already in the book (or of one before it in
+        `photos`) is not added: its name goes in `skipped`. (Another photo of
+        a page already there is added; reading finds it and uses it as a
+        second reading of that page.)"""
+        from sefer_ocr.retakes import picture_key, same_picture, same_pixels
         self._as_pages()
+        keys = self._keys()
+        fresh = []
+        for ph in photos:
+            k = picture_key(Path(ph))
+            if any(same_picture(k, v) and self._same_as_page(ph, stem) for stem, v in keys.items()) or \
+                    any(same_picture(k, fk) and same_pixels(Path(ph), Path(f)) for f, fk in fresh):
+                if skipped is not None:
+                    skipped.append(Path(ph).name)
+                continue
+            fresh.append((ph, k))
+        self._note_dropped([Path(ph).name for ph in photos if all(ph is not f for f, _ in fresh)])
+        if not fresh:
+            return []
         info = self.info
         files = list(info["page_files"])
         srcs = info.get("page_sources") or list(files)
@@ -297,7 +359,7 @@ class Book:
         new = []
         letters = "abcdefghijklmnopqrstuvwxyz"
         k = 0
-        for ph in photos:
+        for ph, key in fresh:
             while True:
                 stem = base + letters[k % 26] * (k // 26 + 1)
                 k += 1
@@ -305,11 +367,13 @@ class Book:
                     break
             taken.add(stem)
             self._save_page(Path(ph), stem + ext)
+            keys[stem] = key
             files.insert(i, stem + ext)
             srcs.insert(i, Path(ph).name)
             i += 1
             new.append(stem)
         self.save_info(page_files=files, page_sources=srcs)
+        self._save_keys(keys)
         (self.work / "rescan.json").unlink(missing_ok=True)
         return new
 
@@ -319,12 +383,62 @@ class Book:
         name = next((n for n in self.info["page_files"] if Path(n).stem == key), None)
         if name is None:
             raise KeyError(f"no page {key!r} in this book")
+        keys = self._keys()
+        keys.pop(key, None)              # the page moves: not a copy of itself
+        self._save_keys(keys)
         new = self.add_pages(after, [self.work / "pages" / name])[0]
         srcs = dict(zip(self.info["page_files"], self.info.get("page_sources") or []))
         self.remove_page(key)
         files = self.info["page_files"]
         self.save_info(page_sources=[srcs.get(name, "") if Path(n).stem == new else srcs.get(n, "") for n in files])
         return new
+
+    def swap_pages(self, a: str, b: str) -> None:
+        """Two pages change places (facing pages a scanner app saved the
+        wrong way round): every file made from each page changes name with
+        the other, so nothing is read again."""
+        self._as_pages()
+        info = self.info
+        files = list(info["page_files"])
+        stems = [Path(n).stem for n in files]
+        if a not in stems or b not in stems:
+            raise KeyError(f"no page {a if a not in stems else b!r} in this book")
+        ia, ib = stems.index(a), stems.index(b)
+        na, nb = files[ia], files[ib]
+        w = self.work
+        per_page = [("layout", ".json"), ("translations", ".json"), ("out", ".jpg"),
+                    ("requests", ".txt"), ("answers", ".json")]
+
+        def swap(pa: Path, pb: Path) -> None:
+            tmp = pa.with_name(pa.name + ".swap")
+            if pa.exists():
+                pa.rename(tmp)
+            if pb.exists():
+                pb.rename(pa)
+            if tmp.exists():
+                tmp.rename(pb)
+        swap(w / "pages" / na, w / "pages" / nb)
+        for d, ext in per_page:
+            swap(w / d / f"{a}{ext}", w / d / f"{b}{ext}")
+        for stem, name in ((a, na), (b, nb)):         # a layout names its image
+            lp = w / "layout" / f"{stem}.json"
+            if lp.exists():
+                lay = json.loads(lp.read_text(encoding="utf-8"))
+                if lay.get("image") in (na, nb):
+                    lay["image"] = name
+                    lp.write_text(json.dumps(lay, ensure_ascii=False, indent=1), encoding="utf-8")
+        srcs = list(info.get("page_sources") or files)
+        srcs += [""] * (len(files) - len(srcs))
+        srcs[ia], srcs[ib] = srcs[ib], srcs[ia]
+        keys = self._keys()
+        ka, kb = keys.pop(a, None), keys.pop(b, None)
+        if kb is not None:
+            keys[a] = kb
+        if ka is not None:
+            keys[b] = ka
+        self._save_keys(keys)
+        (w / "rescan.json").unlink(missing_ok=True)
+        self.save_info(page_sources=srcs)
 
     def remove_page(self, key: str) -> None:
         """Take a page out of the book (a photo uploaded twice)."""
@@ -336,6 +450,9 @@ class Book:
         if i is None:
             raise KeyError(f"no page {key!r} in this book")
         self._forget(key)
+        keys = self._keys()
+        if keys.pop(key, None) is not None:
+            self._save_keys(keys)
         f = self.work / "pages" / files[i]
         if f.exists():
             f.unlink()
@@ -460,9 +577,19 @@ class Library:
         if pkg["pages"]:
             # the extract step turns images upright in place, so it works on copies
             from PIL import Image
+            from sefer_ocr.retakes import picture_key, same_picture, same_pixels
+            keys, kept, dropped = {}, [], []
+            for p in pkg["pages"]:                # the same picture twice: keep one
+                k = picture_key(p)
+                if any(same_picture(k, v) and same_pixels(p, q) for q, v in kept):
+                    dropped.append(p.name)
+                else:
+                    kept.append((p, k))
+            pkg["pages"] = [p for p, _ in kept]
             width = max(3, len(str(len(pkg["pages"]))))
-            for i, p in enumerate(pkg["pages"], 1):
+            for i, (p, k) in enumerate(kept, 1):
                 name = f"p{i:0{width}d}.png"
+                keys[Path(name).stem] = k
                 if p.suffix.lower() == ".png":
                     shutil.copy2(p, pages_dir / name)
                 else:
@@ -470,6 +597,8 @@ class Library:
                         im.convert("RGB").save(pages_dir / name)
                 page_files.append(name)
             book.save_info(input="pages", page_sources=[p.name for p in pkg["pages"]])
+            book._save_keys(keys)
+            book._note_dropped(dropped)
         else:
             from sefer_ocr.textlayer import has_text_layer
             rel = [p.relative_to(book.root / "source").as_posix() for p in pkg["pdfs"]]

@@ -161,8 +161,63 @@ def extract_book(book: Book, dpi: int | None = None, langs: str = "eng+heb",
         if swapped:
             print(f"vFlat saved {len(swapped)} pairs of facing pages swapped; put them back in order", flush=True)
         book.save_info(vflat={**book.info["vflat"], "order_checked": True})
+    # the same page photographed twice: one page, read from both photos
+    if merge_retakes(book):
+        out = [p for p in out if p.exists()]
+    # facing pages saved the wrong way round: put them in order
+    if order_pages(book):
+        out = sorted((book.work / "layout").glob("*.json"))
     check_pages(book)
     return out
+
+
+def merge_retakes(book: Book) -> list[dict]:
+    """Pages photographed twice (a page sent again, a scanner app that saved
+    it twice): the clearer photo stays as the page, the other one is used as
+    a second reading of its words and then taken out of the book (its photo
+    is kept in work/retakes/). Returns what was merged."""
+    from sefer_ocr import retakes
+    groups = retakes.find_retakes(book.work)
+    if not groups:
+        return []
+    seen = retakes.book_words(book.work)
+    names = book.upload_names()
+    keep_dir = book.work / "retakes"
+    done = []
+    for keep, drops in groups:
+        for d in drops:
+            n = retakes.merge_reading(book.work, keep, d, seen=seen)
+            lp = book.work / "layout" / f"{d}.json"
+            img = book.work / "pages" / json.loads(lp.read_text(encoding="utf-8")).get("image", d + ".png")
+            if img.exists():
+                keep_dir.mkdir(exist_ok=True)
+                shutil.copy2(img, keep_dir / img.name)
+            book.remove_page(d)
+            done.append({"kept": keep, "kept_file": names.get(keep, keep), "dropped": d,
+                         "file": names.get(d, d), "words": n})
+            print(f"{names.get(d, d)} is another photo of the same page as {names.get(keep, keep)}: "
+                  f"used it to correct {n} word(s), not added as a page", flush=True)
+    book.save_info(retakes=(book.info.get("retakes") or []) + done)
+    return done
+
+
+def order_pages(book: Book) -> list[list[str]]:
+    """Facing pages a scanner app saved the wrong way round (299, 298, 301,
+    300...), found by their page numbers: they change places. Returns the
+    pairs (page keys)."""
+    rep = check_pages(book, quiet=True)
+    pairs = [[a["key"], b["key"]] for a, b in rep.get("swapped") or []]
+    for a, b in pairs:
+        book.swap_pages(a, b)
+    if pairs:
+        try:
+            from sefer_ocr import extract as ex
+            ex.write_links(book.work)           # paragraphs running on to the next page
+        except Exception:  # noqa: BLE001 - links are a nicety; the order is what matters
+            pass
+        print(f"{len(pairs)} pair(s) of facing pages were saved the wrong way round; put them in order", flush=True)
+        book.save_info(swapped=(book.info.get("swapped") or []) + pairs)
+    return pairs
 
 
 def turn_pages(book: Book) -> list[str]:
@@ -483,3 +538,251 @@ def save_answer(book: Book, page: str, answer: str) -> bool:
         return True
     marker = book.work / "requests" / "next.json"
     return marker.exists() and json.loads(marker.read_text(encoding="utf-8"))["request"] != page
+
+
+# --- new photos dropped on the "Pages to rescan" table -------------------------
+def _label_value(label: str) -> float | None:
+    """'p. 27' -> 27, 'daf 5' -> 5, 'daf 5b' -> 5.5."""
+    import re
+    m = re.match(r"(?:p\.|daf)\s*(\d+)(b?)$", (label or "").strip())
+    return int(m.group(1)) + (0.5 if m.group(2) else 0) if m else None
+
+
+def photo_number(photo: Path, book: Book) -> int | None:
+    """The printed page number of a new photo: read at the foot or head
+    centre first (quick), else by reading the whole photo."""
+    import tempfile
+
+    import numpy as np
+    from PIL import Image
+    from sefer_ocr import rescan
+    with Image.open(photo) as im:
+        gray = np.array(im.convert("L"))
+    c = rescan.printed_number(gray, [0, 0, gray.shape[1], gray.shape[0]])
+    if c and c[0][1] >= 2.0:
+        return c[0][0]
+    from sefer_ocr import extract as ex
+    src, tgt = languages(book)
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d) / (Path(photo).stem + ".png")
+        with Image.open(photo) as im:
+            im.convert("RGB").save(tmp)
+        ex.upright(tmp)
+        data = ex.analyse_v3(tmp, "eng+heb", gutter=0, source=src, target=tgt, keep_lang="")
+        with Image.open(tmp) as im:
+            gray = np.array(im.convert("L"))
+    segs = data.get("segments", [])
+    lines = [l for s in segs for l in s.get("lines", [])]
+    hf = {id(l) for s in segs if s.get("role") in ("head", "foot") for l in s.get("lines", [])}
+    W, H = data.get("size") or [gray.shape[1], gray.shape[0]]
+    c = rescan.number_candidates(lines, [0, 0, W, H], hf, src == "Hebrew")
+    c2 = rescan.printed_number(gray, [0, 0, gray.shape[1], gray.shape[0]])
+    best = sorted(c + c2, key=lambda kv: -kv[1])
+    return best[0][0] if best and best[0][1] >= 2.0 else None
+
+
+def _mark_done(book: Book, entry: dict, photo: Path, how: str) -> None:
+    done = [d for d in (book.info.get("rescan_done") or []) if d.get("id") != item_id(entry)]
+    done.append({"id": item_id(entry), "text": entry.get("text", ""), "file": Path(photo).name, "how": how,
+                 "page": _row_page(entry)})
+    book.save_info(rescan_done=done)
+
+
+def _row_page(entry: dict) -> str:
+    """The printed page(s) a row of the table is about, as the person reads them."""
+    if entry.get("action") == "add":
+        r = row_expects(entry)
+        if not r:
+            return ""
+        lo, hi = r[0] - 0.5 + 1, r[1] + 0.5 - 1
+        daf = "daf" in (entry.get("after") or {}).get("printed", "")
+        if daf:
+            return f"daf {lo:g}" if lo == hi else f"daf {lo:g}–{hi:g}"
+        return f"p. {int(lo)}" if lo == hi else f"pp. {int(lo)}–{int(hi)}"
+    w = entry.get("where") or {}
+    return w.get("printed", "") + (" (assumed)" if w.get("printed") and w.get("assumed") else "")
+
+
+def _image_name(ref: dict) -> str:
+    f = ref.get("file") or ref.get("key", "")
+    if ref.get("pdf_page"):
+        f = f"page {ref['pdf_page']} of {f}"
+    return f"{ref.get('image')} ({f})" if ref.get("image") else f
+
+
+def row_cells(entry: dict) -> tuple[str, str, str]:
+    """(page number, image, reason) for one row of the "Pages to rescan" table."""
+    act = entry["action"]
+    if act == "done":
+        return (entry.get("page", ""), entry.get("file", ""), f"Done ({entry.get('how', '')}): {entry['text']}")
+    if act == "number":
+        w = entry["where"]
+        return (_row_page(entry), _image_name(w), "No page number read (the photo may be fine): "
+                "check the page, type its number, or drop a new photo")
+    if act == "add":
+        return (_row_page(entry), f"between {_image_name(entry['after'])} and {_image_name(entry['before'])}",
+                "Missing: photograph and add" + (f" ({entry['text'].split(':')[0].replace('Missing ', '')})"
+                                                 if " of " in entry["text"].split(":")[0] else ""))
+    if act in ("order", "assumed"):
+        return ("", "", entry["text"])
+    w = entry.get("where") or {}
+    img = _image_name(w) + (f", {w['side']} page" if w.get("side") else "")
+    text = entry["text"]
+    if act in ("retake", "check"):
+        reason = text.split(": ", 1)[1] if ": " in text else text
+        if w.get("printed") and reason.startswith(w["printed"] + ": "):
+            reason = reason[len(w["printed"]) + 2:]
+        reason = ("Retake: " if act == "retake" else "Check: ") + reason
+    elif act == "unclear":
+        reason = f"Unclear spot: OCR read “{entry.get('ocr', '')[:50]}”" + \
+                 (" (clear photo, unusual type: type it)" if entry.get("clear") else "")
+    elif act == "move":
+        reason = "Out of place: " + text.split(": it ", 1)[-1]
+    elif act == "remove":
+        reason = "Same page twice? " + text.split(" looks like ", 1)[-1]
+    else:
+        reason = text
+    return (_row_page(entry), img, reason)
+
+
+def row_expects(entry: dict) -> tuple[float, float] | None:
+    """The page numbers a photo for this row may carry: (low, high), or None
+    when the row has no number to check against."""
+    if entry.get("action") == "add":
+        a = _label_value((entry.get("after") or {}).get("printed", ""))
+        b = _label_value((entry.get("before") or {}).get("printed", ""))
+        if a is not None and b is not None:
+            return a + 0.5, b - 0.5
+        return None
+    v = _label_value((entry.get("where") or {}).get("printed", ""))
+    return (v, v) if v is not None else None
+
+
+def place_on_row(book: Book, entry: dict, photos: list[Path], number_check: bool = True) -> dict:
+    """New photo(s) dropped on one row of the table: a retake replaces the
+    page, missing pages go in where they belong, a photo for an unclear spot
+    or a page to check is kept as a second reading of that page. With
+    number_check, a photo whose printed page number is read and does not fit
+    the row is not placed: {"ok": False, "number": n, "expected": "p. 12"}."""
+    act = entry["action"]
+    if act in ("move", "remove", "order", "assumed") or entry.get("done"):
+        return {"ok": False, "reason": "this row takes no photo"}
+    copies = [p for p in photos if book.copy_of(p)]
+    photos = [p for p in photos if p not in copies]
+    if not photos:
+        return {"ok": False, "copies": [p.name for p in copies], "reason": "already in the book (the same picture)"}
+    if number_check:
+        want = row_expects(entry)
+        for p in photos:
+            n = photo_number(p, book)
+            if want and n is not None and not want[0] <= n <= want[1]:
+                return {"ok": False, "number": n, "file": p.name, "expected": _row_page(entry)}
+    if act in ("retake", "number"):
+        book.replace_page(entry["where"]["key"], photos[0])
+        how = "replaced"
+    elif act == "add":
+        book.add_pages(entry["after"]["key"], photos)
+        how = "added"
+    else:   # unclear spot, page to check: another photo of the page
+        book.add_pages(entry["where"]["key"], photos)
+        how = "second photo"
+    _mark_done(book, entry, photos[0], how)
+    return {"ok": True, "how": how, "copies": [p.name for p in copies]}
+
+
+def place_photos(book: Book, photos: list[Path]) -> dict:
+    """New photos dropped on the general drop zone: each one's printed page
+    number is read and the photo goes where it belongs: in place of a page
+    to retake, among the missing pages, or (another photo of a page already
+    in the book) beside it as a second reading. Exact copies of photos in the
+    book are left out. Photos whose number can't be read or fits nowhere are
+    returned as unmatched, to be dropped on their row.
+    {"placed": [{"file", "number", "how", "row"}], "copies": [...], "unmatched": [{"file", "number"}]}"""
+    rep = rescan_report(book)
+    rows = rep.get("rescan") or []
+    pages = [(r["key"], _label_value(r.get("printed", ""))) for r in rep.get("page_numbers") or []]
+    out: dict = {"placed": [], "copies": [], "unmatched": []}
+    numbered = []
+    for p in photos:
+        if book.copy_of(p):
+            out["copies"].append(p.name)
+            continue
+        n = photo_number(p, book)
+        if n is None:
+            out["unmatched"].append({"file": p.name, "number": None})
+        else:
+            numbered.append((n, p))
+    used_rows: set[str] = set()
+    for n, p in sorted(numbered, key=lambda t: t[0]):
+        row = next((e for e in rows if e["action"] == "retake" and row_expects(e) == (n, n)), None)
+        if row:
+            book.replace_page(row["where"]["key"], p)
+            _mark_done(book, row, p, "replaced")
+            out["placed"].append({"file": p.name, "number": n, "how": "replaced", "row": row["text"]})
+            continue
+        row = next((e for e in rows if e["action"] == "add" and row_expects(e)
+                    and row_expects(e)[0] <= n <= row_expects(e)[1]), None)
+        here = [k for k, v in pages if v is not None and v == n]
+        before = [k for k, v in pages if v is not None and v < n]
+        if row or here:
+            after = here[-1] if here else (before[-1] if before else row["after"]["key"])
+            new = book.add_pages(after, [p])
+            if not new:
+                out["copies"].append(p.name)
+                continue
+            pages.insert(next((i + 1 for i, (k, _) in enumerate(pages) if k == after), len(pages)), (new[0], n))
+            how = "added" if row and not here else "second photo"
+            hit = row or next((e for e in rows if e.get("where", {}).get("key") in here), None)
+            if hit:
+                if row:
+                    used_rows.add(item_id(row))
+                _mark_done(book, hit, p, how)
+            out["placed"].append({"file": p.name, "number": n, "how": how, "row": hit["text"] if hit else ""})
+        else:
+            out["unmatched"].append({"file": p.name, "number": n})
+    return out
+
+
+def set_page_number(book: Book, ref: dict, number: int) -> dict:
+    """The person typed the printed number of a page none could be read on
+    (work/page_numbers.json, used by the check as read). Returns the new check."""
+    key = ref["key"]
+    if ref.get("side"):
+        lp = book.work / "layout" / f"{key}.json"
+        rtl = lp.exists() and json.loads(lp.read_text(encoding="utf-8")).get("direction") == "rtl"
+        first = "right" if rtl else "left"
+        key += ":0" if ref["side"] == first else ":1"
+    p = book.work / "page_numbers.json"
+    try:
+        typed = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        typed = {}
+    typed[key] = int(number)
+    p.write_text(json.dumps(typed, indent=1), encoding="utf-8")
+    (book.work / "rescan.json").unlink(missing_ok=True)
+    return check_pages(book, quiet=True)
+
+
+def place_photo_files(book: Book, files: list[Path]) -> dict:
+    """place_photos() for files as dropped (PDFs become page images first)."""
+    return place_photos(book, photos_from(files, book.work))
+
+
+def table_rows(book: Book, report: dict | None = None) -> list[dict]:
+    """The rows of the "Pages to rescan" table: rows already done (a photo
+    placed for them) first, with done=True, then what the check asks for,
+    with each page whose number was assumed as a row of its own."""
+    rep = report or rescan_report(book)
+    rows = []
+    for d in book.info.get("rescan_done") or []:
+        rows.append({"action": "done", "done": True, "text": d.get("text", ""), "file": d.get("file", ""),
+                     "how": d.get("how", ""), "page": d.get("page", "")})
+    for e in rep.get("rescan") or []:
+        if e["action"] == "assumed":
+            for r in e.get("pages") or []:
+                rows.append({"action": "number", "where": r,
+                             "text": f"No page number read on {r.get('file') or r['key']}; "
+                                     f"counted as {r.get('printed')} from the pages around it."})
+        else:
+            rows.append(e)
+    return rows
