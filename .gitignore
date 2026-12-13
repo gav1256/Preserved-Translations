@@ -9,3 +9,7 @@ packaging/native/
 preserved_translations/lib/
 preserved_translations/fonts/*.ttf
 .pytest_cache/
+# brand art (no book content) is the only image kept in the repository
+!preserved_translations/web/*.png
+!preserved_translations/web/icons/*.png
+!packaging/brand/*.png
