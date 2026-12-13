@@ -21,6 +21,7 @@ from ..providers.llm import BACKENDS, LLM
 from ..styles import STYLES, packs
 from . import settings as S
 
+MCP_LABEL = "AI desktop app via MCP (Claude, ChatGPT…: uses your membership)"
 TARGETS = ["Hebrew", "English", "Yiddish", "French", "Spanish", "Russian"]
 
 SUBSCRIPTION_NOTE = (
@@ -74,7 +75,7 @@ class SettingsDialog(QDialog):
         self.backend = QComboBox()
         for b in BACKENDS.values():
             self.backend.addItem(b.label, b.name)
-        self.backend.addItem("Claude or ChatGPT desktop app (MCP, uses your membership)", "mcp")
+        self.backend.addItem(MCP_LABEL, "mcp")
         self.backend.addItem("By hand (translations written into the work folder)", "manual")
         self.backend.setCurrentIndex(max(0, self.backend.findData(st.backend)))
         self.model = QComboBox()
@@ -86,7 +87,10 @@ class SettingsDialog(QDialog):
         self.hint.setWordWrap(True)
         test = QPushButton("Test connection / list models")
         test.clicked.connect(self.test)
-        f.addRow("Translate with", self.backend)
+        f.addRow("Default translator", self.backend)
+        per_book = QLabel("Each book can use its own translator: pick it next to the book's title.")
+        per_book.setWordWrap(True)
+        f.addRow(per_book)
         f.addRow("Model", self.model)
         f.addRow("Server address", self.base_url)
         f.addRow("API key", self.key)
@@ -148,6 +152,26 @@ class SettingsDialog(QDialog):
         v.addWidget(g2)
         v.addStretch(1)
         tabs.addTab(m, "Claude / ChatGPT (MCP)")
+
+        # --- API keys, all in one place ----------------------------------------
+        k = QWidget()
+        fk = QFormLayout(k)
+        knote = QLabel("Keys for the AI services you want to use. Each is kept in this computer's keychain. "
+                       "A pay-as-you-go API key is separate from a Claude.ai / ChatGPT / Gemini membership "
+                       "(a membership is used through the MCP route instead).")
+        knote.setWordWrap(True)
+        fk.addRow(knote)
+        self.keys = {}
+        for b in BACKENDS.values():
+            if not b.key_env:
+                continue
+            e = QLineEdit(S.Settings.api_key(b.name))
+            e.setEchoMode(QLineEdit.Password)
+            e.setPlaceholderText(f"not set (or set {b.key_env})")
+            e.setModified(False)
+            self.keys[b.name] = e
+            fk.addRow(b.label, e)
+        tabs.addTab(k, "API keys")
 
         # --- folders --------------------------------------------------------
         o = QWidget()
@@ -258,6 +282,10 @@ class SettingsDialog(QDialog):
         self.st.data["chunk_chars"] = self.chunk.value()
         self.st.data["edit_pass"] = self.edit_pass.isChecked()
         self.st.data["audit_pass"] = self.audit_pass.isChecked()
+        for name, e in self.keys.items():
+            if e.isModified() and not S.Settings.set_api_key(name, e.text().strip()):
+                QMessageBox.warning(self, "API key", "No system keychain is available, so the key was not "
+                                    f"saved. Set {BACKENDS[name].key_env} as an environment variable instead.")
         self.st.data["library"] = self.library.text().strip()
         self.st.data["tesseract"] = self.tess.text().strip()
         self.st.data["english_ocr"] = "google" if self.gocr.isChecked() else "tesseract"
@@ -329,10 +357,18 @@ class Main(QMainWindow):
         self.find.setToolTip("Searches the text read from the pages (OCR) and opens the page where it is.")
         self.find.returnPressed.connect(self.find_in_book)
         row.addWidget(self.find)
-        row.addWidget(self.backend_lbl)
+        trow = QHBoxLayout()  # this book's translator
+        trow.addWidget(self.backend_lbl)
+        self.translator_box = QComboBox()
+        self.translator_box.setMinimumWidth(380)
+        self.translator_box.setToolTip("Which AI translates this book: an API service (key in Settings → API "
+                                       "keys), the Claude/ChatGPT desktop app (MCP), a local model, or by hand.")
+        self.translator_box.currentIndexChanged.connect(self.set_translator)
+        trow.addWidget(self.translator_box)
+        trow.addStretch(1)
         sett = QPushButton("Settings…")
         sett.clicked.connect(self.open_settings)
-        row.addWidget(sett)
+        trow.addWidget(sett)
         btns = QHBoxLayout()
         self.b_read = QPushButton("1. Read pages (OCR)")
         self.b_tr = QPushButton("2. Translate")
@@ -357,6 +393,7 @@ class Main(QMainWindow):
         self.log.setReadOnly(True)
         rv.addWidget(self.title)
         rv.addWidget(self.stat)
+        rv.addLayout(trow)
         rv.addLayout(row)
         rv.addLayout(btns)
         rv.addWidget(self.progress)
@@ -395,9 +432,8 @@ class Main(QMainWindow):
         if not self.list.currentItem() and self.list.count():
             self.list.setCurrentRow(0)
         self.show_book()
-        name = self.st.backend
-        self.backend_lbl.setText("Translator: " + (BACKENDS[name].label if name in BACKENDS else
-                                                   {"mcp": "Claude/ChatGPT app (MCP)", "manual": "by hand"}[name]))
+        self.backend_lbl.setText("Translator:")
+        self.fill_translators()
 
     def _lock_target(self):
         """A type made for one language (shiurim: English) fixes the target."""
@@ -423,6 +459,36 @@ class Main(QMainWindow):
         if b:
             pid = self.packs.currentData()
             b.save_info(glossaries=[pid] if pid else [])
+
+    def _label(self, name: str) -> str:
+        if name in BACKENDS:
+            b = BACKENDS[name]
+            return b.label + ("" if not b.key_env or S.Settings.api_key(name) else " (no key yet)")
+        return {"mcp": MCP_LABEL, "manual": "By hand (work folder)"}.get(name, name)
+
+    def fill_translators(self):
+        """The translator picker: the app default, then every back-end."""
+        box = self.translator_box
+        box.blockSignals(True)
+        box.clear()
+        box.addItem(f"App default: {self._label(self.st.backend)}", "")
+        for name in [*BACKENDS, "mcp", "manual"]:
+            box.addItem(self._label(name), name)
+        b = self.book()
+        box.setCurrentIndex(max(0, box.findData((b.info.get("backend") or "") if b else "")))
+        box.setEnabled(b is not None and self.thread is None)
+        box.blockSignals(False)
+
+    def translator(self, b=None) -> str:
+        """This book's translator, or the app default."""
+        b = b or self.book()
+        name = (b.info.get("backend") or "") if b else ""
+        return name if name in BACKENDS or name in ("mcp", "manual") else self.st.backend
+
+    def set_translator(self, *_):
+        b = self.book()
+        if b:
+            b.save_info(backend=self.translator_box.currentData() or "")
 
     def show_book(self, *_):
         b = self.book()
@@ -451,6 +517,7 @@ class Main(QMainWindow):
             box.setCurrentIndex(max(0, box.findData(val)))
             box.blockSignals(False)
         self._lock_target()
+        self.fill_translators()
         self.b_open.setEnabled(bool(st["pdf"]) and self.thread is None)
         self.b_learn.setEnabled(st["extracted"] > 0)
         self.find.setEnabled(st["extracted"] > 0)
@@ -523,7 +590,8 @@ class Main(QMainWindow):
         self.start("Read pages", jobs.extract_book, self.book(), then=then)
 
     def do_translate(self, *_, then=None):
-        b, name = self.book(), self.st.backend
+        b = self.book()
+        name = self.translator(b)
         if name == "mcp":
             QMessageBox.information(self, "Translate from Claude or ChatGPT", (
                 f"Open the Claude or ChatGPT desktop app and ask:\n\n“Translate the book “{b.title}” with "
@@ -553,7 +621,7 @@ class Main(QMainWindow):
                    then=lambda pdf: self.say(f"✓ Wrote {pdf}"))
 
     def do_all(self):
-        if self.st.backend == "mcp":
+        if self.translator() == "mcp":
             self.do_read(then=lambda _: self.do_translate())
             return
         self.do_read(then=lambda _: self.do_translate(then=lambda _m: self.do_render()))
@@ -581,7 +649,7 @@ class Main(QMainWindow):
                 old.find_text(find)
             return
         from .learn_view import LearnWindow
-        name = self.st.backend
+        name = self.translator(b)
         src, tgt = jobs.languages(b)
 
         def make_provider():
