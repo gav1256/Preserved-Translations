@@ -117,6 +117,12 @@ with it marked; it works in both views and for books that are read but not
 yet translated. Vowel points, punctuation and case are ignored, and a Hebrew
 word is found with its prefixes (ו, ה, ב, ל ...).
 
+**Website** makes a folder of web pages for reading every book in a browser,
+on a computer or a phone: original, translated, side-by-side and text views,
+with Learn and Find. It needs no server, sends nothing anywhere and stays on
+your computer unless you put it online (`python -m preserved_translations
+website`). See [docs/WEBSITE.md](docs/WEBSITE.md).
+
 ## Setup
 
 ```

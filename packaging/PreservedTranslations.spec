@@ -9,6 +9,7 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 ROOT = Path(SPECPATH).parent
 pkg = ROOT / "preserved_translations"
 datas = [(str(p), "preserved_translations/fonts") for p in (pkg / "fonts").glob("*.ttf")]
+datas += [(str(p), "preserved_translations/web") for p in (pkg / "web").glob("*") if p.is_file()]
 binaries = [(str(p), ".") for p in (ROOT / "packaging" / "native").glob("*") if p.is_file()]
 hidden = (collect_submodules("preserved_translations") + collect_submodules("sefer_ocr") + collect_submodules("mcp", filter=lambda n: not n.startswith("mcp.cli"))
           + collect_submodules("uvicorn") + ["keyring.backends", "anthropic", "openai"])

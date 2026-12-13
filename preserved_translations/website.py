@@ -1,0 +1,195 @@
+"""The reading website: a folder of plain web pages for reading the library's
+books in a browser, made from the books' work folders.
+
+    <site>/
+      index.html                 the library: every book, with its first page
+      assets/reader.css, reader.js, library.css
+      books/<book-id>/
+        index.html               the reader
+        book.js                  title, languages, page list, glossary
+        search.js                every page's words (OCR text), for Find
+        pages/<stem>.js          one page: word boxes, paragraphs and their
+                                 translations, saved word glosses
+        img/<stem>.o.jpg         the page as scanned (work/pages)
+        img/<stem>.t.jpg         the translated page (work/out), when made
+
+It needs no server and makes no requests to anything: data is in .js files
+loaded by <script> tags, so the folder works when opened straight from the
+disk (file://) as well as from any static web host. Nothing is sent to an AI
+model while reading: Learn shows the paragraph translations, the glossary and
+the word glosses the desktop app already saved.
+
+The site holds the books' scans and text: it is private until the person puts
+it somewhere. Pages carry "noindex" so search engines leave them out if it is
+put online.
+"""
+from __future__ import annotations
+
+import html
+import json
+import shutil
+from importlib import resources
+from pathlib import Path
+
+from PIL import Image
+
+from . import learn
+
+SITE_VERSION = 1
+MAX_SIDE = 2200        # longest side of an exported page image, in pixels
+THUMB_SIDE = 360
+JPEG_QUALITY = 82
+
+
+def _js(var_call: str, data) -> str:
+    """A .js file that hands data to the page: works from file:// where fetch() does not."""
+    body = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return f"{var_call}({body});\n"
+
+
+def _fresh(dst: Path, src: Path) -> bool:
+    return dst.exists() and dst.stat().st_mtime >= src.stat().st_mtime
+
+
+def _save_image(src: Path, dst: Path, side: int = MAX_SIDE) -> tuple[int, int]:
+    """Copy a page image as a JPEG no larger than `side`; return the SOURCE size
+    (word boxes are in source pixels). Skipped when dst is newer than src."""
+    with Image.open(src) as im:
+        size = im.size
+        if _fresh(dst, src):
+            return size
+        im = im.convert("RGB")
+        if max(im.size) > side:
+            im.thumbnail((side, side), Image.LANCZOS)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        im.save(dst, "JPEG", quality=JPEG_QUALITY, optimize=False, progressive=True)
+    return size
+
+
+def _asset(name: str) -> str:
+    return resources.files("preserved_translations").joinpath("web", name).read_text(encoding="utf-8")
+
+
+def _page_label(i: int, stem: str) -> str:
+    return str(i + 1)
+
+
+def _book_pages(lay: dict, img: Path, width: int) -> list[list[int]]:
+    """x ranges of the book pages in the photo (two for a spread), as the
+    facing edition cuts them."""
+    from .facing import fold_of
+    try:
+        opts = lay.get("options") or {}
+        if "fold" in opts or "gutter" in lay:
+            fold = fold_of(lay, None)
+        else:
+            with Image.open(img) as im:
+                fold = fold_of(lay, im.convert("RGB"))
+    except Exception:  # noqa: BLE001 - no fold found: one page
+        fold = None
+    if not fold or not 0 < fold < width:
+        return [[0, width]]
+    return [[0, int(fold)], [int(fold), width]]
+
+
+def export_book(work: Path, dest: Path, title: str, book_id: str, src: str = "", tgt: str = "",
+                log=print) -> dict:
+    """Write one book's reader into dest. Returns its entry for the library page."""
+    work = Path(work)
+    dest = Path(dest)
+    lb = learn.LearnBook(work, src, tgt)
+    if not lb.stems:
+        raise ValueError(f"{title}: no pages have been read yet (run Read pages first)")
+    (dest / "pages").mkdir(parents=True, exist_ok=True)
+    (dest / "img").mkdir(parents=True, exist_ok=True)
+    glosses = lb._json(lb._gloss_path(), {})
+    pages, search, rtl_votes = [], {}, 0
+    for i, stem in enumerate(lb.stems):
+        img = lb.image(stem)
+        if not img or not img.exists():
+            log(f"{stem}: page image missing, skipped")
+            continue
+        w, h = _save_image(img, dest / "img" / f"{stem}.o.jpg")
+        lay = dict(lb.layout(stem))
+        topts = (lb._json(work / "translations" / f"{stem}.json", {}) or {}).get("_options") or {}
+        if "fold" in topts:  # a fold set by hand in the translation file, as the facing edition reads it
+            lay["options"] = {**(lay.get("options") or {}), "fold": topts["fold"]}
+        cuts = _book_pages(lay, img, w)
+        out = work / "out" / f"{stem}.jpg"
+        has_tr = out.exists()
+        if has_tr:
+            _save_image(out, dest / "img" / f"{stem}.t.jpg")
+        words = lb.words(stem)
+        paras = lb.paragraphs(stem)
+        pidx = {p["id"]: k for k, p in enumerate(paras)}
+        text = " ".join(x.text for x in words)
+        rtl_votes += len(text) if learn.is_rtl(text) else -len(text)
+        prefix = f"{stem}/"
+        page = {
+            "stem": stem, "w": w, "h": h,
+            "words": [[x.text, *x.box, pidx.get(x.para, -1)] for x in words],
+            "paras": [{"id": p["id"], "source": p["source"], "tr": p["translation"],
+                       "heading": p["heading"], "keep": p["keep"]} for p in paras],
+            "glosses": {k[len(prefix):]: v for k, v in glosses.items() if k.startswith(prefix)},
+        }
+        (dest / "pages" / f"{stem}.js").write_text(_js("PT.page", page), encoding="utf-8")
+        search[stem] = [x.text for x in words]
+        pages.append({"stem": stem, "label": _page_label(i, stem), "w": w, "h": h,
+                      "tr": has_tr, "translated": lb.translated(stem), "cuts": cuts})
+    if not pages:
+        raise ValueError(f"{title}: no page images found")
+    gl = [{k: t.get(k, "") for k in ("source", "target", "note")} for t in lb.glossary() if t.get("source")]
+    rtl = rtl_votes > 0
+    for p in pages:  # the book pages of a photographed spread, in reading order
+        if not rtl:
+            p["cuts"].sort()
+        else:
+            p["cuts"].sort(reverse=True)
+    book = {"version": SITE_VERSION, "id": book_id, "title": title, "src": lb.src, "tgt": lb.tgt,
+            "rtl": rtl, "pages": pages, "glossary": gl}
+    (dest / "book.js").write_text(_js("PT.book", book), encoding="utf-8")
+    (dest / "search.js").write_text(_js("PT.search", search), encoding="utf-8")
+    (dest / "index.html").write_text(_asset("reader.html").replace("{{TITLE}}", html.escape(title)),
+                                     encoding="utf-8")
+    # stale pages of an earlier export (a page removed from the book)
+    keep = {p["stem"] for p in pages}
+    for f in list((dest / "pages").glob("*.js")) + list((dest / "img").glob("*.jpg")):
+        if f.name.split(".")[0] not in keep:
+            f.unlink()
+    for p in pages:
+        if not p["tr"]:
+            (dest / "img" / f"{p['stem']}.t.jpg").unlink(missing_ok=True)
+    thumb = dest / "cover.jpg"
+    _save_image(dest / "img" / f"{pages[0]['stem']}.o.jpg", thumb, THUMB_SIDE)
+    n_tr = sum(1 for p in pages if p["translated"])
+    log(f"✓ {title}: {len(pages)} pages, {n_tr} translated")
+    return {"id": book_id, "title": title, "src": lb.src, "tgt": lb.tgt, "pages": len(pages),
+            "translated": n_tr, "rtl": book["rtl"]}
+
+
+def export_site(books, out: Path, languages=None, log=print) -> Path:
+    """books: Library Book objects (anything with .id, .title and .work).
+    languages(book) -> (source, target) names; default: from the work folder.
+    Writes the site into `out` and returns the library page."""
+    out = Path(out)
+    (out / "assets").mkdir(parents=True, exist_ok=True)
+    for name in ("reader.js", "reader.css", "library.css"):
+        (out / "assets" / name).write_text(_asset(name), encoding="utf-8")
+    entries = []
+    for b in books:
+        src, tgt = languages(b) if languages else ("", "")
+        try:
+            entries.append(export_book(b.work, out / "books" / b.id, b.title, b.id, src, tgt, log=log))
+        except ValueError as e:
+            log(f"– {e}")
+    keep = {e["id"] for e in entries}
+    if (out / "books").is_dir():
+        for d in (out / "books").iterdir():
+            if d.is_dir() and d.name not in keep and (d / "book.js").exists():
+                shutil.rmtree(d)  # a book taken out of the library (only folders we wrote)
+    lib = _asset("library.html").replace("{{BOOKS}}", json.dumps(entries, ensure_ascii=False)
+                                         .replace("</", "<\\/"))
+    page = out / "index.html"
+    page.write_text(lib, encoding="utf-8")
+    log(f"✓ Website: {len(entries)} book(s) in {out}")
+    return page

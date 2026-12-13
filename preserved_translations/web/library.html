@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Books</title>
+<link rel="stylesheet" href="assets/library.css">
+</head>
+<body>
+<header>
+  <h1>Books</h1>
+  <input id="filter" type="search" placeholder="Find a book…" aria-label="Find a book">
+</header>
+<main id="books" class="grid"></main>
+<footer>Made with Preserved Translations. These pages hold the books' scans and text: share them only as the books' rights allow.</footer>
+<script>
+var BOOKS = {{BOOKS}};
+var LANG = {Hebrew: "he", English: "en", Yiddish: "yi"};
+function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function draw(q) {
+  var box = document.getElementById("books");
+  box.textContent = "";
+  q = (q || "").trim().toLowerCase();
+  BOOKS.filter(function (b) { return !q || b.title.toLowerCase().indexOf(q) >= 0; }).forEach(function (b) {
+    var a = el("a", "card");
+    a.href = "books/" + encodeURIComponent(b.id) + "/index.html";
+    var img = el("img");
+    img.src = "books/" + encodeURIComponent(b.id) + "/cover.jpg";
+    img.alt = "";
+    img.loading = "lazy";
+    a.appendChild(img);
+    var t = el("span", "t", b.title);
+    t.dir = "auto";
+    a.appendChild(t);
+    var parts = [b.pages + (b.pages === 1 ? " page" : " pages")];
+    if (b.translated) parts.push(b.translated === b.pages ? "translated" : b.translated + " translated");
+    if (b.src && b.tgt && b.translated) parts.push(b.src + " → " + b.tgt);
+    a.appendChild(el("span", "m", parts.join(" · ")));
+    box.appendChild(a);
+  });
+  if (!box.children.length) box.appendChild(el("p", "empty", BOOKS.length ? "No book matches." : "No books yet."));
+}
+document.getElementById("filter").addEventListener("input", function (e) { draw(e.target.value); });
+draw("");
+</script>
+</body>
+</html>

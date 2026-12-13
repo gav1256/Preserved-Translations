@@ -398,11 +398,15 @@ class Main(QMainWindow):
         self.b_learn = QPushButton("Learn")
         self.b_learn.setToolTip("Read the book in its own language; tap a word or select a phrase to see "
                                 "its translation beside the page. Search the book's text there too.")
+        self.b_web = QPushButton("Website")
+        self.b_web.setToolTip("Make the reading website for all your books (a folder of web pages: original, "
+                              "translated and side-by-side pages, Learn and Find) and open it in your browser. "
+                              "It stays on this computer unless you put the folder online.")
         self.b_folder = QPushButton("Show files")
         self.b_del = QPushButton("Remove book")
         for b, fn in ((self.b_read, self.do_read), (self.b_tr, self.do_translate), (self.b_ren, self.do_render),
                       (self.b_all, self.do_all), (self.b_open, self.open_pdf), (self.b_learn, self.open_learn),
-                      (self.b_folder, self.open_folder),
+                      (self.b_web, self.make_website), (self.b_folder, self.open_folder),
                       (self.b_del, self.delete_book)):
             b.clicked.connect(fn)
             btns.addWidget(b)
@@ -549,7 +553,7 @@ class Main(QMainWindow):
         b = self.book()
         has = b is not None
         for w in (self.b_read, self.b_tr, self.b_ren, self.b_all, self.b_open, self.b_learn, self.find,
-                  self.b_folder, self.b_del, self.target, self.style, self.packs):
+                  self.b_web, self.b_folder, self.b_del, self.target, self.style, self.packs):
             w.setEnabled(has and self.thread is None)
         if not has:
             self.title.setText("No books yet")
@@ -893,6 +897,10 @@ class Main(QMainWindow):
         factory = None if name in ("manual", "mcp") else make_provider
         self._learn = LearnWindow(b.work, b.title, src, tgt, factory, name, self, find=find)
         self._learn.show()
+
+    def make_website(self, *_):
+        self.start("Make website", jobs.make_website, self.lib,
+                   then=lambda page: QDesktopServices.openUrl(QUrl.fromLocalFile(str(page))))
 
     def open_folder(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.book().root)))

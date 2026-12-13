@@ -43,6 +43,10 @@ English wins ties, while our Hebrew wins ties. Vowel points the app kept are
 taken. The log says how many words were corrected, and each page's layout
 keeps both original readings (`text_ocr`, `text_layer`) for checking.
 
+5. **Website**: a folder of web pages for reading every book in a browser:
+   original, translated and side-by-side pages, Learn and Find. It stays on
+   this computer unless you put it online. See [WEBSITE.md](WEBSITE.md).
+
 "Translate into" is per book (Hebrew books default to English). Each book's
 files are in `Documents/Preserved Translations/<book>/`.
 
