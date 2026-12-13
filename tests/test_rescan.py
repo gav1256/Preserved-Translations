@@ -22,14 +22,18 @@ def test_replace_add_move_remove_pages(tmp_path, package):
     assert not (b.work / "layout" / "p002.json").exists()      # read again on the next run
     assert b.upload_names()["p002"] == "IMG_0099.jpg"
     # two missing pages go after p001, in order; then one before the first page
-    assert b.add_pages("p001", [new, new]) == ["p001a", "p001b"]
-    assert b.add_pages(None, [new]) == ["p000a"]
+    new2, new3, new4 = (tmp_path / f"IMG_01{i}.png" for i in (10, 11, 12))
+    for i, f in enumerate((new2, new3, new4), 10):
+        make_page(f, i)
+    assert b.add_pages("p001", [new2, new3]) == ["p001a", "p001b"]
+    assert b.add_pages("p001", [new]) == []         # the photo already in the book as p002
+    assert b.add_pages(None, [new4]) == ["p000a"]
     assert [p.name for p in b.inputs()] == ["p000a.png", "p001.png", "p001a.png", "p001b.png", "p002.png"]
     assert all(p.exists() for p in b.inputs())
     # a page out of place moves; a page sent twice goes
     moved = b.move_page("p000a", "p002")
     assert [p.stem for p in b.inputs()] == ["p001", "p001a", "p001b", "p002", moved]
-    assert b.upload_names()[moved] == "IMG_0099.jpg"
+    assert b.upload_names()[moved] == "IMG_0112.png"
     b.remove_page("p001b")
     assert [p.stem for p in b.inputs()] == ["p001", "p001a", "p002", moved]
     assert not (b.work / "pages" / "p001b.png").exists()

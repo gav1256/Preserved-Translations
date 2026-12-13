@@ -1,8 +1,9 @@
 """vFlat as a source: its save folder, folders as books, swapped facing
 pages, and photos sent later placed by their printed page number."""
 import json
+import random
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from preserved_translations import vflat
 from preserved_translations.library import Library
@@ -11,12 +12,24 @@ DEV = "iPhone 15 Pro"
 NAME = "Book - part one"           # a ' - ' inside the name too
 
 
+def _photo(path, size=(60, 80)):
+    """A photo of its own (the app drops exact copies of a photo it has)."""
+    im = Image.new("RGB", size, "white")
+    r = random.Random(str(path))
+    d = ImageDraw.Draw(im)
+    w, h = size
+    for _ in range(12):
+        x, y = r.randrange(w // 5, w * 4 // 5), r.randrange(h // 5, h * 4 // 5)
+        d.rectangle((x, y, x + w // 12, y + h // 16), fill=(0, 0, 0))
+    return im
+
+
 def _shelf(tmp_path, n=4, name=NAME):
     root = tmp_path / "VFlat_Scans"
     d = root / f"{DEV} - {name}"
     d.mkdir(parents=True)
     for i in range(1, n + 1):
-        Image.new("RGB", (60, 80), "white").save(d / f"{name} - {i}.jpg")
+        _photo(d / f"{name} - {i}.jpg").save(d / f"{name} - {i}.jpg")
     return root, d
 
 
@@ -63,7 +76,7 @@ def test_import_then_new_photos(tmp_path):
     assert b.title == NAME and len(b.info["page_files"]) == 4
     assert b.info["vflat"]["folder"] == str(d)
     assert vflat.new_photos(b) == []
-    Image.new("RGB", (60, 80), "white").save(d / f"{NAME} - 5.jpg")
+    _photo(d / f"{NAME} - 5.jpg").save(d / f"{NAME} - 5.jpg")
     assert [p.name for p in vflat.new_photos(b)] == [f"{NAME} - 5.jpg"]
     assert vflat.list_books(root, lib)[0]["book"] == b.id
     assert vflat.list_books(root, lib)[0]["new"] == 1
@@ -94,7 +107,7 @@ def test_swapped_pairs():
 
 def _page_photo(path, binding):
     """A white page whose binding edge is shaded."""
-    im = Image.new("RGB", (300, 420), "white")
+    im = _photo(path, (300, 420))
     if binding:
         x = 0 if binding == "left" else 290
         im.paste((150, 150, 150), (x, 0, x + 10, 420))
@@ -128,7 +141,7 @@ def test_sync_places_new_photos_by_page_number(tmp_path, monkeypatch):
     b = vflat.import_book(Library(tmp_path / "lib"), d)
     _write_layouts(b, [1, 2, 4, 5])               # p. 3 is missing
     for i in (5, 6, 7):
-        Image.new("RGB", (60, 80), "white").save(d / f"{NAME} - {i}.jpg")
+        _photo(d / f"{NAME} - {i}.jpg").save(d / f"{NAME} - {i}.jpg")
     reads = {f"{NAME} - 5": _layout(3), f"{NAME} - 6": _layout(4, text="the priests entered from the east"),
              f"{NAME} - 7": _layout(None)}
     reads[f"{NAME} - 6"]["segments"][0]["lines"][0]["conf"] = 99
@@ -155,7 +168,7 @@ def test_sync_replaces_a_page_to_retake(tmp_path, monkeypatch):
     _write_layouts(b, [1, 2, 3])
     (b.work / "rescan.json").write_text(json.dumps({"rescan": [
         {"action": "retake", "where": {"key": "p002", "side": ""}, "text": "Retake image 2"}]}))
-    Image.new("RGB", (60, 80), "white").save(d / f"{NAME} - 4.jpg")
+    _photo(d / f"{NAME} - 4.jpg").save(d / f"{NAME} - 4.jpg")
     monkeypatch.setattr(vflat, "read_photo", lambda book, ph, work: _layout(2))
     res = vflat.sync(b)
     assert [(n, k) for _, n, k in res["replaced"]] == [(2, "p002")]

@@ -106,6 +106,35 @@ each unclear spot first. Only the small crop of the spot is sent, never a
 page; what it cannot read is still shown to you. The MCP server has
 `pages_to_rescan`, `replace_page` and `add_pages` too.
 
+The list is a table under the book's title: **Page number**, **Image** (its
+number and file) and **Reason**. Drop new photos on the drop zone above it:
+each photo's printed page number is read and the photo goes to its row (in
+place of a page to retake, among the missing pages); the rows filled get a
+✓, and photos that can't be matched are listed, to drop on their row. A photo
+dropped on a row is checked against that row's page number first. A page
+whose number could not be read (a title page, a number cut off at the foot)
+is a row of its own, marked *assumed*: the page is shown, and you can type
+its number or drop a new photo.
+
+**Unclear spots are settled before you are asked.** Each one's crop is read
+again by other readers, in the order set on the Settings OCR tab: Dicta's
+free OCR (Hebrew), Google Vision (with a key), our own OCR close up (enlarged,
+each Hebrew model), then the AI model you connected, if you turned that on. A
+reading of the same line with clearly more real words than OCR's, or one two
+readers agree on, is used (`fixed_by: "auto: …"`); only the rest are left in
+the table, with the readings offered as suggestions to pick from
+(`work/rescan/suggestions.json`). Only the crop of a spot is ever sent. On
+Pninei Simcha our own close-up reading alone settled 40 of 76 spots.
+
+**The same page twice.** An exact copy of a photo already in the book (the
+same picture saved again) is left out at import and when adding pages. Another
+photo of a page already in the book is read, then used as a second reading:
+a misread word is replaced by the same word from the other photo when that
+one is a real word, the clearer photo stays as the page, and the other is
+not counted as a page (it is kept in `work/retakes/`). Facing pages a scanner
+app saved the wrong way round (299, 298, 301, 300...) are put back in order
+by their page numbers.
+
 **Learn** (once a book has translated pages) opens a reading view of the
 original page as printed. Tap a word, or drag across a phrase, and a side
 panel shows what it means there, the book's glossary entries for it, and the
