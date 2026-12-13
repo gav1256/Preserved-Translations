@@ -81,6 +81,13 @@ def main(argv=None):
     s.add_argument("inputs", nargs="+", type=Path)
     s.add_argument("--title", default=None)
     s.add_argument("--library", default=None)
+    s = sub.add_parser("website", help="make the reading website (a folder of web pages) for the library's books")
+    s.add_argument("-o", "--out", type=Path, default=None,
+                   help="folder to write (default: <library>/_website)")
+    s.add_argument("--library", default=None)
+    s.add_argument("--work", type=Path, default=None,
+                   help="a single work folder instead of the library (with --title)")
+    s.add_argument("--title", default=None)
     a = ap.parse_args(argv)
 
     if a.cmd == "app":
@@ -101,6 +108,9 @@ def main(argv=None):
         if problems:
             sys.exit(1)
         return
+
+    if a.cmd == "website":
+        return _website(a)
 
     if a.cmd in ("extract", "run"):
         extract(a.inputs, a.work, a.dpi, a.langs, version=a.extractor, dewarp=not a.no_dewarp,
@@ -127,6 +137,22 @@ def main(argv=None):
         elif a.pdf:
             to_pdf(pages, a.pdf)
             print("wrote", a.pdf)
+
+
+def _website(a):
+    from types import SimpleNamespace
+
+    from .library import Library, slugify
+    from .website import export_site
+    if a.work:
+        title = a.title or a.work.resolve().name
+        book = SimpleNamespace(id=slugify(title), title=title, work=a.work)
+        page = export_site([book], a.out or a.work / "website")
+    else:
+        from .jobs import make_website, website_dir
+        lib = Library(a.library)
+        page = make_website(lib, a.out or website_dir(lib))
+    print("open", page)
 
 
 if __name__ == "__main__":

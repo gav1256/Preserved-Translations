@@ -313,6 +313,21 @@ def render_book(book: Book) -> Path:
     return pdf
 
 
+def website_dir(lib) -> Path:
+    """Where the app writes the reading website: beside the books."""
+    return lib.root / "_website"
+
+
+def make_website(lib, out: Path | None = None) -> Path:
+    """The reading website for every book of the library (see website.py).
+    Pages already exported and unchanged are not made again."""
+    from .website import export_site
+    books = lib.books()
+    if not books:
+        raise RuntimeError("the library has no books yet")
+    return export_site(books, out or website_dir(lib), languages=languages)
+
+
 def pages_to_translate(book: Book) -> list[str]:
     from .translate import is_done
     return [p.stem for p in sorted((book.work / "layout").glob("*.json")) if not is_done(book.work, p.stem)]

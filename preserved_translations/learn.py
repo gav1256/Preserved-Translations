@@ -31,7 +31,7 @@ import numpy as np
 
 HEB = re.compile(r"[֐-׿]")
 LAT = re.compile(r"[A-Za-z]")
-WORDS_VERSION = 1
+WORDS_VERSION = 2
 MAX_PHRASE_WORDS = 40
 
 GLOSS_SYSTEM = """You help someone who is learning to read {src}. They are reading a book in
@@ -75,10 +75,61 @@ def _gaps(cols: np.ndarray) -> list[tuple[int, int]]:
     return out
 
 
+def _choose_spaces(gaps: list[tuple[int, int]], lens: list[int], left: int, right: int) -> list[tuple[int, int]]:
+    """The n-1 gaps (in order) that best split ink [left, right) into words of
+    these lengths (visual order): wide gaps are preferred, and each word should
+    be about as wide as its letters make it. Picking only the widest gaps goes
+    wrong on a tight justified line, where one word space can be narrower than
+    the white beside a superscript note number or inside a letter."""
+    n = len(lens)
+    k = n - 1
+    if k <= 0 or len(gaps) < k:
+        return []
+    widths = sorted((b - a for a, b in gaps), reverse=True)
+    space = float(np.median(widths[:k])) or 1.0
+    cand = sorted(sorted(gaps, key=lambda g: g[1] - g[0], reverse=True)[:4 * n + 10])
+    letter = max(1.0, (right - left - k * space) / max(1, sum(lens)))
+
+    def word_cost(i, a, b):  # word i spanning ink [a, b)
+        return ((b - a - lens[i] * letter) / (2.0 * letter + 0.1 * lens[i] * letter)) ** 2
+
+    def gap_cost(g):
+        r = (g[1] - g[0]) / space
+        return 0.0 if r >= 0.8 else 6.0 * (0.8 - r) ** 2 / 0.64
+
+    G = len(cand)
+    INF = float("inf")
+    # best[j][c]: cost of words 0..j with the space after word j at gap c
+    best = [[INF] * G for _ in range(k)]
+    back = [[-1] * G for _ in range(k)]
+    for c, g in enumerate(cand):
+        best[0][c] = word_cost(0, left, g[0]) + gap_cost(g)
+    for j in range(1, k):
+        for c in range(j, G):
+            g = cand[c]
+            gc = gap_cost(g)
+            for p in range(j - 1, c):
+                v = best[j - 1][p]
+                if v == INF:
+                    continue
+                v += word_cost(j, cand[p][1], g[0]) + gc
+                if v < best[j][c]:
+                    best[j][c], back[j][c] = v, p
+    last = min(range(G), key=lambda c: best[k - 1][c] + word_cost(k, cand[c][1], right)
+               if best[k - 1][c] < INF else INF)
+    if best[k - 1][last] == INF:
+        return []
+    out, c = [], last
+    for j in range(k - 1, -1, -1):
+        out.append(cand[c])
+        c = back[j][c]
+    return out[::-1]
+
+
 def split_line(ink: np.ndarray, bbox, words: list[str], rtl: bool) -> list[list[int]]:
     """Boxes for the words of one line (in the order given, i.e. reading order).
 
-    The n-1 widest white gaps in the line's ink are taken as the word spaces;
+    The word spaces are white gaps in the line's ink, chosen by _choose_spaces;
     when the ink shows fewer gaps than that (touching letters, noise), the line
     is shared out by the words' lengths instead."""
     x0, y0, x1, y1 = (int(v) for v in bbox)
@@ -87,20 +138,23 @@ def split_line(ink: np.ndarray, bbox, words: list[str], rtl: bool) -> list[list[
         return []
     if n == 1:
         return [[x0, y0, x1, y1]]
+    vis = words[::-1] if rtl else list(words)  # left to right on the page
     crop = ink[max(0, y0):max(y0 + 1, y1), max(0, x0):max(x0 + 1, x1)]
     cols = crop.sum(axis=0) > 0 if crop.size else np.zeros(0, bool)
     gaps = _gaps(cols)
-    cuts: list[tuple[int, int]]
+    cuts: list[tuple[int, int]] = []
     if len(gaps) >= n - 1:
-        widest = sorted(gaps, key=lambda g: g[1] - g[0], reverse=True)[:n - 1]
-        cuts = sorted(widest)
+        on = np.flatnonzero(cols)
+        lens = [max(1, len(re.sub(r"[\u0591-\u05C7]", "", w))) for w in vis]
+        cuts = _choose_spaces(gaps, lens, int(on[0]), int(on[-1]) + 1)
+    if cuts:
         edges = [x0] + [x0 + (a + b) // 2 for a, b in cuts] + [x1]
     else:  # proportional to the words' lengths (plus a space each)
-        lens = np.array([len(w) + 1 for w in words], float)
+        lens = np.array([len(w) + 1 for w in vis], float)
         pos = np.concatenate([[0], np.cumsum(lens)]) / lens.sum()
         edges = [int(round(x0 + p * (x1 - x0))) for p in pos]
     spans = [[edges[i], y0, edges[i + 1], y1] for i in range(n)]
-    if cols.size and len(gaps) >= n - 1:
+    if cuts:
         # trim each box to its ink, so a highlight sits on the word itself
         for s in spans:
             a, b = s[0] - x0, s[2] - x0
@@ -318,6 +372,7 @@ class LearnBook:
         if lay.get("paragraphs"):
             by_pid = {p["id"]: list(p["segs"]) for p in lay["paragraphs"]}
         heads = {p["id"]: bool(p.get("heading")) for p in lay.get("paragraphs") or []}
+        merged_into = {m: sid for sid, v in tr.items() if isinstance(v, dict) for m in v.get("merge") or []}
         out = []
         for pid in order:
             sids = [s for s in by_pid.get(pid, []) if s in segs]
@@ -327,6 +382,9 @@ class LearnBook:
             kinds = {segs[s]["kind"] for s in sids}
             keep = kinds == {"keep"}
             t = ptr.get(pid) or " ".join(filter(None, (_tr_text(tr.get(s)) for s in sids))).strip()
+            if not t and not keep:  # pieces the translation joined to another segment share its text
+                holders = [merged_into[s] for s in sids if s in merged_into]
+                t = " ".join(dict.fromkeys(filter(None, (_tr_text(tr.get(h)) for h in holders)))).strip()
             out.append({"id": pid, "segs": sids, "source": source, "keep": keep,
                         "heading": heads.get(pid, False), "translation": source if keep else t})
         return out

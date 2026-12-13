@@ -9,7 +9,7 @@ import traceback
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
@@ -387,7 +387,7 @@ class Main(QMainWindow):
         jobs.find_tesseract(self.st.tesseract or None)
         self.lib = Library(Path(self.st.library) if self.st.library else None)
         self.thread: QThread | None = None
-        self.setWindowTitle("Preserved Translations")
+        self.setWindowTitle("DafLingo")
         self.resize(1000, 640)
         self.setAcceptDrops(True)
 
@@ -405,6 +405,10 @@ class Main(QMainWindow):
                         "(e.g. VFlat_Scans with a folder per book): each sub-folder becomes its own book, "
                         "named after the folder.")
         impd.clicked.connect(self.import_folder_dialog)
+        logo = QLabel()
+        logo.setPixmap(brand_logo(self))
+        logo.setToolTip("DafLingo")
+        lv.addWidget(logo)
         lv.addWidget(QLabel("<b>Books</b>"))
         lv.addWidget(self.list, 1)
         imps = QHBoxLayout()
@@ -471,11 +475,15 @@ class Main(QMainWindow):
         self.b_learn = QPushButton("Learn")
         self.b_learn.setToolTip("Read the book in its own language; tap a word or select a phrase to see "
                                 "its translation beside the page. Search the book's text there too.")
+        self.b_web = QPushButton("Website")
+        self.b_web.setToolTip("Make the reading website for all your books (a folder of web pages: original, "
+                              "translated and side-by-side pages, Learn and Find) and open it in your browser. "
+                              "It stays on this computer unless you put the folder online.")
         self.b_folder = QPushButton("Show files")
         self.b_del = QPushButton("Remove book")
         for b, fn in ((self.b_read, self.do_read), (self.b_tr, self.do_translate), (self.b_ren, self.do_render),
                       (self.b_all, self.do_all), (self.b_open, self.open_pdf), (self.b_learn, self.open_learn),
-                      (self.b_folder, self.open_folder),
+                      (self.b_web, self.make_website), (self.b_folder, self.open_folder),
                       (self.b_del, self.delete_book)):
             b.clicked.connect(fn)
             btns.addWidget(b)
@@ -626,7 +634,7 @@ class Main(QMainWindow):
         b = self.book()
         has = b is not None
         for w in (self.b_read, self.b_tr, self.b_ren, self.b_all, self.b_open, self.b_learn, self.find,
-                  self.b_folder, self.b_del, self.target, self.style, self.packs):
+                  self.b_web, self.b_folder, self.b_del, self.target, self.style, self.packs):
             w.setEnabled(has and self.thread is None)
         if not has:
             self.title.setText("No books yet")
@@ -984,6 +992,10 @@ class Main(QMainWindow):
         self._learn = LearnWindow(b.work, b.title, src, tgt, factory, name, self, find=find)
         self._learn.show()
 
+    def make_website(self, *_):
+        self.start("Make website", jobs.make_website, self.lib,
+                   then=lambda page: QDesktopServices.openUrl(QUrl.fromLocalFile(str(page))))
+
     def open_folder(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.book().root)))
 
@@ -1001,11 +1013,42 @@ class Main(QMainWindow):
             self.refresh()
 
 
+def brand_logo(widget) -> QPixmap:
+    """The DafLingo logo (Daf navy, Lingo teal; the light version on a dark theme), 48 px high."""
+    from importlib import resources
+    dark = widget.palette().window().color().lightness() < 128
+    f = resources.files("preserved_translations").joinpath(
+        "web", "daflingo-logo-dark.png" if dark else "daflingo-logo.png")
+    pm = QPixmap(str(f))
+    if pm.isNull():
+        return pm
+    pm.setDevicePixelRatio(2.0)  # the file is drawn at twice the size, for sharp high-DPI screens
+    return pm
+
+
+def app_icon() -> QIcon:
+    """The DafLingo icon, in every size we ship (web/icons)."""
+    from importlib import resources
+    icon = QIcon()
+    d = resources.files("preserved_translations").joinpath("web", "icons")
+    for size in (16, 24, 32, 48, 64, 128, 256, 512):
+        f = d.joinpath(f"icon-{size}.png")
+        if f.is_file():
+            icon.addFile(str(f))
+    return icon
+
+
 def run():
     from ..native import load_fribidi
     load_fribidi()
+    if sys.platform == "win32":  # our own taskbar icon, not python's, when run from source
+        with contextlib.suppress(Exception):
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("DafLingo.Desktop")
     app = QApplication(sys.argv)
-    app.setApplicationName("Preserved Translations")
+    app.setApplicationName("Preserved Translations")  # keeps the settings and library where they are
+    app.setApplicationDisplayName("DafLingo")
+    app.setWindowIcon(app_icon())
     w = Main()
     w.show()
     for a in sys.argv[1:]:  # files opened with the app (e.g. a .zip double-clicked)
