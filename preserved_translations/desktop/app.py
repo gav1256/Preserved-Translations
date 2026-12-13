@@ -9,7 +9,7 @@ import traceback
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
@@ -335,6 +335,10 @@ class Main(QMainWindow):
         imp.setToolTip("A Sefer Scanner package (.zip), a vFlat export (PDF, images or .zip), or page images. "
                        "You can also drop files here.")
         imp.clicked.connect(self.import_dialog)
+        logo = QLabel()
+        logo.setPixmap(brand_logo(self))
+        logo.setToolTip("DafLingo")
+        lv.addWidget(logo)
         lv.addWidget(QLabel("<b>Books</b>"))
         lv.addWidget(self.list, 1)
         lv.addWidget(imp)
@@ -917,6 +921,19 @@ class Main(QMainWindow):
             self.lib = Library(Path(self.st.library) if self.st.library else None)
             jobs.find_tesseract(self.st.tesseract or None)
             self.refresh()
+
+
+def brand_logo(widget) -> QPixmap:
+    """The DafLingo logo (Daf navy, Lingo teal; the light version on a dark theme), 48 px high."""
+    from importlib import resources
+    dark = widget.palette().window().color().lightness() < 128
+    f = resources.files("preserved_translations").joinpath(
+        "web", "daflingo-logo-dark.png" if dark else "daflingo-logo.png")
+    pm = QPixmap(str(f))
+    if pm.isNull():
+        return pm
+    pm.setDevicePixelRatio(2.0)  # the file is drawn at twice the size, for sharp high-DPI screens
+    return pm
 
 
 def app_icon() -> QIcon:
