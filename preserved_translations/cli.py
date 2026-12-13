@@ -71,6 +71,20 @@ def main(argv=None):
                             "place (a Gemara page) becomes running text over several facing pages, "
                             "with a margin line on the original beside what each one covers "
                             "(auto: only those pages)")
+    for name in ("render", "run"):
+        sub.choices[name].add_argument(
+            "--clean", action="store_true",
+            help="set the translation on clean new pages in the book's layout (fonts, columns, headings, "
+                 "footnotes, ornaments) instead of over the scan; with --pdf writes that PDF, and with "
+                 "--facing pairs clean pages of the original and the translation")
+    s = sub.add_parser("rebuild", help="set the book again on clean new pages from its OCR, keeping its "
+                       "layout: a vector PDF with embedded fonts, an editable Word file, page images")
+    s.add_argument("-o", "--work", type=Path, required=True)
+    s.add_argument("--text", default="original", choices=["original", "translation"],
+                   help="the book's own text, or the translation set in the same places")
+    s.add_argument("--fonts", default="seforim", help="font set: seforim (Frank Ruhl), david, modern")
+    s.add_argument("--trim", default="auto", help="page size, e.g. '17x24 cm', A5, '6x9 in' (auto: from the scans)")
+    s.add_argument("--no-docx", action="store_true")
     s = sub.add_parser("app", help="open the desktop app")
     s = sub.add_parser("mcp", help="run the MCP server for the Claude or ChatGPT desktop app")
     s.add_argument("--http", type=int, default=None, metavar="PORT",
@@ -127,6 +141,28 @@ def main(argv=None):
                             edit_pass=a.edit_pass, audit_pass=a.audit_pass, **kw)
         if missing:
             print(f"{len(missing)} pages have no translation yet in {a.work/'translations'}")
+    if a.cmd == "rebuild":
+        from .rebuild import rebuild
+        res = rebuild(a.work, a.text, docx=not a.no_docx, font_set=a.fonts, trim=a.trim)
+        for k in ("pdf", "docx"):
+            if res.get(k):
+                print("wrote", res[k])
+        return
+    if a.cmd in ("render", "run") and a.clean:
+        from .rebuild import rebuild
+        if a.facing:
+            from .facing import facing_clean
+            pages, rtl = facing_clean(a.work, book_dir=a.book_dir, spreads=a.spreads)
+            if a.pdf and pages:
+                to_facing_pdf(pages, a.pdf, rtl, a.spreads)
+                print("wrote", a.pdf)
+        else:
+            res = rebuild(a.work, "translation")
+            if a.pdf and res.get("pdf"):
+                import shutil
+                shutil.copyfile(res["pdf"], a.pdf)
+                print("wrote", a.pdf)
+        return
     if a.cmd in ("render", "run"):
         pages = render(a.work, direction=a.direction)
         if a.facing:

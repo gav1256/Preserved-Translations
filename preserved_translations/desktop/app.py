@@ -471,6 +471,10 @@ class Main(QMainWindow):
         self.b_tr = QPushButton("2. Translate")
         self.b_ren = QPushButton("3. Make translated PDF")
         self.b_all = QPushButton("Do all")
+        self.b_rebuild = QPushButton("Rebuild pages (PDF + Word)")
+        self.b_rebuild.setToolTip("Set the book again on clean new pages from its OCR, in the book's own layout "
+                                  "(columns, headings, footnotes, ornaments), in its own language and in the "
+                                  "translation: a vector PDF and an editable Word file with the fonts inside.")
         self.b_open = QPushButton("Open PDF")
         self.b_learn = QPushButton("Learn")
         self.b_learn.setToolTip("Read the book in its own language; tap a word or select a phrase to see "
@@ -482,7 +486,8 @@ class Main(QMainWindow):
         self.b_folder = QPushButton("Show files")
         self.b_del = QPushButton("Remove book")
         for b, fn in ((self.b_read, self.do_read), (self.b_tr, self.do_translate), (self.b_ren, self.do_render),
-                      (self.b_all, self.do_all), (self.b_open, self.open_pdf), (self.b_learn, self.open_learn),
+                      (self.b_all, self.do_all), (self.b_rebuild, self.do_rebuild), (self.b_open, self.open_pdf),
+                      (self.b_learn, self.open_learn),
                       (self.b_web, self.make_website), (self.b_folder, self.open_folder),
                       (self.b_del, self.delete_book)):
             b.clicked.connect(fn)
@@ -633,7 +638,7 @@ class Main(QMainWindow):
     def show_book(self, *_):
         b = self.book()
         has = b is not None
-        for w in (self.b_read, self.b_tr, self.b_ren, self.b_all, self.b_open, self.b_learn, self.find,
+        for w in (self.b_read, self.b_tr, self.b_ren, self.b_all, self.b_rebuild, self.b_open, self.b_learn, self.find,
                   self.b_web, self.b_folder, self.b_del, self.target, self.style, self.packs):
             w.setEnabled(has and self.thread is None)
         if not has:
@@ -949,6 +954,10 @@ class Main(QMainWindow):
     def do_render(self, *_):
         self.start("Make translated PDF", jobs.render_book, self.book(),
                    then=lambda pdf: self.say(f"✓ Wrote {pdf}"))
+
+    def do_rebuild(self, *_):
+        self.start("Rebuild pages", jobs.rebuild_book, self.book(),
+                   then=lambda paths: self.say("✓ Wrote " + ", ".join(str(p) for p in paths)))
 
     def do_all(self):
         if self.translator() == "mcp":

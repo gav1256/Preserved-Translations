@@ -1,0 +1,589 @@
+"""Clean rebuild: the book set again on fresh pages from its OCR, in its own
+language or in the translation, instead of painting over the scan.
+
+    rebuild(work, text="original" | "translation")
+
+reads every page's layout and image, works out the page's design
+(analyze.py) and the book's (design.py), and writes
+  work/clean/<text>/book.pdf    vector PDF, fonts embedded
+  work/clean/<text>/book.docx   editable Word file with real styles
+  work/clean/<text>/<page>.jpg  one picture per printed page (for the
+                                app's viewers, the facing edition and
+                                the website)
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from . import design as D
+from . import fonts as F
+from .analyze import analyse
+
+ANALYSER_VERSION = 14
+OUT_DPI = 150
+COLOR = (0.08, 0.08, 0.08)
+BODY_WEIGHT = 500   # seforim print their text dark: the medium face matches them
+LEAD_WEIGHT = 900   # the bold first word of a paragraph is set heavy in seforim
+
+
+def _translations(work: Path, stem: str) -> dict:
+    """{segment id: translated text} for one page."""
+    p = work / "translations" / f"{stem}.json"
+    if not p.exists():
+        return {}
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    out = {}
+    for k, v in raw.items():
+        if k.startswith("_"):
+            continue
+        if isinstance(v, dict):
+            v = v.get("he", "")
+        if isinstance(v, str):
+            out[k] = v
+    return out
+
+
+def add_found_text(lay: dict, m: dict) -> bool:
+    """Put the lines the analyser read from the artwork into the layout as
+    segments of their own (with a paragraph each), marked found_by
+    "rebuild". True if any were added."""
+    have = {sg["id"] for sg in lay.get("segments", [])}
+    found = [it for it in m["items"] if it.get("reread") and it["id"] not in have]
+    if not found:
+        return False
+    paras = lay.setdefault("paragraphs", [])
+    streams = lay.setdefault("streams", [])
+    for it in found:
+        role = {"head": "head", "foot": "foot", "pageno": "foot", "title": "heading"}.get(it["role"], "heading")
+        sid = f"0:h" if role in ("head", "foot") else (streams[0]["id"] if streams else "0:0")
+        st = next((x for x in streams if x["id"] == sid), None)
+        if st is None:
+            st = {"id": sid, "page": 0, "level": -1 if sid.endswith(":h") else 0, "lane": "", "size": 0.0,
+                  "pitch": 0.0, "label": "running head / page number" if sid.endswith(":h") else "main text",
+                  "paragraphs": []}
+            streams.append(st)
+        pid = f"p{len(paras) + 1}"
+        while any(p_["id"] == pid for p_ in paras):
+            pid += "r"
+        l = it["lines"][0]
+        seg = {"id": it["id"], "kind": "text", "bbox": it["bbox"],
+               "lines": [{"bbox": l["bbox"], "text": l["text"], "conf": 90.0, "height": l["height"],
+                          "body": round(float(l["body"]), 1)}],
+               "text": it["text"], "he": None, "role": role, "para": pid, "stream": sid, "part": 0,
+               "found_by": "rebuild"}
+        lay["segments"].append(seg)
+        paras.append({"id": pid, "stream": sid, "segs": [it["id"]], "heading": role == "heading", "role": role,
+                      "starts_fresh": True, "open_end": False})
+        st["paragraphs"].append(pid)
+    return True
+
+
+def drop_found_text(lay: dict) -> bool:
+    """Take out the lines an earlier analysis added (they are read again,
+    maybe better). True if any were there."""
+    found = {sg["id"] for sg in lay.get("segments", []) if sg.get("found_by") == "rebuild"}
+    if not found:
+        return False
+    lay["segments"] = [sg for sg in lay["segments"] if sg["id"] not in found]
+    gone = {p["id"] for p in lay.get("paragraphs", []) if set(p.get("segs", ())) <= found}
+    lay["paragraphs"] = [p for p in lay.get("paragraphs", []) if p["id"] not in gone]
+    for st in lay.get("streams", []):
+        st["paragraphs"] = [p for p in st.get("paragraphs", []) if p not in gone]
+    return True
+
+
+def page_models(work: Path, progress=print) -> list[tuple[str, dict]]:
+    """Every page's model, from work/rebuild/models (made again when the
+    layout is newer or the analyser changed)."""
+    mdir = work / "rebuild" / "models"
+    mdir.mkdir(parents=True, exist_ok=True)
+    out = []
+    for lp in sorted((work / "layout").glob("*.json")):
+        mp = mdir / lp.name
+        if mp.exists() and mp.stat().st_mtime >= lp.stat().st_mtime:
+            m = json.loads(mp.read_text(encoding="utf-8"))
+            if m.get("version") == ANALYSER_VERSION:
+                out.append((lp.stem, m))
+                continue
+        lay = json.loads(lp.read_text(encoding="utf-8"))
+        img = work / "pages" / lay["image"]
+        if not img.exists():
+            continue
+        rgb = np.array(Image.open(img).convert("RGB"))
+        dropped = drop_found_text(lay)
+        m = analyse(rgb, lay)
+        if add_found_text(lay, m) or dropped:
+            # text the OCR had missed (a running head, a framed title) is now in
+            # the layout, so translating the book takes it in too
+            lp.write_text(json.dumps(lay, ensure_ascii=False, indent=1), encoding="utf-8")
+            m = analyse(rgb, lay)
+        m["version"] = ANALYSER_VERSION
+        mp.write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
+        progress(f"analysed {lp.stem}")
+        out.append((lp.stem, m))
+    return out
+
+
+def _art(work: Path, models: list[tuple[str, dict]]) -> D.ArtLibrary:
+    """Cut every piece of artwork once and give its item an asset id."""
+    lib = D.ArtLibrary(work / "rebuild" / "art")
+    for stem, m in models:
+        arts = [it for it in m["items"] if it["type"] == "art"]
+        if not arts:
+            continue
+        rgb = np.array(Image.open(work / "pages" / m["image"]).convert("RGB"))
+        lines = [l["bbox"] for t in m["items"] if t["type"] == "text" for l in t["lines"]]
+        for it in arts:
+            # any text over the artwork (a page number in its cartouche) is set
+            # as text, so it is painted out of the picture
+            b = it["bbox"]
+            over = [l for l in lines if min(b[2], l[2]) > max(b[0], l[0]) and min(b[3], l[3]) > max(b[1], l[1])]
+            img = D.clean_art(rgb, b, m["paper"], list(it.get("holes", ())) + over)
+            if img.size:
+                it["asset"] = lib.add(img, it["kind"])
+    return lib
+
+
+class Book:
+    """The book's settings for setting its pages."""
+
+    def __init__(self, models, font_set: str = "seforim", trim: str = "auto"):
+        self.fonts = F.FONT_SETS.get(font_set, F.FONT_SETS["seforim"])
+        lb = F.LETTER_BODY[self.fonts["hebrew"]]
+        self.trim_name, (self.W, self.H) = D.choose_trim([m for _, m in models], lb, trim)
+        self.sizes = D.type_sizes([m for _, m in models], lambda m, it: self.scale(m, it.get("half", 0)))
+        self.k = self._width_factor(models)
+
+    def _width_factor(self, models) -> float:
+        """How much to scale the measured sizes so the book's own lines fit
+        their printed width in our typeface (the OCR's letter heights are
+        only roughly the type size, and every face is wider or narrower)."""
+        from .pdf import Line
+        ratios = []
+        for _, m in models:
+            for it in m["items"]:
+                if it["type"] != "text" or it["role"] != "body" or it["align"] != "justify":
+                    continue
+                s = self.scale(m, it.get("half", 0))
+                size_pt = D.snap(it["size_px"] * s, self.sizes.get("body", []))
+                for l in it["lines"][:-1]:
+                    t = (l.get("text") or "").strip()
+                    if len(t.split()) < 4:
+                        continue
+                    fam = _family(t, it, self.fonts)
+                    line = Line(_words(t, BODY_WEIGHT, 0), fam, size_pt / F.LETTER_BODY.get(fam, 0.6), F.is_rtl(t))
+                    w = (l["bbox"][2] - l["bbox"][0]) * s
+                    if w > 0:
+                        ratios.append(line.natural() / w)
+                if len(ratios) > 400:
+                    break
+        if len(ratios) < 5:
+            return 1.0
+        # the lines are justified: our natural width should be a little short of theirs
+        return float(np.clip(0.97 / np.median(ratios), 0.6, 1.8))
+
+    def scale(self, m, half: int = 0) -> float:
+        a, b = D.page_halves(m)[half]
+        return min(self.W / (b - a), self.H / m["size"][1])
+
+    def transform(self, m, half: int):
+        """px -> pt for one printed page (one half of a spread)."""
+        a, b = D.page_halves(m)[half]
+        s = self.scale(m, half)
+        ox = (self.W - (b - a) * s) / 2 - a * s
+        oy = (self.H - m["size"][1] * s) / 2
+        return s, ox, oy
+
+
+def _family(text: str, it: dict, fonts: dict) -> str:
+    kind = "rashi" if any("rashi" in (l.get("ocr") or "").lower() for l in it["lines"]) else ""
+    return F.family_for(text, fonts, kind)
+
+
+def _weight(it: dict, items: list) -> int:
+    """Body text in the medium weight of square type (seforim print it
+    dark), headings bold, the largest part of a running head heavy."""
+    w = it.get("weight", 400)
+    role = it["role"]
+    if role in ("heading", "title"):
+        return max(w, 700)
+    if role == "head":
+        heads = [t["size_px"] for t in items if t["type"] == "text" and t["role"] == "head"]
+        return 900 if heads and it["size_px"] >= max(heads) and len(heads) > 1 else max(w, 700)
+    return max(w, BODY_WEIGHT)
+
+
+def _words(text: str, weight: int, lead: int) -> list:
+    """[(word, weight)]: the paragraph's weight, its first `lead` words
+    heavy, and words a translation marks **bold** bold."""
+    out, bold = [], False
+    for i, raw in enumerate(text.split()):
+        w = raw
+        starts = w.startswith("**")
+        if starts:
+            bold, w = True, w[2:]
+        ends = w.endswith("**")
+        if ends:
+            w = w[:-2]
+        if w:
+            wt = LEAD_WEIGHT if (i < lead and weight < 700) else (max(weight, 700) if bold else weight)
+            out.append((w, wt))
+        if ends:
+            bold = False
+    return out
+
+
+def _set_original(page, it, book: Book, s, ox, oy, size_pt) -> None:
+    """The page's own text, line for line as printed."""
+    from .pdf import Line, draw_line
+    rtl = it["dir"] == "rtl"
+    n = len(it["lines"])
+    for i, l in enumerate(it["lines"]):
+        text = (l.get("text") or "").strip()
+        if not text:
+            continue
+        fam = _family(text, it, book.fonts)
+        font_pt = size_pt / F.LETTER_BODY.get(fam, 0.6)
+        x0, y0, x1, y1 = l["bbox"]
+        base_px = y0 + 0.5 * (l["height"] + l["body"])
+        if it["align"] == "justify" and i < n - 1:
+            align = "justify"
+        elif it["align"] == "center":
+            align = "center"
+        else:
+            align = "start"
+        line = Line(_words(text, it["_w"], it.get("lead_bold", 0) if i == 0 else 0),
+                    fam, font_pt, F.is_rtl(text))
+        draw_line(page, line, ox + x0 * s, ox + x1 * s, oy + base_px * s, align, COLOR)
+
+
+SHRINKS = (1.0, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, 0.6)
+
+
+def _frames(it, s, ox, oy, limit_pt, page_cols, rtl_page, texts=(), m=None) -> list:
+    """Where a translation may run: [(left, right, first baseline, bottom)]
+    in points. Usually the item's own column; an item whose lines run
+    across the gutter (the OCR joined two columns) flows down each column
+    it touches in turn, in the page's reading order."""
+    x0, y0, x1, y1 = it["bbox"]
+    cx0, cx1 = it["column"]
+    first = it["lines"][0]
+    top = oy + (first["bbox"][1] + 0.5 * (first["height"] + first["body"])) * s
+    if it["align"] == "center":
+        a, b = ox + cx0 * s, ox + cx1 * s
+    else:
+        a, b = ox + min(x0, cx0) * s, ox + max(x1, cx1) * s
+    # the columns beside it: narrower body text level with it
+    band = 3 * (m["body_px"] if m else 20)
+    near = [tuple(t["column"]) for t in texts if t is not it and t["role"] == "body"
+            and t["bbox"][1] < y1 + band and t["bbox"][3] > y0 - band
+            and (t["column"][1] - t["column"][0]) * 1.5 < (x1 - x0)]
+    cols = [c for c in _page_columns([t for t in texts if tuple(t["column"]) in near], multi=False)
+            if min(x1, c[1]) - max(x0, c[0]) > 0.5 * (c[1] - c[0])]
+    if len(cols) < 2:
+        return [(a, b, top, limit_pt)]
+    # start in the column of the paragraph before it (the run-on line
+    # continues that column), then the page's reading order
+    i = next((k for k, t in enumerate(texts) if t is it), 0)
+    prev = next((t for t in reversed(texts[:i]) if t["role"] == "body"), None)
+    pc = (prev["column"][0] + prev["column"][1]) / 2 if prev else None
+    cols.sort(key=lambda c: (not (pc is not None and c[0] <= pc <= c[1]), -c[0] if rtl_page else c[0]))
+    out = []
+    body = m["body_px"] if m else 0
+    for c in cols:
+        # below any other text of that column that sits beside the item
+        lo = [t["bbox"][3] for t in texts if t is not it and t["role"] != "pageno"
+              and min(c[1], t["bbox"][2]) - max(c[0], t["bbox"][0]) > 0.5 * (t["bbox"][2] - t["bbox"][0])
+              and y0 - 2 <= t["bbox"][1] < y1]
+        t0 = top if not lo else oy + (max(lo) + 1.6 * body) * s
+        out.append((ox + c[0] * s, ox + c[1] * s, t0, limit_pt))
+    return out
+
+
+def _set_translation(page, it, text: str, book: Book, s, ox, oy, size_pt, frames: list,
+                     shrinks=SHRINKS, draw: bool = True) -> float:
+    """A translation set anew in the item's place: same column, size and
+    leading as the original, smaller only if it must be to fit in its
+    frames (each ends above the next text below it). With draw=False,
+    returns the size factor it needs."""
+    from .pdf import Line, break_lines, draw_line
+    rtl = F.is_rtl(text)
+    fam = _family(text, it, book.fonts)
+    font_pt = size_pt / F.LETTER_BODY.get(fam, 0.6)
+    cx0, cx1 = it["column"]
+    lead_r = max(1.15, it["pitch_px"] * s / max(1.0, font_pt)) if len(it["lines"]) > 1 else 1.3
+    # the first line's indent, and a hanging indent if the lines after it
+    # all share one; none for a paragraph run across the gutter
+    ind = it.get("indent", {}) if len(frames) == 1 else {}
+    paras = [p for p in text.split("\n") if p.strip()]
+
+    def offset(i):
+        if it["align"] == "center":
+            return 0
+        off = ind.get("first", 0) if i == 0 else ind.get("rest", 0)
+        return min(off, 0.3 * (cx1 - cx0)) * s
+
+    shrink, laid = shrinks[0], []
+    for shrink in shrinks:
+        fpt = font_pt * shrink
+        lead = lead_r * fpt
+        laid, fi, fits = [], 0, True
+        y = frames[0][2]
+        for pi, p in enumerate(paras):
+            words = _words(p, it["_w"], it.get("lead_bold", 0) if pi == 0 else 0)
+            # break line by line, as the room may change at a column change
+            li, rest = 0, words
+            while rest:
+                if y > frames[fi][3] and fi + 1 < len(frames):
+                    fi += 1
+                    y = frames[fi][2]
+                a, b = frames[fi][0], frames[fi][1]
+                off = offset(li)
+                line = break_lines(rest, fam, fpt, lambda i, _r=(b - a) - off: _r)[0]
+                rest = rest[len(line):]
+                laid.append((line, fi, off, not rest, y))
+                li += 1
+                y += lead
+            y += 0.25 * lead
+        if laid and laid[-1][4] > frames[-1][3]:
+            fits = False
+        if fits or shrink == shrinks[-1]:
+            break
+    if not draw:
+        return shrink
+    fpt = font_pt * shrink
+    for ws, fi, off, last, yb in laid:
+        a, b = frames[fi][0], frames[fi][1]
+        line = Line(ws, fam, fpt, rtl)
+        just = "justify" if (it["align"] == "justify" and not last) else "start"
+        if it["align"] == "center":
+            draw_line(page, line, a, b, yb, "center", COLOR)
+        elif rtl:
+            draw_line(page, line, a, b - off, yb, just, COLOR)
+        else:
+            draw_line(page, line, a + off, b, yb, just, COLOR)
+    return shrink
+
+
+def _set_one_line(page, it, text: str, book: Book, s, ox, oy, size_pt, span: tuple, box=None) -> None:
+    """A running head, page number or framed title: one line (two for a
+    long title) that never leaves its room; smaller type rather than an
+    overflow."""
+    from .pdf import Line, break_lines, draw_line
+    rtl = F.is_rtl(text)
+    fam = _family(text, it, book.fonts)
+    fpt = size_pt / F.LETTER_BODY.get(fam, 0.6)
+    a, b = span
+    words = _words(text.replace("\n", " "), it["_w"], 0)
+    x0, y0, x1, y1 = it["bbox"]
+    first = it["lines"][0]
+    base = oy + (first["bbox"][1] + 0.5 * (first["height"] + first["body"])) * s
+    def fits(n, k):
+        size = fpt * k
+        lines = break_lines(words, fam, size, lambda i: b - a)
+        ok = len(lines) <= n and all(Line(l, fam, size, rtl).natural(size) <= (b - a) for l in lines)
+        if ok and box is not None:   # inside the frame's opening
+            ok = (len(lines) - 1) * 1.1 * size + 0.75 * size <= 0.7 * (box[3] - box[1]) * s
+        return ok, size, lines
+    # one line if it fits at a fair size, else two (titles only)
+    tries = [(1, k) for k in SHRINKS + (0.55, 0.5, 0.45)]
+    if box is not None:
+        tries = [(1, k) for k in SHRINKS if k >= 0.7] + [(2, k) for k in SHRINKS + (0.55, 0.5, 0.45)]
+    for n, k in tries:
+        ok, size, lines = fits(n, k)
+        if ok:
+            break
+    if box is not None:
+        # centred in the frame, top to bottom
+        mid = oy + (box[1] + box[3]) / 2 * s
+        n = len(lines)
+        lead = 1.1 * size
+        cap = 0.35 * size
+        base = mid - (n - 1) * lead / 2 + cap
+    align = "center" if (it["align"] == "center" or box is not None) else "start"
+    for i, l in enumerate(lines):
+        line = Line(l, fam, size, rtl)
+        if align == "start":
+            # keep to the side the original sat on
+            w = line.natural(size)
+            cx = ox + (x0 + x1) / 2 * s
+            lo = max(a, min(cx - w / 2, b - w))
+            draw_line(page, line, lo, lo + w + 1, base + i * 1.15 * size, "center", COLOR)
+        else:
+            draw_line(page, line, a, b, base + i * (1.1 if box is not None else 1.15) * size, "center", COLOR)
+
+
+def _page_columns(texts, multi: bool = True) -> list:
+    """The page's text columns: the columns of its paragraphs, near
+    copies merged."""
+    cols: list = []
+    for c in sorted(tuple(it["column"]) for it in texts if it["role"] == "body" and (len(it["lines"]) > 1 or not multi)):
+        for i, d in enumerate(cols):
+            if min(c[1], d[1]) - max(c[0], d[0]) > 0.8 * max(c[1] - c[0], d[1] - d[0]):
+                cols[i] = (min(c[0], d[0]), max(c[1], d[1]))
+                break
+        else:
+            cols.append(c)
+
+    # a "column" that holds two others is a paragraph run across the gutter
+    def holds(c, d):
+        return c != d and min(c[1], d[1]) - max(c[0], d[0]) > 0.8 * (d[1] - d[0])
+    return [c for c in cols if sum(holds(c, d) for d in cols) < 2]
+
+
+def _head_span(it, texts, m, s, ox) -> tuple:
+    """The room a running head's translation may take: out to the next
+    head on its row, or the text block's edge."""
+    x0, y0, x1, y1 = it["bbox"]
+    gap = 0.6 * m["body_px"]
+    row = [t for t in texts if t is not it and t["role"] in ("head", "pageno", "foot")
+           and min(y1, t["bbox"][3]) - max(y0, t["bbox"][1]) > 0]
+    # neighbours share the space between them
+    left = max([(t["bbox"][2] + x0) / 2 + gap for t in row if t["bbox"][2] <= x0 + 2], default=None)
+    right = min([(x1 + t["bbox"][0]) / 2 - gap for t in row if t["bbox"][0] >= x1 - 2], default=None)
+    body = [t for t in texts if t["role"] in ("body", "heading")]
+    bl = min((t["bbox"][0] for t in body), default=x0)
+    br = max((t["bbox"][2] for t in body), default=x1)
+    cx = (x0 + x1) / 2
+    lo = left if left is not None else min(bl, x0)
+    hi = right if right is not None else max(br, x1)
+    if it["align"] == "center" or left is not None and right is not None:
+        half = min(cx - lo, hi - cx)
+        lo, hi = cx - half, cx + half
+    return ox + lo * s, ox + hi * s
+
+
+def _limit_below(it, texts, m, s, oy, book) -> float:
+    """The top of the next text below this one in its column (points)."""
+    x0, y0, x1, y1 = it["bbox"]
+    below = [t["bbox"][1] for t in texts if t is not it and t["bbox"][1] >= y1 - 2
+             and min(x1, t["bbox"][2]) - max(x0, t["bbox"][0]) > 0.3 * min(x1 - x0, t["bbox"][2] - t["bbox"][0])]
+    arts = [a["bbox"][1] for a in m["items"] if a["type"] in ("art", "rule", "box") and a["bbox"][1] >= y1 - 2
+            and min(x1, a["bbox"][2]) - max(x0, a["bbox"][0]) > 0.3 * (x1 - x0)]
+    lim = min(below + arts, default=m["size"][1] * 0.95)
+    return oy + (lim - 0.3 * m["body_px"]) * s
+
+
+def set_page(page, m: dict, half: int, book: Book, lib: D.ArtLibrary, tr: dict | None) -> None:
+    import pymupdf
+    s, ox, oy = book.transform(m, half)
+    items = [it for it in m["items"] if it.get("half", _half_of(m, it)) == half]
+
+    def R(b):
+        return pymupdf.Rect(ox + b[0] * s, oy + b[1] * s, ox + b[2] * s, oy + b[3] * s)
+    for it in items:
+        if it["type"] == "art" and it.get("asset"):
+            page.insert_image(R(it["bbox"]), filename=str(lib.path(it["asset"])), keep_proportion=False)
+        elif it["type"] == "rule":
+            w = max(0.4, it["thick"] * s)
+            c = tuple(v / 255 for v in it.get("color", (20, 20, 20)))
+            x0, y0, x1, y1 = it["bbox"]
+            if it.get("vertical"):
+                x = (x0 + x1) / 2
+                page.draw_line((ox + x * s, oy + y0 * s), (ox + x * s, oy + y1 * s), color=c, width=w)
+            else:
+                y = (y0 + y1) / 2
+                page.draw_line((ox + x0 * s, oy + y * s), (ox + x1 * s, oy + y * s), color=c, width=w)
+        elif it["type"] == "box":
+            page.draw_rect(R(it["bbox"]), color=COLOR, width=max(0.4, it["thick"] * s))
+    texts = [it for it in items if it["type"] == "text"]
+    cols = _page_columns(texts)
+    rtl_page = m.get("direction", "rtl") == "rtl"
+    plan = []
+    for it in texts:
+        it["_w"] = _weight(it, texts)
+        size_pt = D.snap(it["size_px"] * s, book.sizes.get(it["role"], [])) * book.k
+        t = (tr or {}).get(it.get("seg") or "")
+        if tr is None or not t or (it["role"] == "pageno" and t.strip().isdigit()):
+            _set_original(page, it, book, s, ox, oy, size_pt)
+        elif it["role"] in ("head", "pageno", "foot"):
+            _set_one_line(page, it, t, book, s, ox, oy, size_pt, _head_span(it, texts, m, s, ox))
+        elif it.get("in_frame") and it.get("frame_box") and it["role"] in ("title", "heading"):
+            fb = it["frame_box"]
+            inset = 0.12 * (fb[2] - fb[0])
+            _set_one_line(page, it, t, book, s, ox, oy, size_pt,
+                          (ox + (fb[0] + inset) * s, ox + (fb[2] - inset) * s), box=fb)
+        else:
+            lim = _limit_below(it, texts, m, s, oy, book)
+            fr = _frames(it, s, ox, oy, lim, cols, rtl_page, texts, m)
+            need = _set_translation(page, it, t, book, s, ox, oy, size_pt, fr, draw=False)
+            plan.append((it, t, size_pt, fr, need))
+    # one size per kind of text on the page: the paragraph that needs the
+    # smallest type sets the size of its kind (a page whose paragraphs
+    # each shrank on their own looks patched). A paragraph the OCR ran
+    # across the gutter keeps its own size, so it can't shrink the page.
+    least: dict = {}
+    for it, t, size_pt, fr, need in plan:
+        if len(fr) == 1:
+            least[it["role"]] = min(least.get(it["role"], 1.0), need)
+    for it, t, size_pt, fr, need in plan:
+        k = least.get(it["role"], need) if it["role"] in ("body", "footnote", "small") else need
+        k = min(k, need) if len(fr) > 1 else k
+        rest = tuple(x for x in SHRINKS if x <= k + 1e-6) or (k,)
+        _set_translation(page, it, t, book, s, ox, oy, size_pt, fr, shrinks=rest)
+
+
+def _half_of(m, it) -> int:
+    hs = D.page_halves(m)
+    cx = (it["bbox"][0] + it["bbox"][2]) / 2
+    for i, (a, b) in enumerate(hs):
+        if a <= cx < b:
+            return i
+    return 0
+
+
+def rebuild(work: Path, text: str = "original", pdf: bool = True, docx: bool = True,
+            images: bool = True, font_set: str = "seforim", trim: str = "auto", progress=print) -> dict:
+    """Set the whole book on fresh pages. text: "original" (the OCR text in
+    its own language) or "translation" (pages without a translation keep
+    their own text). Returns {"pdf": path, "docx": path, "images": [...]}."""
+    import pymupdf
+    work = Path(work)
+    models = page_models(work, progress)
+    if not models:
+        raise RuntimeError("nothing to rebuild: read the pages first")
+    lib = _art(work, models)
+    book = Book(models, font_set, trim)
+    out = work / "clean" / text
+    out.mkdir(parents=True, exist_ok=True)
+    doc = pymupdf.open()
+    names = []
+    for stem, m in models:
+        tr = _translations(work, stem) if text == "translation" else None
+        halves = D.page_halves(m)
+        # a spread is two printed pages; a right-to-left book's right page comes first
+        order = list(range(len(halves)))
+        if len(halves) == 2 and m.get("direction", "rtl") == "rtl":
+            order.reverse()
+        for h in order:
+            page = doc.new_page(width=book.W, height=book.H)
+            set_page(page, m, h, book, lib, tr)
+            names.append(stem if len(halves) == 1 else f"{stem}_{'LR'[h] if len(halves) == 2 else h}")
+        progress(f"set {stem}")
+    res: dict = {"trim": book.trim_name}
+    if pdf:
+        p = out / "book.pdf"
+        # every line's box embeds its fonts again: keep only the letters used
+        # and merge the copies (63 MB -> 1.4 MB on four Pninei Simcha pages)
+        try:
+            doc.subset_fonts()
+        except Exception:  # pragma: no cover  (older PyMuPDF)
+            pass
+        doc.save(p, garbage=4, deflate=True)
+        res["pdf"] = p
+    if images:
+        res["images"] = []
+        for page, name in zip(doc, names):
+            ip = out / f"{name}.jpg"
+            page.get_pixmap(dpi=OUT_DPI).save(ip, jpg_quality=90)
+            res["images"].append(ip)
+    if docx:
+        from .docx_out import write_docx
+        res["docx"] = write_docx(models, book, lib, out / "book.docx",
+                                 {stem: _translations(work, stem) for stem, _ in models} if text == "translation" else None)
+    (out / "pages.json").write_text(json.dumps(names), encoding="utf-8")
+    return res
