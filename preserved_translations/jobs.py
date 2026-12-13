@@ -66,17 +66,31 @@ def languages(book: Book) -> tuple[str, str]:
     return src, info.get("target") or ("English" if src == "Hebrew" else "Hebrew")
 
 
-def extract_book(book: Book, dpi: int | None = None, langs: str = "eng+heb") -> list[Path]:
+def english_reader() -> str:
+    """'google' when the app's settings ask for Google Vision on English lines
+    and a key is set, else 'tesseract'."""
+    try:
+        from .desktop.settings import Settings
+        return Settings().apply_ocr_env()
+    except Exception:  # noqa: BLE001 - settings or keychain unavailable
+        return "tesseract"
+
+
+def extract_book(book: Book, dpi: int | None = None, langs: str = "eng+heb",
+                 english_ocr: str | None = None) -> list[Path]:
     """OCR + layout (reading order, paragraphs) for every page not read yet.
+    english_ocr: 'google' re-reads English lines with Google Vision
+    (sefer_ocr.google_ocr); None takes the app's setting.
     Pages from Sefer Scanner are already flat single pages, so they are not
     split at a fold or dewarped again. A PDF's own text layer (vFlat and
     other scanner apps) is then checked against our OCR."""
     from sefer_ocr import extract as ex
     info = book.info
     src, tgt = languages(book)
+    eng = english_ocr or english_reader()
     if not info.get("pages_are_single"):
         out = ex.extract(book.inputs(), book.work, dpi or min(300, info.get("dpi", 200)), langs,
-                         source=src, target=tgt)
+                         source=src, target=tgt, english_ocr=eng)
         if info.get("text_layer"):
             from sefer_ocr.textlayer import apply_to_work
             for pdf in book.inputs():
@@ -96,6 +110,9 @@ def extract_book(book: Book, dpi: int | None = None, langs: str = "eng+heb") -> 
             ex.upright(img)
             data = ex.analyse_v3(img, langs, gutter=0, source=src, target=tgt, keep_lang=keep)  # 0 = no fold
             data["curl"] = []
+            if eng == "google":
+                from sefer_ocr import google_ocr
+                google_ocr.apply(data, google_ocr.annotate(img, google_ocr.api_key()))
             data["source"] = img.name
             lp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
             print(f"extracted {img.name}: {len(data['segments'])} segments", flush=True)
