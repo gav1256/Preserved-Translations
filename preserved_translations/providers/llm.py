@@ -35,8 +35,8 @@ class Backend:
 
 BACKENDS: dict[str, Backend] = {b.name: b for b in [
     Backend("anthropic", "Claude (Anthropic API key)", None, "ANTHROPIC_API_KEY", "claude-opus-5-5"),
-    Backend("openai", "ChatGPT models (OpenAI API key)", None, "OPENAI_API_KEY", "gpt-5"),
-    Backend("xai", "Grok (xAI API key)", "https://api.x.ai/v1", "XAI_API_KEY", "grok-4"),
+    Backend("openai", "ChatGPT models (OpenAI API key)", None, "OPENAI_API_KEY", "gpt-6.3-astra"),
+    Backend("xai", "Grok (xAI API key)", "https://api.x.ai/v1", "XAI_API_KEY", "grok-4.7"),
     Backend("gemini", "Gemini (Google AI API key)", "https://generativelanguage.googleapis.com/v1beta/openai/",
             "GEMINI_API_KEY", "gemini-pro-latest"),
     Backend("openrouter", "OpenRouter (one key, many models)", "https://openrouter.ai/api/v1",
@@ -55,6 +55,9 @@ class LLM:
         if backend not in BACKENDS:
             raise ValueError(f"unknown back-end {backend!r}; choose from {', '.join(BACKENDS)}")
         self.b = BACKENDS[backend]
+        if not self.b.local and model in (None, "", "auto"):
+            from .models import resolve
+            model = resolve(backend, "auto", self.b.default_model)
         self.model = model or self.b.default_model
         self.effort = effort
         key = api_key or (os.environ.get(self.b.key_env) if self.b.key_env else None)
