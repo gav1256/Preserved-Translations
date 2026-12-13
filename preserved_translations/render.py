@@ -537,14 +537,17 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
         """Free horizontal span for a line with baseline y (photos, and other
         text when with_text, are avoided)."""
         blocked = np.zeros(max(0, x1 - x0), bool)
+
+        def block(mask, top, bottom):
+            # the line may reach past the page edge (a heading grown sideways)
+            c0, c1 = max(0, x0), min(mask.shape[1], x1)
+            band = mask[top:bottom, c0:c1]
+            if band.size:
+                blocked[c0 - x0:c1 - x0] |= band.mean(0) > 0.08
         if obstacles is not None:
-            band = obstacles[max(0, int(y - size)):int(y + 0.35 * size), x0:x1]
-            if band.size:
-                blocked |= band.mean(0) > 0.08
+            block(obstacles, max(0, int(y - size)), int(y + 0.35 * size))
         if with_text and avoid is not None:
-            band = avoid[max(0, int(y - 0.7 * size)):max(0, int(y + 0.2 * size)), x0:x1]
-            if band.size:
-                blocked |= band.mean(0) > 0.08
+            block(avoid, max(0, int(y - 0.7 * size)), max(0, int(y + 0.2 * size)))
         if not blocked.any():
             return x0, x1
         best, run_start, best_len = (0, 0), None, 0
