@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
 from sefer_ocr.cli import add_extract_args
@@ -75,7 +76,8 @@ def main(argv=None):
     s.add_argument("--http", type=int, default=None, metavar="PORT",
                    help="serve streamable HTTP on this port instead of stdio")
     s.add_argument("--library", default=None, help="library folder (default: Documents/Preserved Translations)")
-    s = sub.add_parser("import", help="add a Sefer Scanner package (.zip/folder), PDF or images to the library")
+    s = sub.add_parser("import", help="add books to the library: a Sefer Scanner package (.zip/folder), a PDF, "
+                       "page images (several = one book), or a folder of book folders (one book each)")
     s.add_argument("inputs", nargs="+", type=Path)
     s.add_argument("--title", default=None)
     s.add_argument("--library", default=None)
@@ -97,8 +99,14 @@ def main(argv=None):
     if a.cmd == "import":
         from .library import Library
         lib = Library(a.library)
-        b = lib.import_path(a.inputs[0], a.title) if len(a.inputs) == 1 else lib.import_files(a.inputs, a.title)
-        print(f"imported {b.title!r} as {b.id} ({len(b.info.get('page_files', []))} pages); work folder: {b.work}")
+        problems: list[str] = []
+        for b in lib.import_any(a.inputs, a.title, errors=problems):
+            print(f"imported {b.title!r} as {b.id} ({len(b.info.get('page_files', []))} pages); "
+                  f"work folder: {b.work}")
+        for p in problems:
+            print("skipped", p, file=sys.stderr)
+        if problems:
+            sys.exit(1)
         return
 
     if a.cmd == "website":

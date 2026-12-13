@@ -7,7 +7,9 @@
         work/          the pipeline's work folder: pages/, layout/, translations/, out/
 
 Books come in as a Sefer Scanner package (a .zip, or the unzipped folder),
-a PDF, or a set of page images. Package format: docs/BOOK-PACKAGE.md.
+a PDF, or a set of page images (several selected images make one book, in
+natural filename order). A folder of book folders (e.g. vFlat_Scans/<book>/)
+imports each sub-folder as its own book. Package format: docs/BOOK-PACKAGE.md.
 """
 from __future__ import annotations
 
@@ -77,6 +79,38 @@ def safe_unzip(zp: Path, dest: Path) -> None:
 
 def _natural(p: Path):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", p.as_posix())]
+
+
+PAGE_EXT = IMAGE_EXT | {".pdf"}
+
+
+def _visible(p: Path) -> bool:
+    return not p.name.startswith(".") and p.name != "__MACOSX"
+
+
+def _holds_pages(folder: Path) -> bool:
+    return any(p.suffix.lower() in PAGE_EXT or p.name == "book.json"
+               for p in folder.rglob("*") if p.is_file() and _visible(p))
+
+
+def book_folders(folder: Path) -> list[Path]:
+    """The books in a folder of books, such as vFlat_Scans/<book name>/ for
+    each book: its sub-folders that hold pages, and any .zip packages in it.
+    Empty when the folder is one book itself (it has book.json, page images or
+    a PDF of its own, or only one sub-folder with pages, or a "pages" folder)."""
+    folder = Path(folder)
+    if not folder.is_dir() or (folder / "book.json").exists():
+        return []
+    items = [p for p in folder.iterdir() if _visible(p)]
+    if any(p.is_file() and p.suffix.lower() in PAGE_EXT for p in items):
+        return []
+    if any(p.is_dir() and p.name.lower() == "pages" for p in items):
+        return []
+    books = [p for p in items if (p.is_dir() and _holds_pages(p))
+             or (p.is_file() and p.suffix.lower() == ".zip" and zipfile.is_zipfile(p))]
+    if len(books) < 2 and not any(p.suffix.lower() == ".zip" for p in books):
+        return []
+    return sorted(books, key=lambda p: _natural(Path(p.name)))
 
 
 def find_package_root(folder: Path) -> Path:
@@ -353,7 +387,9 @@ class Library:
             root = find_package_root(staging / "pkg")
             pkg = read_package(root)
             if not pkg["meta"].get("title"):
-                pkg["title"] = src.stem if root == staging / "pkg" else root.name
+                # a folder is named by the folder the person picked, not one inside it
+                pkg["title"] = src.name if src.is_dir() else \
+                    (src.stem if root == staging / "pkg" else root.name)
             title = title or pkg["title"]
             book_dir = self._new_dir(title)
             shutil.move(str(root), book_dir / "source")
@@ -365,14 +401,57 @@ class Library:
         return self._finish(Book(book_dir), title, pkg, origin=src.name)
 
     def import_files(self, files: list[Path], title: str | None = None) -> Book:
-        files = [Path(f) for f in files]
-        title = title or files[0].stem
+        """Several page images (or PDFs) as one book, in natural filename order
+        (page2 before page10). The title is their folder's name when they share one."""
+        files = sorted((Path(f) for f in files), key=lambda p: (_natural(Path(p.name)), _natural(p)))
+        if not title:
+            parents = {f.resolve().parent for f in files}
+            title = parents.pop().name if len(parents) == 1 and len(files) > 1 else files[0].stem
+            title = title or files[0].stem
         book_dir = self._new_dir(title)
-        (book_dir / "source").mkdir()
+        src = book_dir / "source"
+        src.mkdir()
+        copied, used = [], set()
         for f in files:
-            shutil.copy2(f, book_dir / "source" / f.name)
-        pkg = read_package(book_dir / "source")
+            name, n = f.name, 2
+            while name.lower() in used:          # same name from two folders
+                name, n = f"{f.stem}-{n}{f.suffix}", n + 1
+            used.add(name.lower())
+            shutil.copy2(f, src / name)
+            copied.append(src / name)
+        pkg = read_package(src)
+        imgs = [p for p in copied if p.suffix.lower() in IMAGE_EXT]
+        if imgs:
+            pkg["pages"] = imgs                  # keep the order chosen above
         return self._finish(Book(book_dir), title, pkg, origin=files[0].name)
+
+    def import_any(self, paths: list[Path], title: str | None = None,
+                   errors: list[str] | None = None) -> list[Book]:
+        """What the app does with files and folders picked or dropped together:
+        several images (or PDFs) make one book, as before; each folder or .zip is its own
+        book, and a folder of book folders gives one book per sub-folder.
+        With errors given, a book that can't be imported is noted there and the
+        rest go on; without it the first problem is raised."""
+        paths = [Path(p) for p in paths]
+        loose = [p for p in paths if p.is_file() and p.suffix.lower() in PAGE_EXT]
+        jobs_: list = []                           # (callable, label)
+        if len(loose) > 1:
+            jobs_.append((lambda: self.import_files(loose, title), loose[0].parent.name or loose[0].name))
+            paths = [p for p in paths if p not in loose]
+        for p in paths:
+            shelf = book_folders(p) if p.is_dir() else []
+            for q in shelf or [p]:
+                t = title if len(paths) == 1 and not shelf else None
+                jobs_.append((lambda q=q, t=t: self.import_path(q, t), q.name))
+        books = []
+        for run, label in jobs_:
+            try:
+                books.append(run())
+            except (PackageError, OSError) as e:
+                if errors is None:
+                    raise
+                errors.append(f"{label}: {e}")
+        return books
 
     def _finish(self, book: Book, title: str, pkg: dict, origin: str) -> Book:
         pages_dir = book.work / "pages"

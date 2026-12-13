@@ -80,8 +80,12 @@ rendering again.
 ## Desktop app
 
 `python -m preserved_translations app` opens a Mac/Windows app with a book
-library: import a book package from the Sefer Scanner iPhone app (or a PDF),
-then read, translate and render with one click. It translates with an API key
+library: import a book package from the Sefer Scanner iPhone app, a PDF, or
+page images (select several images and they become one book, in filename
+order: page2 before page10). "Import folder…" takes one book's folder, or a
+folder of book folders such as `VFlat_Scans\<book name>\`, which adds each
+sub-folder as its own book named after it; dropping several folders on the
+window does the same. Then read, translate and render with one click. It translates with an API key
 (Claude, OpenAI, Grok, Gemini, OpenRouter), a local model (Ollama, LM Studio),
 or your Claude/ChatGPT desktop app through MCP. Only the extracted text is
 sent to a model, never the page image. See [docs/DESKTOP.md](docs/DESKTOP.md)

@@ -333,15 +333,24 @@ class Main(QMainWindow):
         self.list.currentItemChanged.connect(self.show_book)
         imp = QPushButton("Import book…")
         imp.setToolTip("A Sefer Scanner package (.zip), a vFlat export (PDF, images or .zip), or page images. "
-                       "You can also drop files here.")
+                       "Select several images to make them one book, in filename order. "
+                       "You can also drop files or folders here; each folder becomes its own book.")
         imp.clicked.connect(self.import_dialog)
+        impd = QPushButton("Import folder…")
+        impd.setToolTip("A folder with one book's page images, or a folder of book folders "
+                        "(e.g. VFlat_Scans with a folder per book): each sub-folder becomes its own book, "
+                        "named after the folder.")
+        impd.clicked.connect(self.import_folder_dialog)
         logo = QLabel()
         logo.setPixmap(brand_logo(self))
         logo.setToolTip("DafLingo")
         lv.addWidget(logo)
         lv.addWidget(QLabel("<b>Books</b>"))
         lv.addWidget(self.list, 1)
-        lv.addWidget(imp)
+        imps = QHBoxLayout()
+        imps.addWidget(imp)
+        imps.addWidget(impd)
+        lv.addLayout(imps)
 
         right = QWidget()
         rv = QVBoxLayout(right)
@@ -562,7 +571,7 @@ class Main(QMainWindow):
         if not has:
             self.title.setText("No books yet")
             self.stat.setText("Import a package from Sefer Scanner (AirDrop/Files the .zip to this computer), "
-                              "a PDF, or page images. You can drop them on this window.")
+                              "a PDF, page images, or a folder of book folders. You can drop them on this window.")
             return
         st = b.status()
         self.title.setText(st["title"])
@@ -792,19 +801,32 @@ class Main(QMainWindow):
     def import_dialog(self):
         files, _ = QFileDialog.getOpenFileNames(
             self, "Import book", str(Path.home() / "Downloads"),
-            "Books (*.zip *.pdf *.png *.jpg *.jpeg *.tif *.tiff);;All files (*)")
+            "Books (*.zip *.pdf *.png *.jpg *.jpeg *.tif *.tiff *.webp);;All files (*)")
         if files:
             self.import_files([Path(f) for f in files])
 
+    def import_folder_dialog(self):
+        d = QFileDialog.getExistingDirectory(self, "Import a book folder, or a folder of book folders",
+                                             str(Path.home()))
+        if d:
+            self.import_files([Path(d)])
+
     def import_files(self, files: list[Path]):
+        """Several images: one book in filename order. Each folder or .zip: its own
+        book. A folder of book folders: one book per sub-folder."""
+        problems: list[str] = []
+
         def work():
-            if len(files) == 1 or any(f.suffix.lower() == ".zip" or f.is_dir() for f in files):
-                return [self.lib.import_path(f).id for f in files]
-            return [self.lib.import_files(sorted(files)).id]
+            return [b.id for b in self.lib.import_any(files, errors=problems)]
 
         def then(ids):
-            self.say(f"Imported {len(ids)} book(s).")
-            self.refresh(select=ids[-1])
+            msg = f"Imported {len(ids)} book(s)."
+            if problems:
+                msg += f" Skipped {len(problems)}: " + "; ".join(problems)
+                QMessageBox.warning(self, "Import", "These could not be imported:\n\n" + "\n".join(problems))
+            self.say(msg)
+            if ids:
+                self.refresh(select=ids[-1])
         self.start("Import", work, then=then)
 
     def dragEnterEvent(self, e):

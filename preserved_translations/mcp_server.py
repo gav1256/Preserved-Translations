@@ -55,10 +55,14 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
 
     def import_book(path: str, title: str = "") -> str:
         """Add a book to the library from a file on this computer: a Sefer Scanner
-        package (.zip or its folder), a PDF, or a page image."""
+        package (.zip or its folder), a PDF, a page image, or a folder of page
+        images. A folder of book folders adds each sub-folder as its own book
+        (then a list is returned)."""
         from pathlib import Path
-        b = lib.import_path(Path(path).expanduser(), title or None)
-        return json.dumps(b.status(), ensure_ascii=False)
+        books = lib.import_any([Path(path).expanduser()], title or None)
+        if len(books) == 1:
+            return json.dumps(books[0].status(), ensure_ascii=False)
+        return json.dumps([b.status() for b in books], ensure_ascii=False)
     if not remote:
         server.tool()(import_book)
 
