@@ -389,7 +389,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             return got
         got = ans.get("translations", ans) if isinstance(ans, dict) else {}
         got = {k: v if isinstance(v, str) else str(v) for k, v in got.items()} if isinstance(got, dict) else {}
-        if isinstance(ans, dict) and merge_terms(terms, ans.get("terms", []), stem, fixed):
+        if isinstance(ans, dict) and merge_terms(terms, ans.get("terms", []), stem.split("~")[0], fixed):
             save_glossary(work, terms)
         lost = [i for i in items if not i.get("keep") and i["id"] not in got]
         if lost and retry:
