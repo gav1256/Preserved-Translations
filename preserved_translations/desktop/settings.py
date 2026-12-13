@@ -50,8 +50,22 @@ class Settings:
     def set(self, backend: str, key: str, value: str):
         self.data.setdefault("backends", {}).setdefault(backend, {})[key] = value
 
+    def model_choice(self, backend: str) -> str:
+        """What the person picked: a model id, or "auto" (the default for API services)."""
+        m = self.get(backend, "model")
+        if m:
+            return m
+        b = BACKENDS.get(backend)
+        return "auto" if b and not b.local else (b.default_model if b else "")
+
     def model(self, backend: str) -> str:
-        return self.get(backend, "model") or (BACKENDS[backend].default_model if backend in BACKENDS else "")
+        """The model id to use ("Auto" resolved to the service's current top model)."""
+        from ..providers import models
+        b = BACKENDS.get(backend)
+        if not b:
+            return ""
+        choice = self.model_choice(backend)
+        return models.resolve(backend, choice, b.default_model) if not b.local else choice
 
     def base_url(self, backend: str) -> str:
         return self.get(backend, "base_url") or (BACKENDS[backend].base_url or "" if backend in BACKENDS else "")

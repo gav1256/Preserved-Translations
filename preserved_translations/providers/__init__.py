@@ -15,6 +15,10 @@ def parse_json_object(text: str) -> dict:
 
 
 def get_provider(name: str, **kw):
+    from .llm import BACKENDS
+    if kw.get("model") in ("auto", "") and name in BACKENDS:  # "Auto": the service's current top model
+        from .models import resolve
+        kw["model"] = resolve(name, "auto", BACKENDS[name].default_model)
     if name == "anthropic":
         from .anthropic_provider import AnthropicProvider
         return AnthropicProvider(**kw)

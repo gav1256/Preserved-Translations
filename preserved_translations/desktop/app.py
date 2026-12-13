@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
 
 from .. import jobs
 from ..library import Library, PackageError
+from ..providers import models
 from ..providers.llm import BACKENDS, LLM
 from ..styles import STYLES, packs
 from . import settings as S
@@ -32,6 +33,28 @@ SUBSCRIPTION_NOTE = (
     "translator as a tool (MCP), reads each page's text from it, translates it with your "
     "membership, and hands the translation back. Grok memberships (SuperGrok, X Premium) have "
     "no such route yet: use an xAI API key for Grok.")
+
+
+class _ModelSignal(QObject):
+    done = Signal(str, list)
+
+
+_fetchers: list = []  # keep the signal objects alive while their threads run
+
+
+def fetch_models(backend: str, key: str | None, base_url: str | None, then=None, force: bool = False):
+    """Reads a service's model list in the background (at most once a day,
+    unless forced) and calls then(backend, models) on the window's thread."""
+    import threading
+    sig = _ModelSignal()
+    if then:
+        sig.done.connect(then)
+    _fetchers.append(sig)
+
+    def run():
+        got = models.refresh(backend, key, base_url, force=force) or []
+        sig.done.emit(backend, got)
+    threading.Thread(target=run, daemon=True).start()
 
 
 class Worker(QObject):
@@ -231,7 +254,7 @@ class SettingsDialog(QDialog):
         b = self._prev
         if not b or b in ("mcp", "manual"):
             return
-        self.st.set(b, "model", self.model.currentText().strip())
+        self.st.set(b, "model", self._model_value())
         self.st.set(b, "base_url", self.base_url.text().strip())
         if self.key.isModified():
             if not S.Settings.set_api_key(b, self.key.text().strip()):
@@ -247,7 +270,9 @@ class SettingsDialog(QDialog):
             wdg.setEnabled(info is not None)
         self.model.clear()
         if info:
-            self.model.setEditText(self.st.model(b))
+            self.fill_models(b, self.st.model_choice(b))
+            if info.key_env and S.Settings.api_key(b):
+                fetch_models(b, S.Settings.api_key(b), self.st.base_url(b) or None, self._models_came)
             self.base_url.setText(self.st.base_url(b))
             self.base_url.setEnabled(info.base_url is not None)
             self.key.setEnabled(info.key_env is not None or b == "openai-compatible")
@@ -268,23 +293,62 @@ class SettingsDialog(QDialog):
         }
         self.hint.setText(hints.get(b, ""))
 
+    def _model_value(self) -> str:
+        """The picked model: "auto", an id from the list, or one typed in."""
+        text = self.model.currentText().strip()
+        i = self.model.currentIndex()
+        if i >= 0 and self.model.itemText(i) == text:
+            return self.model.itemData(i) or text
+        return text
+
+    def fill_models(self, b: str, choice: str):
+        """Auto first (API services), then the service's models, newest first."""
+        info = BACKENDS[b]
+        self.model.blockSignals(True)
+        self.model.clear()
+        if not info.local:
+            now = models.resolve(b, "auto", info.default_model)
+            self.model.addItem(f"Auto (now {now})", "auto")
+            for m in models.models_for(b):
+                self.model.addItem(m, m)
+        i = self.model.findData(choice) if choice else 0
+        if i >= 0:
+            self.model.setCurrentIndex(i)
+        else:
+            self.model.setEditText(choice)
+        self.model.blockSignals(False)
+
+    def _models_came(self, b: str, got: list):
+        if got and self.backend.currentData() == b:
+            self.fill_models(b, self._model_value())
+
     def test(self):
         self._store_current()
         b = self.backend.currentData()
         if b not in BACKENDS:
             return
+        if not BACKENDS[b].local:
+            got = models.refresh(b, self.key.text().strip() or None, self.base_url.text().strip() or None,
+                                 force=True)
+            if got is None:
+                QMessageBox.warning(self, "Connection", "Could not read the model list: check the key "
+                                    "and the internet connection.")
+                return
+            self.fill_models(b, self._model_value())
+            QMessageBox.information(self, "Connection", f"Connected. {len(got)} models available.")
+            return
         try:
             llm = LLM(b, model=self.model.currentText().strip() or None,
                       api_key=self.key.text().strip() or None, base_url=self.base_url.text().strip() or None)
-            models = llm.list_models()
+            ids = llm.list_models()
         except Exception as e:
             QMessageBox.warning(self, "Connection", f"Could not connect: {e}")
             return
         cur = self.model.currentText()
         self.model.clear()
-        self.model.addItems(models)
-        self.model.setEditText(cur or (models[0] if models else ""))
-        QMessageBox.information(self, "Connection", f"Connected. {len(models)} models available.")
+        self.model.addItems(ids)
+        self.model.setEditText(cur or (ids[0] if ids else ""))
+        QMessageBox.information(self, "Connection", f"Connected. {len(ids)} models available.")
 
     def add_claude(self):
         try:
@@ -460,6 +524,10 @@ class Main(QMainWindow):
         split.setStretchFactor(1, 3)
         self.setCentralWidget(split)
         self.refresh()
+        for name, info in BACKENDS.items():  # keep model lists current (once a day)
+            if info.key_env and S.Settings.api_key(name):
+                fetch_models(name, S.Settings.api_key(name), self.st.base_url(name) or None,
+                             lambda *_: self.fill_translators())
         problems = jobs.check_setup(self.st.tesseract or None)
         for p in problems:
             self.say("⚠ " + p)
