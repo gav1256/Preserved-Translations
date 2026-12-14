@@ -39,7 +39,8 @@ and printed page; they may not be able to rescan, so carry on translating.
 read_pages reads a batch at a time: call it again until none is left, and say
 how far it is. Before translating a Hebrew book into English, show the person
 names_and_terms and ask if they want a change. After translating, show
-paragraphs_to_look_at. Other editions (clean rebuilt pages, the flowing
+paragraphs_to_look_at. book_overview says where a book stands in one
+call. Other editions (clean rebuilt pages, the flowing
 edition, facing pages, the website) come from make_outputs; backup_book saves
 the whole book as one file."""
 
@@ -66,6 +67,14 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         """Books in the Preserved Translations library with their progress
         (pages, how many are read by OCR, translated, and rendered)."""
         return json.dumps([b.status() for b in lib.books()], ensure_ascii=False, indent=1)
+
+    @server.tool()
+    def book_overview(book_id: str) -> str:
+        """Where one book stands, in one call (what the app's window shows):
+        pages read and translated, languages and type, photos to take again,
+        unclear spots and words, paragraphs to look at, files made, and the
+        next step."""
+        return json.dumps(quiet(jobs.book_overview, lib.get(book_id)), ensure_ascii=False, indent=1)
 
     def import_book(path: str, title: str = "") -> str:
         """Add a book to the library from a file on this computer: a Sefer Scanner

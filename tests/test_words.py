@@ -176,3 +176,25 @@ def test_chat_tools_list_and_fix_words(tmp_path, package):
     assert call("fix_unclear_word", book_id=b.id, text="tbe",
                 **{k: w[k] for k in ("page_key", "spot", "line", "word")}) == "Kept as read."
     assert call("unclear_spots", book_id=b.id) == "No unclear spots."
+
+
+def test_book_overview_in_one_call(tmp_path, package):
+    import pytest
+    pytest.importorskip("mcp")
+    from preserved_translations import mcp_server
+    from .test_mcp_tools import caller, tool_names
+    lib = Library(tmp_path / "lib")
+    b = _book_with_words(tmp_path, package)
+    server = mcp_server.build(lib)
+    assert "book_overview" in tool_names(server) and "book_overview" in tool_names(mcp_server.build(lib, remote=True))
+    got = json.loads(caller(server)("book_overview", book_id=b.id))
+    assert got["pages"] == 2 and got["read"] == 1 and got["translated"] == 1 and got["next"] == "read the pages"
+    assert got["unclear_words"] == 2 and got["unclear_spots"] == 0 and got["from"] == "English"
+    assert got["paragraphs_to_look_at"] == 0 and got["made"] == [] and isinstance(got["photos"], dict)
+    (b.root / "test-book-translated.pdf").write_bytes(b"%PDF")
+    assert jobs.book_overview(b)["made"] == ["test-book-translated.pdf"]
+    # a book not read yet: no lists, the next step
+    new = lib.import_path(package, title="Second") if "title" in lib.import_path.__code__.co_varnames else None
+    if new is not None:
+        o = jobs.book_overview(new)
+        assert o["read"] == 0 and o["next"] == "read the pages" and "unclear_words" not in o

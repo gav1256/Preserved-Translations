@@ -1071,6 +1071,50 @@ def facing_book(book: Book) -> Path:
     return dst
 
 
+def book_overview(book: Book) -> dict:
+    """Where a book stands, as the app's window shows it: progress, the
+    languages and type, photos to take again, unclear spots and words,
+    paragraphs to look at, the files made, and the next step."""
+    from .scripts import chosen
+    st = book.status()
+    info = book.info
+    src, tgt = languages(book)
+    sc = chosen(info)
+    out = {"id": st["id"], "title": st["title"], "pages": st["pages"], "read": st["extracted"],
+           "translated": st["translated"], "rendered": st["rendered"], "from": src, "into": tgt,
+           "type": info.get("style") or "general", "written_in": sc.label if sc else "",
+           "translator": info.get("backend") or "app default"}
+    if st["extracted"]:
+        rep = rescan_report(book)
+        acts: dict[str, int] = {}
+        for e in rep.get("rescan") or []:
+            n = len(e.get("pages") or []) if e["action"] == "assumed" else len(e.get("pairs") or [1]) \
+                if e["action"] == "order" else 1
+            acts[e["action"]] = acts.get(e["action"], 0) + n
+        names = {"add": "missing", "retake": "to_retake", "check": "to_check", "move": "out_of_place",
+                 "remove": "sent_twice", "assumed": "page_number_assumed", "order": "pairs_put_in_order"}
+        out["photos"] = {names[k]: v for k, v in acts.items() if k in names}
+        out["unclear_spots"] = acts.get("unclear", 0)
+        out["unclear_words"] = word_count(book, rep)
+        sg = script_suggestion(book)
+        if sg:
+            out["pages_read_as"] = sg["label"]
+    if st["translated"]:
+        out["paragraphs_to_look_at"] = len(flag_rows(book))
+    made = sorted(p.name for p in book.root.iterdir() if p.is_file() and p.suffix.lower() in (".pdf", ".docx")
+                  and p.name not in set(info.get("page_files") or []) and p != book.root / (info.get("pdf") or ""))
+    out["made"] = made
+    if st["extracted"] < st["pages"] or not st["extracted"]:
+        out["next"] = "read the pages"
+    elif st["translated"] < st["extracted"]:
+        out["next"] = "translate"
+    elif out.get("paragraphs_to_look_at") or out.get("unclear_spots") or out.get("unclear_words"):
+        out["next"] = "look at what is listed, then make the editions"
+    else:
+        out["next"] = "make the editions" if not made else "done"
+    return out
+
+
 def website_dir(lib) -> Path:
     """Where the app writes the reading website: beside the books."""
     return lib.root / "_website"
