@@ -120,6 +120,20 @@ class Settings:
         from sefer_ocr import google_ocr
         return "google" if google_ocr.api_key() else "tesseract"
 
+    # pages read at the same time ------------------------------------------
+    MAX_PAGE_WORKERS = 8
+
+    @property
+    def page_workers(self) -> int:
+        """Pages the OCR reads at once, each in a process of its own: 1 by
+        default (one after another, so the computer stays free for other
+        programs); more reads a book faster and uses that many processor
+        cores. The result is the same."""
+        try:
+            return max(1, min(self.MAX_PAGE_WORKERS, int(self.data.get("page_workers") or 1)))
+        except (TypeError, ValueError):
+            return 1
+
     # readers tried on unclear spots before the person is asked ------------
     @property
     def spot_chain(self) -> list[str]:

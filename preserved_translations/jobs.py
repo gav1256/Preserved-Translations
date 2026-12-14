@@ -141,18 +141,21 @@ def english_reader() -> str:
 
 
 def extract_book(book: Book, dpi: int | None = None, langs: str = "eng+heb",
-                 english_ocr: str | None = None) -> list[Path]:
+                 english_ocr: str | None = None, progress=None, workers: int | None = None) -> list[Path]:
     """OCR + layout (reading order, paragraphs) for every page not read yet.
     english_ocr: 'google' re-reads English lines with Google Vision
     (sefer_ocr.google_ocr); None takes the app's setting.
     Pages from Sefer Scanner are already flat single pages, so they are not
     split at a fold or dewarped again. A PDF's own text layer (vFlat and
-    other scanner apps) is then checked against our OCR."""
-    out = _extract(book, dpi, langs, english_ocr)
+    other scanner apps) is then checked against our OCR.
+    progress(done, total, image name): called after each page read.
+    workers: pages read at the same time (None: the app's setting, 1 by
+    default). Pages read before are not read again."""
+    out = _extract(book, dpi, langs, english_ocr, progress, workers)
     # photos OCR read sideways or upside down (tesseract's own orientation
     # guess fails on pages with large pictures): turn them and read again, once
     if turn_pages(book):
-        out = _extract(book, dpi, langs, english_ocr)
+        out = _extract(book, dpi, langs, english_ocr, progress, workers)
     v = book.info.get("vflat")
     if v and not v.get("order_checked"):
         # vFlat saved some right-to-left books' facing pages swapped, pair by pair
@@ -248,8 +251,30 @@ def turn_pages(book: Book) -> list[str]:
     return done
 
 
-def _extract(book: Book, dpi: int | None, langs: str, english_ocr: str | None) -> list[Path]:
+def page_workers() -> int:
+    """Pages read at the same time: the app's setting ("Pages read at
+    once"), 1 unless the person raised it (the computer is usually doing
+    other work too)."""
+    try:
+        from .desktop.settings import Settings
+        return Settings().page_workers
+    except Exception:  # noqa: BLE001 - settings unavailable
+        return 1
+
+
+def _extract(book: Book, dpi: int | None, langs: str, english_ocr: str | None, progress=None,
+             workers: int | None = None) -> list[Path]:
+    """Read the book's pages not read yet. Every kind of book (a PDF, photos
+    that may be spreads, a scanner app's flat single pages) goes through the
+    engine's one entry, sefer_ocr.extract.read_book, so each gets the same
+    reading, the same passes over the whole book afterwards (letter
+    look-alikes, known texts, the reader tuned to the book) and the same
+    care for a page that cannot be read. Single pages differ in one thing:
+    they are not split at a fold or straightened again (single_pages)."""
     from sefer_ocr import extract as ex
+    if not hasattr(ex, "read_book"):
+        raise RuntimeError("This version needs a newer sefer-ocr (the reading engine): "
+                           "pip install -U -r requirements.txt")
     if not (book.work / "layout").is_dir() or not any((book.work / "layout").glob("*.json")):
         detect_script(book)
     info = book.info
@@ -258,49 +283,22 @@ def _extract(book: Book, dpi: int | None, langs: str, english_ocr: str | None) -
     src = "Hebrew" if is_hebrew_letters(book) else src
     opts = ocr_options(book)
     eng = english_ocr or english_reader()
-    if not info.get("pages_are_single"):
-        out = ex.extract(book.inputs(), book.work, dpi or min(300, info.get("dpi", 200)), langs,
-                         source=src, target=tgt, english_ocr=eng, **opts)
-        if info.get("text_layer"):
-            from sefer_ocr.textlayer import apply_to_work
-            for pdf in book.inputs():
-                if pdf.suffix.lower() == ".pdf":
-                    st = apply_to_work(pdf, book.work)
-                    if st["pages"]:
-                        print(f"compared with the PDF's own text on {st['pages']} pages: "
-                              f"{st['matched']} lines matched, {st['words_changed']} words corrected", flush=True)
-        check_pages(book, quiet=True)
-        return out
-    layout_dir = book.work / "layout"
-    layout_dir.mkdir(parents=True, exist_ok=True)
-    keep = "heb" if tgt == "Hebrew" else ""
-    heb = "heb"
-    if src == "Hebrew":  # the same Hebrew and Rashi-script models as a PDF book
-        from sefer_ocr import models
-        ex.TESSDATA, heb = models.hebrew_setup(opts.get("hebrew_model", "rivok"), None)
-    out, new = [], []
-    for img in book.inputs():
-        lp = layout_dir / (img.stem + ".json")
-        if not lp.exists():
-            ex.upright(img)
-            data = ex.analyse_v3(img, langs, gutter=0, source=src, target=tgt, keep_lang=keep,  # 0 = no fold
-                                 rashi_mode=opts.get("rashi_mode", "auto"), heb_model=heb)
-            new.append(lp)
-            data["curl"] = []
-            if eng == "google":
-                from sefer_ocr import google_ocr
-                google_ocr.apply(data, google_ocr.annotate(img, google_ocr.api_key()))
-            data["source"] = img.name
-            lp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-            print(f"extracted {img.name}: {len(data['segments'])} segments", flush=True)
-        out.append(lp)
-    if new and src == "Hebrew":
-        from sefer_ocr import adapt
-        adapt.fix_square(new)  # Rashi-script letters read into square-type words
-        if hasattr(adapt, "fix_display"):
-            adapt.fix_display(new)  # headings and titles in display type (ר read as ד, ח as ת)
-    links = ex.write_links(book.work)
-    print(f"{len(links)} paragraphs run on to the next page", flush=True)
+    n = max(1, int(workers if workers is not None else page_workers()))
+    if progress is None and n > 1:
+        # pages read in processes of their own do not write to this log
+        def progress(done, total, name):
+            print(f"read {done} of {total} pages ({name})", flush=True)
+    out = ex.read_book(book.inputs(), book.work, dpi or min(300, info.get("dpi", 200)), langs,
+                       source=src, target=tgt, english_ocr=eng, workers=n, progress=progress,
+                       single_pages=bool(info.get("pages_are_single")), **opts)
+    if info.get("text_layer"):
+        from sefer_ocr.textlayer import apply_to_work
+        for pdf in book.inputs():
+            if pdf.suffix.lower() == ".pdf":
+                st = apply_to_work(pdf, book.work)
+                if st["pages"]:
+                    print(f"compared with the PDF's own text on {st['pages']} pages: "
+                          f"{st['matched']} lines matched, {st['words_changed']} words corrected", flush=True)
     check_pages(book, quiet=True)
     return out
 

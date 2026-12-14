@@ -225,6 +225,13 @@ class SettingsDialog(QDialog):
         fr.addRow(self.gocr)
         fr.addRow("API key", self.gkey)
         fr.addRow(gnote)
+        self.page_workers = QSpinBox()
+        self.page_workers.setRange(1, max(1, min(S.Settings.MAX_PAGE_WORKERS, os.cpu_count() or 1)))
+        self.page_workers.setValue(min(st.page_workers, self.page_workers.maximum()))
+        self.page_workers.setToolTip("1 reads the pages one after another and leaves the computer free for "
+                                     "other programs. More reads a book faster and uses that many processor "
+                                     "cores while it reads. The result is the same.")
+        fr.addRow("Pages read at once", self.page_workers)
         off = set(st.data.get("spot_off") or [])
         self.sp_dicta = QCheckBox("Dicta's free OCR (Hebrew)")
         self.sp_dicta.setChecked("dicta" not in off)
@@ -401,6 +408,7 @@ class SettingsDialog(QDialog):
         self.st.data["library"] = self.library.text().strip()
         self.st.data["tesseract"] = self.tess.text().strip()
         self.st.data["english_ocr"] = "google" if self.gocr.isChecked() else "tesseract"
+        self.st.data["page_workers"] = self.page_workers.value()
         self.st.data["spot_reader"] = self.spot_backend.currentData() if self.spots.isChecked() else ""
         self.st.data["spot_off"] = [n for n, cb in (("dicta", self.sp_dicta), ("google", self.sp_google))
                                     if not cb.isChecked()]
