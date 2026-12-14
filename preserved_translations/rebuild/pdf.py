@@ -1,8 +1,8 @@
 """Set page models on fresh pages of a vector PDF: real text (searchable,
 selectable) in embedded fonts, the book's ornaments as clean images,
 rules and boxes as lines. Each text line is shaped by MuPDF's HarfBuzz
-(right to left, vowel points, mixed Hebrew and English), and placed and
-justified here, so a page keeps its printed lines, indents and bold
+(right to left, vowel points, mixed Hebrew and English) and justified by
+it, and placed here, so a page keeps its printed lines, indents and bold
 lead words."""
 from __future__ import annotations
 
@@ -13,7 +13,14 @@ import pymupdf
 
 from . import fonts as F
 
-HAIR = " "
+# a line is justified by MuPDF itself (text-align: justify), which only
+# stretches a line that is followed by another: an unseen picture as wide as
+# the box is that next line. The text layer keeps one plain space between
+# words, so a phrase can be searched and copied (hair spaces broke both).
+_SPACER = ('<img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" '
+           'style="width:%.1fpt;height:0">')
+MIN_SPACE = 0.6     # a line too long for its box closes its word spaces up to this much ...
+TIGHT_SPACE = 0.75  # ... and a paragraph's size is chosen so most lines need no more than this
 
 
 @lru_cache(maxsize=None)
@@ -54,44 +61,88 @@ class Line:
         ws = [wt for _, wt in words] or [400]
         self.base_weight = max(set(ws), key=ws.count)
 
-    def natural(self, size: float | None = None) -> float:
+    def natural(self, size: float | None = None, space: float = 1.0) -> float:
+        """Width at `size`, with its word spaces at `space` of their own width."""
         size = size or self.size
-        sp = width(" ", self.family, self.base_weight, size)
+        sp = width(" ", self.family, self.base_weight, size) * space
         return sum(width(w, self.family, wt, size) for w, wt in self.words) + sp * max(0, len(self.words) - 1)
 
 
-def draw_line(page, line: Line, x0: float, x1: float, baseline: float, align: str, color=(0, 0, 0)) -> None:
-    """Set one line between x0 and x1 (points). align: justify, start,
-    end, center (start is the right edge for right-to-left text)."""
-    size = line.size
-    nat = line.natural(size)
-    avail = x1 - x0
-    if nat > avail * 1.002 and nat > 0:
-        size = max(size * 0.6, size * avail / nat)
-        nat = line.natural(size)
-    gaps = max(0, len(line.words) - 1)
-    n_pad = n_extra = 0
-    if align == "justify" and gaps and nat < avail:
-        hair = width(HAIR, line.family, line.base_weight, size) or 0.5
-        extra = avail - nat
-        if extra / gaps < 4 * size:  # (a line with one word and huge gaps stays as it is)
-            total = int(extra / hair)
-            n_pad, n_extra = divmod(total, gaps)
-            nat += total * hair
-    parts = []
+def fit_factor(lines, tight: float = TIGHT_SPACE, q: float = 0.92) -> float:
+    """One size factor (<= 1) for lines set together, [(Line, room)]: nearly
+    all of them (the share q) fit their room with word spaces no tighter
+    than `tight`. So a paragraph has one type size, not a size per line."""
+    rs = sorted(l.natural(space=tight) / room for l, room in lines if room > 0 and l.words)
+    if not rs:
+        return 1.0
+    r = rs[min(len(rs) - 1, int(q * len(rs)))] if len(rs) >= 6 else rs[-1]
+    return min(1.0, 1.0 / r) if r > 0 else 1.0
+
+
+def _body(line: Line, space: float) -> str:
     base = line.base_weight
-    for i, (w, wt) in enumerate(line.words):
+    parts = []
+    for w, wt in line.words:
         t = html.escape(w)
         if F.face(line.family, wt) != F.face(line.family, base):
             t = f"<span style=\"font-family:'{F.face(line.family, wt)}'\">{t}</span>"
         parts.append(t)
-    # spaces: the hair spaces that justify the line spread evenly
-    seps = []
-    for g in range(gaps):
-        seps.append(" " + HAIR * (n_pad + (1 if g < n_extra else 0)))
-    body = parts[0] if parts else ""
-    for sep, t in zip(seps, parts[1:]):
-        body += sep + t
+    # a tighter word space is a space in smaller type: still one plain space in the text
+    sep = " " if space >= 0.995 else f"<span style=\"font-size:{space * 100:.1f}%\"> </span>"
+    return sep.join(parts)
+
+
+def draw_line(page, line: Line, x0: float, x1: float, baseline: float, align: str, color=(0, 0, 0)) -> dict:
+    """Set one line between x0 and x1 (points). align: justify, start,
+    end, center (start is the right edge for right-to-left text). A line
+    wider than its room closes its word spaces (to MIN_SPACE at most);
+    only if that is not enough is it set smaller. Returns how it was set:
+    {"size", "space", "justified"}."""
+    size = line.size
+    avail = x1 - x0
+    gaps = max(0, len(line.words) - 1)
+    d = "rtl" if line.rtl else "ltr"
+    col = "#%02x%02x%02x" % tuple(int(c * 255) for c in color)
+    space = 1.0
+
+    def fit(room):
+        nonlocal size, space
+        space = 1.0
+        nat = line.natural(size)
+        if nat > room and gaps:
+            sp = nat - line.natural(size, 0.0)
+            space = max(MIN_SPACE, 1.0 - (nat - room) / sp) if sp > 0 else 1.0
+            nat = line.natural(size, space)
+        if nat > room * 1.002 and nat > 0:
+            size = max(size * 0.6, size * room / nat)
+            nat = line.natural(size, space)
+        return nat
+
+    def put(rect, body, style):
+        return page.insert_htmlbox(
+            rect, f"<p dir=\"{d}\" style=\"font-family:'{F.face(line.family, line.base_weight)}';"
+                  f"font-size:{size:.2f}pt;text-align:{style};color:{col}\">{body}</p>",
+            css=_css(), archive=_archive(), scale_low=1)
+
+    nat = fit(avail)
+    top = baseline - baseline_ratio(line.family) * size
+    if align == "justify" and gaps and (avail - nat) / gaps < 4 * size:
+        # (a line with one word and huge gaps stays as it is)
+        room = avail
+        for _ in range(4):
+            # MuPDF shapes the line itself (kerning, marks): if it finds it too long
+            # for the box it would break it, so the box holds one line only and a
+            # line that did not go in is tried again a little tighter
+            nat = fit(room * 0.999)
+            top = baseline - baseline_ratio(line.family) * size
+            # (MuPDF keeps one point clear inside each side of the box)
+            rect = pymupdf.Rect(x0 - 1, top, x1 + 1, top + size * 2.7)
+            spare, _ = put(rect, _body(line, space) + _SPACER % (avail - 0.5), "justify")
+            if spare >= 0:
+                return {"size": size, "space": space, "justified": True}
+            room *= 0.98
+        nat = fit(avail * 0.97)
+        top = baseline - baseline_ratio(line.family) * size
     # where the line's ink goes
     if align == "center":
         a = x0 + (avail - nat) / 2
@@ -100,16 +151,12 @@ def draw_line(page, line: Line, x0: float, x1: float, baseline: float, align: st
     else:
         a = x1 - nat
     slack = 2 + 0.05 * nat
-    d = "rtl" if line.rtl else "ltr"
-    top = baseline - baseline_ratio(line.family) * size
     if line.rtl:
         rect = pymupdf.Rect(a - slack, top, a + nat + 0.5, top + size * 1.6)
     else:
         rect = pymupdf.Rect(a - 0.5, top, a + nat + slack, top + size * 1.6)
-    col = "#%02x%02x%02x" % tuple(int(c * 255) for c in color)
-    page.insert_htmlbox(rect, f"<p dir=\"{d}\" style=\"font-family:'{F.face(line.family, line.base_weight)}';font-size:{size:.2f}pt;"
-                              f"text-align:{'right' if line.rtl else 'left'};color:{col}\">{body}</p>",
-                        css=_css(), archive=_archive(), scale_low=1)
+    put(rect, _body(line, space), "right" if line.rtl else "left")
+    return {"size": size, "space": space, "justified": False}
 
 
 def break_lines(words, family: str, size: float, widths) -> list[list]:

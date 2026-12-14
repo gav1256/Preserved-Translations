@@ -252,11 +252,34 @@ def _words(text: str, weight: int, lead: int) -> list:
     return out
 
 
-def _set_original(page, it, book: Book, s, ox, oy, size_pt) -> None:
-    """The page's own text, line for line as printed."""
-    from .pdf import Line, draw_line
-    rtl = it["dir"] == "rtl"
+RUNNING = ("body", "footnote", "small")   # text that runs in paragraphs
+
+
+def _group(it: dict):
+    """Which text is set at one size with this item: the running text of
+    its stream on its page, in its script (the verses; the commentary under
+    them). Anything else (a heading, a running head) stands alone."""
+    if it["role"] in RUNNING and it.get("stream") and not it.get("reread"):
+        return (it.get("half", 0), it["stream"], it["role"], it.get("script") or "")
+    return ("item", id(it))
+
+
+def _group_sizes(texts: list) -> dict:
+    """{group: size in px}: the size most lines of the group have. One
+    paragraph measured a pixel larger than the next is the same type."""
+    by: dict = {}
+    for it in texts:
+        by.setdefault(_group(it), []).extend([it["size_px"]] * max(1, len(it["lines"])))
+    return {g: float(np.median(v)) for g, v in by.items()}
+
+
+def _original_lines(it, book: Book, s, ox, oy, size_pt) -> list:
+    """The page's own text, line for line as printed:
+    [(Line, left, right, baseline, align)] in points."""
+    from .pdf import Line
+    out = []
     n = len(it["lines"])
+    cx0, cx1 = it.get("column") or (it["bbox"][0], it["bbox"][2])
     for i, l in enumerate(it["lines"]):
         text = (l.get("text") or "").strip()
         if not text:
@@ -265,15 +288,39 @@ def _set_original(page, it, book: Book, s, ox, oy, size_pt) -> None:
         font_pt = size_pt / F.LETTER_BODY.get(fam, 0.6) * book.adj(fam)
         x0, y0, x1, y1 = l["bbox"]
         base_px = y0 + 0.5 * (l["height"] + l["body"])
+        rtl = F.is_rtl(text)
         if it["align"] == "justify" and i < n - 1:
             align = "justify"
         elif it["align"] == "center":
             align = "center"
         else:
             align = "start"
-        line = Line(_words(text, it["_w"], it.get("lead_bold", 0) if i == 0 else 0),
-                    fam, font_pt, F.is_rtl(text))
-        draw_line(page, line, ox + x0 * s, ox + x1 * s, oy + base_px * s, align, COLOR)
+            if it["role"] in RUNNING:
+                # a short line may run on to the edge of its column: its own
+                # width (as measured in the scan) is no limit
+                if rtl:
+                    x0 = min(x0, max(cx0, it["bbox"][0]) if n > 1 else cx0)
+                else:
+                    x1 = max(x1, min(cx1, it["bbox"][2]) if n > 1 else cx1)
+        line = Line(_words(text, it["_w"], it.get("lead_bold", 0) if i == 0 else 0), fam, font_pt, rtl)
+        out.append((line, ox + x0 * s, ox + x1 * s, oy + base_px * s, align))
+    return out
+
+
+def _set_originals(page, plan: list) -> None:
+    """Set the lines of the items that keep their own text. plan:
+    [(group, lines)]. Every group has one type size: if its lines are too
+    wide for their room, all of them are set smaller together (and a line
+    here and there closes its word spaces), never one line alone."""
+    from .pdf import draw_line, fit_factor
+    by: dict = {}
+    for g, lines in plan:
+        by.setdefault(g, []).extend((ln, x1 - x0) for ln, x0, x1, _, _ in lines)
+    factor = {g: fit_factor(v) for g, v in by.items()}
+    for g, lines in plan:
+        for ln, x0, x1, base, align in lines:
+            ln.size *= factor[g]
+            draw_line(page, ln, x0, x1, base, align, COLOR)
 
 
 SHRINKS = (1.0, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.65, 0.6)
@@ -487,6 +534,50 @@ def _limit_below(it, texts, m, s, oy, book) -> float:
     return oy + (lim - 0.3 * m["body_px"]) * s
 
 
+def _merge_heads(texts: list, tr: dict | None) -> list:
+    """The pieces of a running head that stand side by side (the OCR gives
+    "מסילת" and "ישרים" apart) as one item, set as one line with a real
+    space, in one weight and size. Pieces far apart (the chapter at one
+    edge, the tractate in the middle) and the page number stay apart."""
+    heads = sorted((t for t in texts if t["role"] == "head" and len(t["lines"]) == 1 and not t.get("in_frame")),
+                   key=lambda t: t["bbox"][0])
+    rows: list[list] = []
+    for t in heads:
+        prev = rows[-1][-1] if rows else None
+        if prev is not None and prev.get("half") == t.get("half"):
+            a, b = prev["bbox"], t["bbox"]
+            both = min(a[3], b[3]) - max(a[1], b[1])
+            size = max(prev["size_px"], t["size_px"])
+            if both > 0.5 * min(a[3] - a[1], b[3] - b[1]) and b[0] - a[2] < 2.5 * size \
+                    and min(prev["size_px"], t["size_px"]) > 0.7 * size:
+                rows[-1].append(t)
+                continue
+        rows.append([t])
+    out, gone = [], set()
+    for row in rows:
+        if len(row) < 2:
+            continue
+        rtl = sum(t["dir"] == "rtl" for t in row) * 2 >= len(row)
+        order = row[::-1] if rtl else row          # reading order
+        big = max(row, key=lambda t: t["size_px"])
+        box = [min(t["bbox"][0] for t in row), min(t["bbox"][1] for t in row),
+               max(t["bbox"][2] for t in row), max(t["bbox"][3] for t in row)]
+        l0 = big["lines"][0]
+        text = " ".join(t["lines"][0]["text"].strip() for t in order)
+        m = dict(big, bbox=box, text=text, column=[box[0], box[2]], weight=max(t.get("weight", 400) for t in row),
+                 lines=[dict(l0, bbox=[box[0], l0["bbox"][1], box[2], l0["bbox"][3]], text=text)])
+        if tr is not None:
+            parts = [(tr.get(t.get("seg") or "") or "").strip() for t in order]
+            # (a translation's own word order: the pieces in the order they are read)
+            m["_tr"] = " ".join(x for x in parts if x) if all(parts) else ""
+        gone |= {id(t) for t in row}
+        out.append((row[0], m))
+    if not out:
+        return texts
+    first = {id(a): m for a, m in out}
+    return [first.get(id(t), t) for t in texts if id(t) in first or id(t) not in gone]
+
+
 def set_page(page, m: dict, half: int, book: Book, lib: D.ArtLibrary, tr: dict | None) -> list:
     """Set one printed page. Returns the fit of each translated paragraph:
     [{seg, role, factor, pt, overflow, chars}] (empty for the book's own text)."""
@@ -511,17 +602,18 @@ def set_page(page, m: dict, half: int, book: Book, lib: D.ArtLibrary, tr: dict |
                 page.draw_line((ox + x0 * s, oy + y * s), (ox + x1 * s, oy + y * s), color=c, width=w)
         elif it["type"] == "box":
             page.draw_rect(R(it["bbox"]), color=COLOR, width=max(0.4, it["thick"] * s))
-    texts = [it for it in items if it["type"] == "text"]
+    texts = _merge_heads([it for it in items if it["type"] == "text"], tr)
     cols = _page_columns(texts)
     rtl_page = m.get("direction", "rtl") == "rtl"
-    plan, fits = [], []
+    plan, fits, own = [], [], []
+    gsize = _group_sizes(texts)
     for it in texts:
         it["_w"] = _weight(it, texts)
-        size_pt = D.snap(it["size_px"] * s, book.sizes.get(it["role"], [])) * book.k
-        t = (tr or {}).get(it.get("seg") or "")
+        size_pt = D.snap(gsize[_group(it)] * s, book.sizes.get(it["role"], [])) * book.k
+        t = it["_tr"] if "_tr" in it else (tr or {}).get(it.get("seg") or "")
         if tr is None or not t or it["role"] == "pageno":
             # (a page number is never the translator's to reword: "seventeen" for יז)
-            _set_original(page, it, book, s, ox, oy, size_pt)
+            own.append((_group(it), _original_lines(it, book, s, ox, oy, size_pt)))
         elif it["role"] in ("head", "pageno", "foot"):
             _set_one_line(page, it, t, book, s, ox, oy, size_pt, _head_span(it, texts, m, s, ox))
         elif it.get("in_frame") and it.get("frame_box") and it["role"] in ("title", "heading"):
@@ -534,6 +626,7 @@ def set_page(page, m: dict, half: int, book: Book, lib: D.ArtLibrary, tr: dict |
             fr = _frames(it, s, ox, oy, lim, cols, rtl_page, texts, m)
             need = _set_translation(page, it, t, book, s, ox, oy, size_pt, fr, draw=False)
             plan.append((it, t, size_pt, fr, need))
+    _set_originals(page, own)
     # one size per kind of text on the page: the paragraph that needs the
     # smallest type sets the size of its kind (a page whose paragraphs
     # each shrank on their own looks patched). A paragraph the OCR ran
