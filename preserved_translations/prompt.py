@@ -55,7 +55,12 @@ Rules:
    a reference to a chapter stays a chapter, with no verse added), unless
    "book.conventions" says added references go in [square brackets].
 5. Markup: **bold** for bold lead words and headings; separate paragraphs
-   inside one id with a newline. Footnote markers stay as superscript digits.
+   inside one id with a newline. A note marker is written [^x] in the text
+   ([^3], [^יב]) and the number a note opens with [^x]: ; copy each one
+   exactly as it is given (never translated, renumbered, moved to another
+   id or left out), once, at the place in the translation that answers to
+   its place in the source: a marker after the word or clause it follows
+   there, [^x]: at the head of its note. Add no marker of your own.
 6. Names of people, places, books and technical terms: use the glossary; when a
    term is new and will recur, choose one rendering and report it in "terms".
 7. A verse or saying quoted as the proof or basis of an interpretation

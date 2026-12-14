@@ -102,6 +102,20 @@ def main(argv=None):
     s.add_argument("inputs", nargs="+", type=Path)
     s.add_argument("--title", default=None)
     s.add_argument("--library", default=None)
+    s = sub.add_parser("backup", help="save one book of the library as a single file (.daflingo.zip): its "
+                       "settings, names and terms, glossary, fixes, translations, and the page pictures")
+    s.add_argument("book", help="the book's id or title (see `backup --list`)", nargs="?")
+    s.add_argument("-o", "--out", type=Path, default=None, help="file or folder to write (default: <library>/_backups)")
+    s.add_argument("--no-pictures", action="store_true", help="text files only: small, for the same book later")
+    s.add_argument("--list", action="store_true", help="list the library's books")
+    s.add_argument("--library", default=None)
+    s = sub.add_parser("restore", help="bring a book backup (.daflingo.zip) into the library")
+    s.add_argument("file", type=Path)
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--replace", action="store_true", help="the book is in the library already: put the backup in "
+                   "its place (a small copy of the book as it was is kept in <library>/_backups)")
+    g.add_argument("--copy", action="store_true", help="the book is in the library already: add the backup as another book")
+    s.add_argument("--library", default=None)
     s = sub.add_parser("website", help="make the reading website (a folder of web pages) for the library's books")
     s.add_argument("-o", "--out", type=Path, default=None,
                    help="folder to write (default: <library>/_website)")
@@ -132,6 +146,8 @@ def main(argv=None):
 
     if a.cmd == "website":
         return _website(a)
+    if a.cmd in ("backup", "restore"):
+        return _backup(a)
 
     if a.cmd in ("extract", "run"):
         extract(a.inputs, a.work, a.dpi, a.langs, version=a.extractor, dewarp=not a.no_dewarp,
@@ -181,6 +197,45 @@ def main(argv=None):
         elif a.pdf:
             to_pdf(pages, a.pdf)
             print("wrote", a.pdf)
+
+
+def find_book(lib, name: str):
+    """A book by id, or by title (any letter case)."""
+    try:
+        return lib.get(name)
+    except (KeyError, OSError):
+        hits = [b for b in lib.books() if b.title.strip().lower() == name.strip().lower()]
+        if len(hits) == 1:
+            return hits[0]
+        raise SystemExit(f"no book {name!r} in the library" if not hits else
+                         f"{len(hits)} books are called {name!r}; give the id: " + ", ".join(b.id for b in hits))
+
+
+def _backup(a):
+    from . import backup
+    from .library import Library, PackageError
+    lib = Library(a.library)
+    if a.cmd == "backup":
+        if a.list or not a.book:
+            for b in lib.books():
+                print(f"{b.id}\t{b.title}")
+            return
+        out = backup.export_book(find_book(lib, a.book), a.out, pictures=not a.no_pictures)
+        print("wrote", out)
+        return
+    try:
+        res = backup.restore(lib, a.file, "replace" if a.replace else "copy" if a.copy else "ask")
+    except backup.BookExists as e:
+        sys.exit(f"“{e.title}” ({e.book_id}) is already in the library. Nothing was changed. "
+                 "Run again with --replace (the book as it is now is copied to _backups first) or --copy.")
+    except PackageError as e:
+        sys.exit(str(e))
+    b = res["book"]
+    print(("replaced" if res["replaced"] else "added"), repr(b.title), "as", b.id, f"({res['files']} files)")
+    if res["kept"]:
+        print("the book as it was:", res["kept"])
+    for n in res["notes"]:
+        print(n)
 
 
 def _website(a):

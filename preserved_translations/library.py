@@ -6,6 +6,10 @@
         source/        the imported package, unpacked as it came
         work/          the pipeline's work folder: pages/, layout/, translations/, out/
 
+A book backup (backup.py: one .daflingo.zip with everything made for a
+book) comes back in through the same import; a book already in the library
+is not written over that way.
+
 Books come in as a Sefer Scanner package (a .zip, or the unzipped folder),
 a PDF, or a set of page images (several selected images make one book, in
 natural filename order). A folder of book folders (e.g. vFlat_Scans/<book>/)
@@ -504,6 +508,9 @@ class Library:
             raise FileNotFoundError(src)
         if src.suffix.lower() == ".pdf" or src.suffix.lower() in IMAGE_EXT:
             return self.import_files([src], title)
+        from . import backup
+        if backup.is_backup(src):                 # a book saved with "Back up this book"
+            return backup.restore(self, src, on_existing="ask")["book"]
         staging = self.root / f".importing-{os.getpid()}-{int(time.time() * 1000)}"
         staging.mkdir()
         try:

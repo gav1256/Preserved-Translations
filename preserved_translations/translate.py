@@ -42,6 +42,7 @@ from pathlib import Path
 
 from sefer_ocr import flow
 from . import check as chk
+from . import notes as nt
 from .files import read_json, write_json, write_text
 from .prompt import PROFILE_SYSTEM, conventions_text, request_text, with_places
 from .providers import get_provider, parse_json_object, reply_parts
@@ -619,6 +620,10 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
     if manual and nxt_marker.exists():
         nxt_marker.unlink()
     links = load_links(work, pages)
+    # note markers and the notes they call, over the whole book (work/notes.json);
+    # the model gets each marker as [^x] and has to give it back
+    book_notes = nt.Book(pages, links)
+    book_notes.write(work)
     byname = {stem: lay for stem, lay in pages}
     pmap = {(stem, para["id"]): para for stem, lay in pages for para in lay["paragraphs"]}
     continued = set(links.values())  # paragraphs that are the rest of one before
@@ -740,11 +745,29 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             if isinstance(new, str) and len(chk.check(i["text"], new, tgt, conv)) < len(why):
                 got[i["id"]] = new
 
-    def note_flags(items, got) -> None:
+    def mend_markers(items, got) -> dict[str, list[str]]:
+        """Note markers that are still wrong after asking again are put
+        right by the program where it can (notes.repair); what it did is
+        returned by item id, for flags.json."""
+        out = {}
+        for i in items:
+            if i.get("keep") or not isinstance(got.get(i["id"]), str):
+                continue
+            if "[^" not in i["text"] and "[^" not in got[i["id"]]:
+                continue
+            got[i["id"]], done = nt.repair(i["text"], got[i["id"]])
+            if done:
+                out[i["id"]] = done
+        return out
+
+    def note_flags(items, got, mended=None) -> None:
         """What still looks wrong goes to work/audit/flags.json, by paragraph."""
         for i in items:
             if i.get("keep"):
                 continue
+            if mended and mended.get(i["id"]):
+                where = f"part {i['part']}: " if "part" in i else ""
+                page_flags.setdefault(i["_pid"], []).extend(where + w for w in mended[i["id"]])
             if i["id"] not in got:
                 why = ["not translated: " + failed.get(i["id"], "the model left it out")]
             else:
@@ -818,7 +841,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             if kind == "skip":
                 continue
             ch = chain(stem, para["id"])
-            text = " ".join(para_text(byname[s], pmap[(s, q)]) for s, q in ch).strip()
+            text = " ".join(book_notes.para_text(s, byname[s], pmap[(s, q)]) for s, q in ch).strip()
             if not text:
                 continue
             base = {"role": role_of(lay, para), "_stream": stream_key(lay, para)}
@@ -901,7 +924,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                     second_passes(chunk, after, got, name)
                     save_answer(work, name, got, h)
                 api_answers.append(name)
-            note_flags(chunk, got)
+            note_flags(chunk, got, mend_markers(chunk, got))
             page_got.update(got)
             for it in chunk:
                 if not it.get("keep") and it["id"] in got:

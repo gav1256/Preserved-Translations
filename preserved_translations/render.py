@@ -1122,8 +1122,14 @@ def apply_translations(layout: dict, tr: dict):
     """tr maps segment id -> Hebrew text, or -> {"he": text, "merge": [ids]} to
     typeset one translation over several OCR segments (their boxes are joined
     and the merged segments are erased)."""
+    from .notes import show
     by_id = {s["id"]: s for s in layout["segments"]}
     for sid, val in tr.items():
+        # note markers are kept as [^x] in the file; on the page they are raised digits
+        if isinstance(val, str) and "[^" in val:
+            val = show(val)
+        elif isinstance(val, dict) and "[^" in str(val.get("he") or ""):
+            val = dict(val, he=show(val["he"]))
         if sid == "_options":  # page-wide settings, e.g. {"uniform": true, "align": "right"}
             layout["options"] = val
             continue

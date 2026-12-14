@@ -31,20 +31,23 @@ LEAD_WEIGHT = 900   # the bold first word of a paragraph is set heavy in seforim
 READABLE_PT = 8.0   # a translation set smaller than this is too tight to read
 
 
-def _translations(work: Path, stem: str) -> dict:
-    """{segment id: translated text} for one page."""
+def _translations(work: Path, stem: str, raw: bool = False) -> dict:
+    """{segment id: translated text} for one page. Note markers are kept in
+    the file as [^x] tokens (notes.py): they come as a page prints them
+    (raised digits, "12." before a note) unless raw is asked for."""
+    from ..notes import show, strip
     p = work / "translations" / f"{stem}.json"
     if not p.exists():
         return {}
-    raw = json.loads(p.read_text(encoding="utf-8"))
+    data = json.loads(p.read_text(encoding="utf-8"))
     out = {}
-    for k, v in raw.items():
+    for k, v in data.items():
         if k.startswith("_"):
             continue
         if isinstance(v, dict):
             v = v.get("he", "")
         if isinstance(v, str):
-            out[k] = v
+            out[k] = v if raw or "[^" not in v else show(v, raised=not F.is_rtl(strip(v)))
     return out
 
 

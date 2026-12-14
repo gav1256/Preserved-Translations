@@ -61,8 +61,39 @@
   function esc(s) {
     return (s || "").replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; });
   }
-  function markup(t) { // the translation's light markup: **bold**, new lines
-    return esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>");
+  function markup(t) { // the translation's light markup: **bold**, new lines, note markers
+    return notes(esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>"));
+  }
+  // a note marker comes as [^12] and the number its note opens with as [^12]: ;
+  // the marker is raised, and each leads to the other (noteJump)
+  function notes(html) {
+    if (html.indexOf("[^") < 0) return html;
+    return html.replace(/\s*\[\^([^\]\s\[&<]{1,6})\](:?)/g, function (all, n, opens) {
+      if (opens) return ' <a class="notenum" role="link" tabindex="0" data-note="' + n + '">' + n + ".</a>";
+      return '<sup><a class="noteref" role="link" tabindex="0" data-note="' + n + '">' + n + "</a></sup>";
+    });
+  }
+  function noteJump(a) {
+    var n = a.dataset.note, back = a.classList.contains("notenum");
+    var want = (back ? ".noteref" : ".notenum") + '[data-note="' + n + '"]';
+    var show = function () {
+      var to = stage.querySelector(want);
+      if (!to) return false;
+      to.scrollIntoView({ block: "center" });
+      to.classList.add("flash");
+      setTimeout(function () { to.classList.remove("flash"); }, 1600);
+      return true;
+    };
+    if (show()) return;
+    // on another page (a note at the foot of the next page): open that page's text
+    loadPage(B.pages[st.i].stem, function (data) {
+      var stem = (data.notes || {})[(back ? "<" : "") + n];
+      var i = B.pages.findIndex(function (p) { return p.stem === stem; });
+      if (i < 0) return;
+      st.view = "text"; st.i = i;
+      draw();
+      loadPage(stem, function () { setTimeout(show, 60); });
+    });
   }
   function highlight(t, m) { // as learn.highlight
     var plain = (t || "").replace(/\*\*/g, "");
@@ -155,6 +186,7 @@
     $("pageno").addEventListener("change", function (e) { go(parseInt(e.target.value, 10) - 1); });
     $("findform").addEventListener("submit", function (e) { e.preventDefault(); find($("find").value); });
     $("closepanel").addEventListener("click", closePanel);
+    $("toc").addEventListener("click", function () { if (st.toc && !panel.hidden) closePanel(); else contents(); });
     window.addEventListener("hashchange", function () { readHash(false); });
     document.addEventListener("keydown", keys);
     window.addEventListener("pointerup", function () {
@@ -228,6 +260,8 @@
     var p = B.pages[st.i];
     writeHash();
     $("pageno").value = st.i + 1;
+    $("pagecount").textContent = "of " + B.pages.length + (p.printed && p.printed.length ? " · p. " + p.printed.join("–") : "");
+    if (st.toc && !panel.hidden) markToc();
     $("prev").disabled = st.i === 0;
     $("next").disabled = st.i === B.pages.length - 1;
     $("fit").style.visibility = st.view === "text" ? "hidden" : "";
@@ -349,8 +383,13 @@
       var t = el("div", "trn" + (para.tr ? "" : " none"));
       if (para.tr) { t.innerHTML = markup(para.tr); t.dir = isRtl(para.tr) ? "rtl" : "ltr"; }
       else t.textContent = "Not translated yet";
+      if (para.refs) s.appendChild(sourceLinks(para.refs));
       row.appendChild(s); row.appendChild(t);
       box.appendChild(row);
+    });
+    box.addEventListener("click", function (e) {
+      var a = e.target.closest ? e.target.closest("a.noteref, a.notenum") : null;
+      if (a) { e.preventDefault(); noteJump(a); }
     });
     return box;
   }
@@ -364,10 +403,86 @@
     if (done) learn();
   }
   function openPanel() { panel.hidden = false; }
-  function closePanel() { panel.hidden = true; st.sel = null; markWords(); }
+  function closePanel() { panel.hidden = true; st.sel = null; st.toc = false; markWords(); }
+
+  // ---------------------------------------------------------------- contents, printed pages, sources
+  // --- source links (begin)
+  function sefariaUrl(ref) { // "Song of Songs 1:2-4" -> Song_of_Songs.1.2-4 (a plain link; opened only on a tap)
+    var m = /^(.*\S)\s+(\d+):(\d+(?:-\d+)?)$/.exec(ref);
+    var path = m ? m[1].replace(/ /g, "_") + "." + m[2] + "." + m[3] : ref.replace(/ /g, "_");
+    return "https://www.sefaria.org/" + encodeURIComponent(path).replace(/%2C/g, ",");
+  }
+  // --- source links (end)
+  function sourceLinks(refs) {
+    var d = el("div", "refs");
+    d.dir = "ltr";
+    refs.forEach(function (r) {
+      var a = el("a", "", r);
+      a.href = sefariaUrl(r); a.target = "_blank"; a.rel = "noopener noreferrer";
+      a.title = "Open this source on Sefaria (a new tab)";
+      d.appendChild(a);
+    });
+    return d;
+  }
+  function printedIndex(text) { // the page with this printed number: 154, קנד, קנ"ד
+    var t = (text || "").replace(/[\s'"\u05f3\u05f4.]/g, "");
+    if (!t) return -1;
+    var n = /^\d+$/.test(t) ? parseInt(t, 10) : null;
+    for (var i = 0; i < B.pages.length; i++) {
+      var p = B.pages[i];
+      if ((p.printed || []).some(function (l) { return l.replace(/[\s'"\u05f3\u05f4.]/g, "") === t; })) return i;
+      if (n !== null && (p.nums || []).indexOf(n) >= 0) return i;
+    }
+    return -1;
+  }
+  function markToc() {
+    var cur = null;
+    body.querySelectorAll(".toc button").forEach(function (b) {
+      b.classList.remove("cur");
+      if (parseInt(b.dataset.i, 10) <= st.i) cur = b;
+    });
+    if (cur) cur.classList.add("cur");
+  }
+  function contents() {
+    st.sel = null; st.toc = true; markWords();
+    body.textContent = "";
+    body.appendChild(el("h2", "", "Contents"));
+    if (B.pages.some(function (p) { return p.printed && p.printed.length; })) {
+      var f = el("form", "goto");
+      var inp = el("input"); inp.type = "text"; inp.placeholder = "Go to printed page…"; inp.dir = "auto";
+      inp.setAttribute("aria-label", "Go to printed page");
+      var msg = el("div", "small");
+      f.appendChild(inp);
+      f.addEventListener("submit", function (e) {
+        e.preventDefault();
+        var i = printedIndex(inp.value);
+        msg.textContent = i < 0 ? "No page with that printed number." : "";
+        if (i >= 0) go(i);
+      });
+      body.appendChild(f); body.appendChild(msg);
+    }
+    var list = el("div", "toc");
+    (B.toc || []).forEach(function (e) {
+      var b = el("button");
+      b.type = "button"; b.dataset.i = e.i;
+      var t = el("span", "t", e.t); t.dir = "auto";
+      b.appendChild(t);
+      b.appendChild(el("span", "n", e.p || String(e.i + 1)));
+      if (e.tr) { var tr = el("span", "tr", e.tr); tr.dir = "auto"; b.appendChild(tr); }
+      b.addEventListener("click", function () { go(e.i); markToc(); });
+      list.appendChild(b);
+    });
+    if (!(B.toc || []).length) body.appendChild(el("p", "small", "No contents or headings were found in this book."));
+    else if (B.toc_kind === "headings") body.appendChild(el("p", "small", "The headings found in the book, in order."));
+    body.appendChild(list);
+    markToc();
+    openPanel();
+  }
+
   function learn() {
     var p = B.pages[st.i], data = pages[p.stem], s = st.sel;
     if (!data || !s) return;
+    st.toc = false;
     var ws = data.words.slice(s.a, s.b + 1);
     if (!ws.length) return;
     var text = ws.map(function (w) { return w[0]; }).join(" ");
@@ -413,6 +528,10 @@
       body.appendChild(pt);
     } else if (para && !para.keep) {
       body.appendChild(el("p", "small", "This paragraph is not translated yet."));
+    }
+    if (para && para.refs) {
+      body.appendChild(el("h2", "", "Source"));
+      body.appendChild(sourceLinks(para.refs));
     }
     if (!gloss && para && para.tr) {
       body.appendChild(el("p", "small", "No saved explanation for this word yet: tap it in the desktop app's Learn window to look it up, then make the website again."));

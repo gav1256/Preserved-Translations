@@ -379,8 +379,11 @@ class LearnBook:
         return bool(t) and not t.get("_partial")
 
     # --- paragraphs -------------------------------------------------------------
-    def paragraphs(self, stem: str) -> list[dict]:
-        """The page's paragraphs in reading order: id, kind, source text, translation."""
+    def paragraphs(self, stem: str, raw: bool = False) -> list[dict]:
+        """The page's paragraphs in reading order: id, kind, source text, translation.
+        Note markers of the translation ([^x], notes.py) come as raised digits
+        unless raw is asked for."""
+        from .notes import show
         lay = self.layout(stem)
         segs = {s["id"]: s for s in lay["segments"]}
         tr = self._json(self.work / "translations" / f"{stem}.json", {})
@@ -410,6 +413,8 @@ class LearnBook:
             if not t and not keep:  # pieces the translation joined to another segment share its text
                 holders = [merged_into[s] for s in sids if s in merged_into]
                 t = " ".join(dict.fromkeys(filter(None, (_tr_text(tr.get(h)) for h in holders)))).strip()
+            if not raw and "[^" in t:
+                t = show(t)
             out.append({"id": pid, "segs": sids, "source": source, "keep": keep,
                         "heading": heads.get(pid, False), "translation": source if keep else t})
         return out

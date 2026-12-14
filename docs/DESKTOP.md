@@ -54,6 +54,19 @@ keeps both original readings (`text_ocr`, `text_layer`) for checking.
    original, translated and side-by-side pages, Learn and Find. It stays on
    this computer unless you put it online. See [WEBSITE.md](WEBSITE.md).
 
+6. **Book menu**: *Back up this book* saves everything made for the book in
+   one file (`<book>.daflingo.zip`): its settings, names and terms, word
+   list, typed fixes, rescan history, translations, kept answers and Learn
+   data; with the page pictures the file moves the book to another computer.
+   *Bring back a backup* takes such a file in; a book already in the library
+   is replaced only if you say so, and a small copy of it as it was is kept
+   first. After reading or translating, a small copy (text files only) is
+   kept automatically in `Documents/Preserved Translations/_backups/<book>/`
+   (the last five). *Word list* shows how the book writes each name and
+   term; change, add or remove a line and later pages follow it.
+   From a terminal: `preserved_translations backup <book> [-o file] [--no-pictures]`
+   and `preserved_translations restore <file> [--replace | --copy]`.
+
 "Translate into" is per book (Hebrew books default to English). Each book's
 files are in `Documents/Preserved Translations/<book>/`.
 
@@ -120,7 +133,17 @@ tool always continues from the first untranslated page.
 
 ## MCP tools
 
-`list_books`, `import_book` (local only), `read_pages`, `get_next_page`
-(the same text request an API model would get for the next page:
-instructions, book profile, glossary, context, paragraphs), `save_page` (the
-JSON answer; checked, then taken in by the translate step), `render_book`.
+`list_books`, `import_book` (local only), `read_pages` (a batch of pages at
+a time; call again until none is left), `get_next_page` (the same text
+request an API model would get for the next page: instructions, book
+profile, glossary, context, paragraphs), `save_page` (the JSON answer;
+checked, then taken in by the translate step), `render_book`.
+
+What the app's windows do, from the chat: `names_and_terms` /
+`set_names_and_terms`, `word_list` / `set_word`, `paragraphs_to_look_at` /
+`paragraph_is_fine` / `translate_page_again`, `pages_to_rescan`,
+`unclear_spots` / `set_spot_text` (text only; no picture leaves the
+computer), `set_book` (language, type, script, notes), `make_outputs`
+(translated PDF, facing edition, clean rebuilt pages, flowing edition,
+website), `backup_book` and `restore_backup` (local only). The steps are
+also offered as a prompt, `translate_a_book`.

@@ -35,6 +35,13 @@ pages are not redone.
   * Arrow keys and swiping turn pages (the other way round for Hebrew books);
     the page and view are in the address, so a link opens the same place.
 
+The ☰ button opens **Contents**: the book's own table of contents where the
+engine found one (each entry opens the page with that printed number), else
+the headings in order, and a box to go to a printed page (`154`, `קנד`). The
+printed page number is shown beside the page count. Where the engine
+recognised a verse, the Text view and the Learn panel show a **source link**
+to that verse on Sefaria; it is an ordinary link, opened only when tapped.
+
 ## Private by default
 
 The website is a plain folder: it needs no server, makes no requests to
