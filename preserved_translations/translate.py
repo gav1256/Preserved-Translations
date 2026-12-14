@@ -122,18 +122,56 @@ def save_glossary(work: Path, terms: list[dict]) -> None:
     (work / "glossary.json").write_text(json.dumps({"terms": terms}, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
+# Hebrew writes "and", "the", "in", "to", "from", "that", "as" as letters
+# joined to the front of the word: ו ה ב ל מ ש כ, and several together in a
+# fixed order (ובבית, שבספר, ומהתורה, וכשהמלך). A glossary term is looked for
+# under such a front as well, so "רמב״ם" is found in "להרמב״ם".
+_HEB = re.compile(r"[א-ת]")
+
+
+def _prefixes() -> tuple[str, ...]:
+    out = {a + b + c + d for a in ("", "ו") for b in ("", "ש", "כש", "לכש")
+           for c in ("", "ב", "כ", "ל", "מ") for d in ("", "ה")}
+    out.discard("")
+    return tuple(sorted(out, key=lambda x: (len(x), x)))
+
+
+PREFIXES = _prefixes()
+
+
+def strip_prefix(word: str, least: int = 2) -> list[str]:
+    """The word without each front it may carry (not the word itself): what
+    is left must be Hebrew and at least `least` letters long."""
+    if not word or not _HEB.match(word):
+        return []
+    out = []
+    for pre in PREFIXES:
+        rest = word[len(pre):]
+        if word.startswith(pre) and len(rest) >= least and _HEB.fullmatch(rest[0]) and rest not in out:
+            out.append(rest)
+    return out
+
+
+def _key_forms(key: str, least: int) -> list[str]:
+    """A normalised term with the front of its first word taken off."""
+    first, _, rest = key.partition(" ")
+    return [(f + " " + rest).strip() for f in strip_prefix(first, least)]
+
+
 def merge_terms(terms: list[dict], new: list, page: str, fixed: list[dict] = ()) -> int:
     """Add the model's new terms; a term already in the glossary (or in the
     fixed glossary of the translation type and the book's chosen glossaries)
     keeps its rendering, so the book stays consistent; edit glossary.json to
-    change one."""
+    change one. A term that is one already there with a prefix letter in
+    front (הרמב״ם when רמב״ם is there) is not new either."""
     have = {_norm(t["source"]) for t in [*fixed, *terms]}
     n = 0
     for t in new or []:
         if not isinstance(t, dict) or not t.get("source") or not t.get("target"):
             continue
         k = _norm(t["source"])
-        if not k or k in have:
+        # three letters must be left: "משה" is not "שה" with a prefix
+        if not k or k in have or any(f in have for f in _key_forms(k, 3)):
             continue
         terms.append({"source": t["source"], "target": t["target"], "note": t.get("note", ""), "first": page})
         have.add(k)
@@ -142,14 +180,33 @@ def merge_terms(terms: list[dict], new: list, page: str, fixed: list[dict] = ())
 
 
 def relevant_terms(terms: list[dict], text: str) -> list[dict]:
-    """Glossary entries whose term occurs in the text being translated."""
-    t = " " + _norm(text) + " "
-    hits, seen = [], set()
+    """Glossary entries whose term occurs in the text being translated: as
+    whole words, or with Hebrew prefix letters joined to its first word.
+    Terms found as written come first."""
+    toks = _norm(text).split()
+    exact: dict[str, list[int]] = {}
+    loose: dict[str, list[int]] = {}
+    for i, w in enumerate(toks):
+        exact.setdefault(w, []).append(i)
+        for f in strip_prefix(w):
+            loose.setdefault(f, []).append(i)
+
+    def found(words, index):
+        return any(toks[i + 1:i + len(words)] == words[1:] for i in index.get(words[0], ()))
+
+    hits, late, seen = [], [], set()
     for x in terms:
         k = _norm(x["source"])
-        if k and k not in seen and (" " + k + " ") in t:  # the first entry for a term wins
+        if not k or k in seen:  # the first entry for a term wins
+            continue
+        words = k.split()
+        if found(words, exact):
             seen.add(k)
             hits.append(x)
+        elif found(words, loose):
+            seen.add(k)
+            late.append(x)
+    hits += late
     return [{k: v for k, v in x.items() if k in ("source", "target", "note") and v} for x in hits[:GLOSSARY_MAX]]
 
 
