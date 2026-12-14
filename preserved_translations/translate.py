@@ -42,6 +42,7 @@ from pathlib import Path
 
 from sefer_ocr import flow
 from . import check as chk
+from .files import read_json, write_json, write_text
 from .prompt import PROFILE_SYSTEM, request_text
 from .providers import get_provider, parse_json_object, reply_parts
 from .providers import retry
@@ -163,14 +164,16 @@ def _norm(s: str) -> str:
 
 def load_glossary(work: Path) -> list[dict]:
     p = work / "glossary.json"
-    if not p.exists():
+    data = read_json(p)
+    if data is None:
+        if p.exists():
+            print("work/glossary.json could not be read (cut short?); going on without it", flush=True)
         return []
-    data = json.loads(p.read_text(encoding="utf-8"))
-    return data.get("terms", data if isinstance(data, list) else [])
+    return data.get("terms", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
 
 
 def save_glossary(work: Path, terms: list[dict]) -> None:
-    (work / "glossary.json").write_text(json.dumps({"terms": terms}, ensure_ascii=False, indent=1), encoding="utf-8")
+    write_json(work / "glossary.json", {"terms": terms})
 
 
 # Hebrew writes "and", "the", "in", "to", "from", "that", "as" as letters
@@ -286,10 +289,10 @@ def book_profile(work: Path, p, pages, src: str, tgt: str, notes: str = "", comp
                 print("book profile not made:", e)
         prof.setdefault("source_language", src)
         prof.setdefault("target_language", tgt)
-        bp.write_text(json.dumps(prof, ensure_ascii=False, indent=1), encoding="utf-8")
+        write_json(bp, prof)
     if notes and notes not in prof.get("notes_from_user", ""):
         prof["notes_from_user"] = (prof.get("notes_from_user", "") + "\n" + notes).strip()
-        bp.write_text(json.dumps(prof, ensure_ascii=False, indent=1), encoding="utf-8")
+        write_json(bp, prof)
     return prof
 
 
@@ -305,13 +308,15 @@ def _tr_path(work: Path, stem: str) -> Path:
 
 
 def _load_tr(work: Path, stem: str) -> dict:
-    p = _tr_path(work, stem)
-    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    data = read_json(_tr_path(work, stem), {})
+    return data if isinstance(data, dict) else {}
 
 
 def is_done(work: Path, stem: str) -> bool:
-    p = _tr_path(work, stem)
-    return p.exists() and not json.loads(p.read_text(encoding="utf-8")).get("_partial")
+    """A page file that cannot be read (cut short by a crash) counts as not
+    translated yet: the page is simply translated again."""
+    data = read_json(_tr_path(work, stem))
+    return isinstance(data, dict) and not data.get("_partial")
 
 
 # ---------------------------------------------------------------- requests in chunks
@@ -441,7 +446,7 @@ def stored_answer(work: Path, name: str, want: str) -> str | None:
         text = a.read_text(encoding="utf-8")
     except OSError:
         hf.parent.mkdir(parents=True, exist_ok=True)
-        hf.write_text(want, encoding="utf-8")  # the request now waiting for an answer
+        write_text(hf, want)  # the request now waiting for an answer
         return None
     known = None
     try:
@@ -455,13 +460,13 @@ def stored_answer(work: Path, name: str, want: str) -> str | None:
         stale = a.parent / "stale"
         stale.mkdir(exist_ok=True)
         os.replace(a, stale / a.name)
-        hf.write_text(want, encoding="utf-8")
+        write_text(hf, want)
         print(f"  {name}: the stored answer was written for other text; not used (moved to work/answers/stale)",
               flush=True)
         return None
     if not known:  # an answer from before requests were named: taken, and tied to this request from now on
         hf.parent.mkdir(parents=True, exist_ok=True)
-        hf.write_text(want, encoding="utf-8")
+        write_text(hf, want)
     return text
 
 
@@ -469,8 +474,7 @@ def save_answer(work: Path, name: str, got: dict, h: str) -> None:
     """An API back-end's finished answer for one request, with its request's hash."""
     d = work / "answers"
     d.mkdir(parents=True, exist_ok=True)
-    (d / f"{name}.json").write_text(json.dumps({"translations": got, "request_hash": h, "kept_by": "translate"},
-                                               ensure_ascii=False, indent=1), encoding="utf-8")
+    write_json(d / f"{name}.json", {"translations": got, "request_hash": h, "kept_by": "translate"})
 
 
 def forget_answer(work: Path, name: str) -> None:
@@ -676,7 +680,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                 n = _apply_changes(got, ans.get("changes"))
                 adir = work / "audit"
                 adir.mkdir(exist_ok=True)
-                (adir / f"{name}.json").write_text(json.dumps(ans, ensure_ascii=False, indent=1), encoding="utf-8")
+                write_json(adir / f"{name}.json", ans)
                 amb = len(ans.get("ambiguities") or [])
                 print(f"  {name}: checker made {n} corrections" + (f", noted {amb} doubts (work/audit)" if amb else ""),
                       flush=True)
@@ -687,8 +691,8 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
         if is_done(work, stem):
             # context for the next page: this page's last translated paragraphs
             pj = work / "translations" / f"{stem}.paras.json"
-            if pj.exists():
-                done = json.loads(pj.read_text(encoding="utf-8"))
+            done = read_json(pj)
+            if isinstance(done, dict):
                 for para in lay["paragraphs"]:
                     if para["id"] in done and done[para["id"]]:
                         before.add(stream_key(lay, para), role_of(lay, para), para_text(lay, para), done[para["id"]])
@@ -723,7 +727,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             units.append((para["id"], ch))
         if not units:
             kept = {k2: v for k2, v in _load_tr(work, stem).items() if k2 != "_partial"}
-            _tr_path(work, stem).write_text(json.dumps(kept, ensure_ascii=False, indent=1), encoding="utf-8")
+            write_json(_tr_path(work, stem), kept)
             continue
         next_after = []
         if k + 1 < len(pages):
@@ -759,7 +763,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                 reply = stored_answer(work, name, request_hash(sys_prompt, chunk))
                 if reply is None:
                     print(f"waiting for work/answers/{name}.json (request: work/requests/{name}.txt)")
-                    nxt_marker.write_text(json.dumps({"request": name, "page": stem}), encoding="utf-8")
+                    write_json(nxt_marker, {"request": name, "page": stem}, indent=None)
                     waiting = True
                     break
                 ans = parse_json_object(reply)
@@ -792,7 +796,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                     before.add(it["_stream"], it["role"], it["text"], got[it["id"]])
             if sty.first_glosses:
                 _note_glosses(state, sty, got.values())
-                (work / "style_state.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+                write_json(work / "style_state.json", state, indent=None)
             if len(chunks) > 1:
                 print(f"  {stem}: request {ci + 1} of {len(chunks)} done", flush=True)
         if waiting:
@@ -826,16 +830,17 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                 cur.pop("_partial", None)
             elif not is_done(work, s):
                 cur["_partial"] = True
-            _tr_path(work, s).write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
+            write_json(_tr_path(work, s), cur)
         if stem not in per_page:
             cur = _load_tr(work, stem)
             cur.pop("_partial", None)
-            _tr_path(work, stem).write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
+            write_json(_tr_path(work, stem), cur)
         for s, pp in per_page_paras.items():
             pj = work / "translations" / f"{s}.paras.json"
-            cur = json.loads(pj.read_text(encoding="utf-8")) if pj.exists() else {}
+            cur = read_json(pj, {})
+            cur = cur if isinstance(cur, dict) else {}
             cur.update(pp)
-            pj.write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
+            write_json(pj, cur)
         for name in api_answers:  # the page is written: its answers are not needed again
             forget_answer(work, name)
         chk.set_page_flags(work, stem, page_flags)

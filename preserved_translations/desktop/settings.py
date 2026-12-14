@@ -211,12 +211,16 @@ class Settings:
     def provider_kwargs(self, backend: str) -> dict:
         """Keyword arguments for providers.get_provider(backend, ...)."""
         if backend in ("anthropic", "openai"):
-            # the original providers read the key from the environment
+            # the key goes to the client itself, never into os.environ, where
+            # every program this one starts (Tesseract, helpers) would get it
+            kw = {}
             k = self.api_key(backend)
             if k:
-                os.environ[BACKENDS[backend].key_env] = k
+                kw["api_key"] = k
             m = self.model(backend)
-            return {"model": m} if m else {}
+            if m:
+                kw["model"] = m
+            return kw
         if backend in BACKENDS:
             return {"model": self.model(backend), "api_key": self.api_key(backend) or None,
                     "base_url": self.base_url(backend) or None}

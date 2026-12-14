@@ -7,8 +7,10 @@ import anthropic
 
 
 class AnthropicProvider:
-    def __init__(self, model: str = "claude-opus-5-5", effort: str = "high", **_):
-        self.client = anthropic.Anthropic()
+    def __init__(self, model: str = "claude-opus-5-5", effort: str = "high", api_key: str | None = None, **_):
+        # the key is handed to the client; without one the SDK looks in the
+        # environment (ANTHROPIC_API_KEY) and at `ant auth login`
+        self.client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
         self.model, self.effort = model, effort
 
     def complete(self, system: str, user: str) -> str:

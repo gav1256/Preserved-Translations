@@ -184,7 +184,8 @@ class Book:
 
     def save_info(self, **changes) -> dict:
         info = {**self.info, **changes}
-        (self.root / "book.json").write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
+        from .files import write_json
+        write_json(self.root / "book.json", info)
         return info
 
     @property

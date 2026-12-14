@@ -17,6 +17,8 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 
+from .files import write_json
+
 MIN_LETTERS = 40  # shorter than this, lengths say nothing
 
 # letters of the translation per letter of the source, by script of each.
@@ -100,7 +102,7 @@ def load_flags(work: Path) -> dict:
 def save_flags(work: Path, flags: dict) -> None:
     p = flags_path(work)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(flags, ensure_ascii=False, indent=1), encoding="utf-8")
+    write_json(p, flags)
 
 
 def set_page_flags(work: Path, stem: str, page_flags: dict) -> None:

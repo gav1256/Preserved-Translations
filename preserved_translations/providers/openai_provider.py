@@ -5,8 +5,9 @@ from openai import OpenAI
 
 
 class OpenAIProvider:
-    def __init__(self, model: str = "gpt-5", **_):
-        self.client = OpenAI()
+    def __init__(self, model: str = "gpt-5", api_key: str | None = None, **_):
+        # the key is handed to the client; without one the SDK reads OPENAI_API_KEY
+        self.client = OpenAI(api_key=api_key) if api_key else OpenAI()
         self.model = model
 
     def complete(self, system: str, user: str) -> str:
