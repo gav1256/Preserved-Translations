@@ -519,7 +519,8 @@ def set_page(page, m: dict, half: int, book: Book, lib: D.ArtLibrary, tr: dict |
         it["_w"] = _weight(it, texts)
         size_pt = D.snap(it["size_px"] * s, book.sizes.get(it["role"], [])) * book.k
         t = (tr or {}).get(it.get("seg") or "")
-        if tr is None or not t or (it["role"] == "pageno" and t.strip().isdigit()):
+        if tr is None or not t or it["role"] == "pageno":
+            # (a page number is never the translator's to reword: "seventeen" for יז)
             _set_original(page, it, book, s, ox, oy, size_pt)
         elif it["role"] in ("head", "pageno", "foot"):
             _set_one_line(page, it, t, book, s, ox, oy, size_pt, _head_span(it, texts, m, s, ox))
@@ -591,8 +592,50 @@ def _half_of(m, it) -> int:
     return 0
 
 
+def _pdf_housekeeping(doc, numbers: list, rtl: bool, title: str | None, hebrew: bool) -> None:
+    """What a reader's viewer wants to know: the title, the printed page
+    numbers as page labels (so "go to page 17" is the book's 17), and for
+    a right-to-left book the two-page view and page turns from the right."""
+    if title:
+        doc.set_metadata({"title": title, "producer": "Preserved Translations"})
+    labels, prev = [], None
+    for i, text in enumerate(numbers):
+        num = None
+        if text:
+            from .docx_out import printed_number
+            num = printed_number(text)
+        if num and num[1] == "decimal":
+            if not (prev and prev[0] == "D" and prev[1] + (i - prev[2]) == num[0]):
+                labels.append({"startpage": i, "prefix": "", "style": "D", "firstpagenum": num[0]})
+                prev = ("D", num[0], i)
+        elif text and text.strip():
+            # a Hebrew numeral or a daf (ב.): no PDF numbering style counts so; the label is the number as printed
+            labels.append({"startpage": i, "prefix": text.strip(), "style": "", "firstpagenum": 1})
+            prev = None
+        elif prev is None and labels:
+            labels.append({"startpage": i, "prefix": "", "style": "D", "firstpagenum": i + 1})
+            prev = ("D", i + 1, i)
+    try:
+        if labels:
+            j = labels[0]["startpage"]
+            if j and labels[0]["style"] == "D" and labels[0]["firstpagenum"] - j >= 1:
+                # pages before the first printed number count back from it
+                labels[0] = {"startpage": 0, "prefix": "", "style": "D", "firstpagenum": labels[0]["firstpagenum"] - j}
+            elif j:
+                labels.insert(0, {"startpage": 0, "prefix": "", "style": "D", "firstpagenum": 1})
+            doc.set_page_labels(labels)
+        cat = doc.pdf_catalog()
+        if rtl:
+            doc.xref_set_key(cat, "ViewerPreferences", "<</Direction/R2L>>")
+        if hebrew:
+            doc.xref_set_key(cat, "Lang", "(he)")
+    except Exception:  # pragma: no cover  (older PyMuPDF: the PDF is still whole)
+        pass
+
+
 def rebuild(work: Path, text: str = "original", pdf: bool = True, docx: bool = True,
-            images: bool = True, font_set: str = "seforim", trim: str = "auto", progress=print) -> dict:
+            images: bool = True, font_set: str = "seforim", trim: str = "auto", progress=print,
+            title: str | None = None) -> dict:
     """Set the whole book on fresh pages. text: "original" (the OCR text in
     its own language) or "translation" (pages without a translation keep
     their own text). Returns {"pdf": path, "docx": path, "images": [...]};
@@ -608,7 +651,7 @@ def rebuild(work: Path, text: str = "original", pdf: bool = True, docx: bool = T
     out = work / "clean" / text
     out.mkdir(parents=True, exist_ok=True)
     doc = pymupdf.open()
-    names, fitted = [], []
+    names, fitted, numbers, out_text = [], [], [], []
     for stem, m in models:
         tr = _translations(work, stem) if text == "translation" else None
         halves = D.page_halves(m)
@@ -621,9 +664,16 @@ def rebuild(work: Path, text: str = "original", pdf: bool = True, docx: bool = T
             rows = set_page(page, m, h, book, lib, tr)
             names.append(stem if len(halves) == 1 else f"{stem}_{'LR'[h] if len(halves) == 2 else h}")
             fitted.append((names[-1], rows))
+            here = [it for it in m["items"] if it["type"] == "text" and it.get("half", _half_of(m, it)) == h]
+            numbers.append(next((it["lines"][0]["text"] for it in here if it["role"] == "pageno"), None))
+            out_text += [(tr or {}).get(it.get("seg") or "") or it.get("text") or "" for it in here[:6]]
         progress(f"set {stem}")
     res: dict = {"trim": book.trim_name}
     if pdf:
+        sample = " ".join(out_text)[:6000]
+        rtl = F.is_rtl(sample) if sample.strip() else models[0][1].get("direction", "rtl") == "rtl"
+        _pdf_housekeeping(doc, numbers, rtl, title, hebrew=rtl and text == "original"
+                          and bool(F.HEB.search(sample)) and not any("\u0600" <= c <= "\u06ff" for c in sample))
         p = out / "book.pdf"
         # every line's box embeds its fonts again: keep only the letters used
         # and merge the copies (63 MB -> 1.4 MB on four Pninei Simcha pages)

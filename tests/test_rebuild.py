@@ -313,3 +313,29 @@ def test_translation_writes_fit_json_and_warns(tmp_path):
     assert any(m.startswith("warning") and "too tight" in m for m in said)
     # the book's own text has no fit to report
     assert "fit" not in RB.rebuild(work, "original", docx=False, images=False, progress=lambda *a: None)
+
+
+def test_pdf_knows_its_title_direction_and_page_numbers(tmp_path):
+    import pymupdf
+    pytest.importorskip("sefer_ocr")
+    work = make_work(tmp_path)
+    out = RB.rebuild(work, "original", docx=False, images=False, progress=lambda *a: None, title="ספר לדוגמה")
+    doc = pymupdf.open(out["pdf"])
+    cat = doc.pdf_catalog()
+    assert doc.metadata["title"] == "ספר לדוגמה"
+    assert "R2L" in doc.xref_get_key(cat, "ViewerPreferences")[1] and "he" in doc.xref_get_key(cat, "Lang")[1]
+    assert doc[0].get_label() == "יב"          # the printed number, as printed
+    # an English translation turns its pages from the left, and keeps the printed page number
+    out = RB.rebuild(work, "translation", docx=False, images=False, progress=lambda *a: None)
+    doc = pymupdf.open(out["pdf"])
+    assert "R2L" not in doc.xref_get_key(doc.pdf_catalog(), "ViewerPreferences")[1]
+    assert "יב" in doc[0].get_text() or "בי" in doc[0].get_text()
+
+
+def test_decimal_page_labels_run_on():
+    import pymupdf
+    doc = pymupdf.open()
+    for _ in range(4):
+        doc.new_page()
+    RB._pdf_housekeeping(doc, [None, "17", "18", None], rtl=False, title=None, hebrew=False)
+    assert [doc[i].get_label() for i in range(4)] == ["16", "17", "18", "19"]

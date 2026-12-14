@@ -497,7 +497,7 @@ def rebuild_book(book: Book, which: str = "both") -> list[Path]:
         texts.remove("translation")
     out = []
     for text in texts:
-        res = rebuild(book.work, text, progress=lambda m: print(m, flush=True))
+        res = rebuild(book.work, text, progress=lambda m: print(m, flush=True), title=book.title)
         tag = "rebuilt" if text == "original" else "rebuilt-translated"
         for key, ext in (("pdf", ".pdf"), ("docx", ".docx")):
             if res.get(key):
