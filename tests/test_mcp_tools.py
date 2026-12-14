@@ -1,0 +1,169 @@
+"""The chat-app (MCP) tools for what the desktop app can do: names and terms,
+the word list, paragraphs to look at, a page again, settings, editions and
+backup. In-process (no OCR needed), then one walk from import to the facing
+PDF through the tools only."""
+import asyncio
+import json
+
+import pytest
+
+from preserved_translations import jobs, terms
+from preserved_translations.library import Library
+from preserved_translations.prompt import DEFAULT_CONVENTIONS
+
+from .conftest import needs_tesseract
+from .test_translate_chunks import make_work, para
+
+pytest.importorskip("mcp")
+from preserved_translations import mcp_server  # noqa: E402
+
+
+def caller(server):
+    def call(name, **args):
+        res = asyncio.run(server.call_tool(name, args))
+        if isinstance(res, tuple):                 # mcp 1.x: (content, structured)
+            res = res[0]
+        content = getattr(res, "content", res)
+        assert not getattr(res, "is_error", getattr(res, "isError", False)), content
+        return content[0].text
+    return call
+
+
+@pytest.fixture
+def chat(tmp_path):
+    lib = Library(tmp_path / "library")
+    root = lib.root / "test-book"
+    make_work(root / "work", [[para(1, 300)], [para(i, 300) for i in range(1, 4)], [para(4, 300)]])
+    (root / "work" / "book.json").write_text(json.dumps({"title": "t", "conventions": dict(DEFAULT_CONVENTIONS)}),
+                                             encoding="utf-8")
+    (root / "book.json").write_text(json.dumps({"title": "Sefer for the test", "language": "he"}), encoding="utf-8")
+    return caller(mcp_server.build(lib)), lib.get("test-book"), lib
+
+
+def tool_names(server):
+    return {t.name for t in asyncio.run(server.list_tools())}
+
+
+def test_tool_list_local_and_remote(tmp_path):
+    lib = Library(tmp_path / "lib")
+    local, remote = tool_names(mcp_server.build(lib)), tool_names(mcp_server.build(lib, remote=True))
+    new = {"names_and_terms", "set_names_and_terms", "word_list", "set_word", "paragraphs_to_look_at",
+           "paragraph_is_fine", "translate_page_again", "unclear_spots", "set_spot_text", "set_book",
+           "make_outputs", "backup_book"}
+    assert new <= local and new <= remote
+    # a remote caller gets no tool that reads a path on this computer
+    assert local - remote == {"import_book", "replace_page", "add_pages", "restore_backup"}
+    # descriptions stay short enough for chat apps (they cut long ones)
+    for t in asyncio.run(mcp_server.build(lib).list_tools()):
+        assert t.description and len(t.description) < 700, t.name
+    prompts = asyncio.run(mcp_server.build(lib).list_prompts())
+    assert [p.name for p in prompts] == ["translate_a_book"]
+    assert "names_and_terms" in mcp_server.PROMPT and "make_outputs" in mcp_server.GUIDE
+
+
+def test_names_and_terms(chat):
+    call, b, _ = chat
+    got = json.loads(call("names_and_terms", book_id=b.id))
+    assert got["applies"] and got["choices"]["divine_name"]["now"] == "hashem"
+    assert set(got["choices"]["pronunciation"]["can_be"]) == {"sephardi", "ashkenazi"}
+    out = call("set_names_and_terms", book_id=b.id,
+               choices={"divine_name": "G-d", "Pronunciation": "ashkenazi", "house": "Rebbe, not Rabbi", "references": ""})
+    assert out.startswith("Saved.")
+    conv = jobs.book_conventions(b)
+    assert (conv["divine_name"], conv["pronunciation"], conv["house"]) == ("g-d", "ashkenazi", "Rebbe, not Rabbi")
+    assert "references" not in conv and conv["names"] == "hebrew"
+    assert call("set_names_and_terms", book_id=b.id, choices={"names": "x" * 500}).startswith("Not saved")
+    assert jobs.book_conventions(b) == conv
+
+
+def test_word_list(chat):
+    call, b, _ = chat
+    assert json.loads(call("word_list", book_id=b.id))["words"] == 0
+    assert call("set_word", book_id=b.id, source="משה", target="Moshe").startswith("Added")
+    assert call("set_word", book_id=b.id, source="בית המקדש", target="the Temple", note="not Beit HaMikdash")
+    assert call("set_word", book_id=b.id, source="משה", target="Moshe Rabbeinu").startswith("Changed")
+    got = json.loads(call("word_list", book_id=b.id, find="temple"))
+    assert (got["words"], got["shown"]) == (2, 1) and got["list"][0]["source"] == "בית המקדש"
+    assert call("set_word", book_id=b.id, source="משה") == "Removed."
+    assert "not in the word list" in call("set_word", book_id=b.id, source="משה")
+    assert [t["target"] for t in terms.list_terms(b)] == ["the Temple"]
+
+
+def _translate(call, b, text="Translated."):
+    n = 0
+    while True:
+        t = call("get_next_page", book_id=b.id)
+        if t.startswith("All pages"):
+            return n
+        page = t.split("Page ", 1)[1].split(" ", 1)[0]
+        req = json.loads(t.split("USER:\n", 1)[1])
+        ans = {"translations": {pp["id"]: text for pp in req["paragraphs"] if not pp.get("keep")}, "terms": []}
+        assert call("save_page", book_id=b.id, page=page, answer=json.dumps(ans)).startswith("Saved")
+        n += 1
+
+
+def test_look_at_dismiss_and_page_again(chat):
+    call, b, _ = chat
+    assert call("paragraphs_to_look_at", book_id=b.id) == "No paragraphs to look at."
+    assert _translate(call, b, "Short.") >= 3           # far shorter than the original: the free check doubts it
+    rows = json.loads(call("paragraphs_to_look_at", book_id=b.id))
+    stems = sorted(p.stem for p in (b.work / "layout").glob("*.json"))
+    assert rows and rows[0]["page"] == stems[0] and rows[0]["source"] and rows[0]["translation"] == "Short."
+    assert rows[0]["why"] and len(rows) == len(jobs.flag_rows(b))
+    # the page again: its translation is set aside and the page is handed out anew
+    page = rows[0]["page"]
+    assert "set aside" in call("translate_page_again", book_id=b.id, page=page)
+    assert (b.work / "audit" / "earlier" / f"{page}.json").exists()
+    assert f"Page {page}" in call("get_next_page", book_id=b.id)
+    assert _translate(call, b, "Paragraph 1 2 3 4, translated again. " * 12) >= 1
+    assert "translated again." in (b.work / "translations" / f"{page}.json").read_text("utf-8")
+    assert call("translate_page_again", book_id=b.id, page="../x").startswith("No page")
+    left = json.loads(call("paragraphs_to_look_at", book_id=b.id))
+    assert left and all(r["page"] != page for r in left)
+    row = left[-1]
+    assert "Taken off" in call("paragraph_is_fine", book_id=b.id, page=row["page"], paragraph=row["paragraph"])
+    assert "not on the list" in call("paragraph_is_fine", book_id=b.id, page=row["page"], paragraph=row["paragraph"])
+    assert len(json.loads(call("paragraphs_to_look_at", book_id=b.id)) if len(left) > 1 else []) == len(left) - 1
+
+
+def test_set_book_and_backup(chat, tmp_path):
+    from preserved_translations import backup
+    call, b, lib = chat
+    got = json.loads(call("set_book", book_id=b.id))
+    assert got["into"] == "English" and "general" in got["styles"] and "auto" in got["scripts"]
+    assert "No such type" in call("set_book", book_id=b.id, style="nope")
+    got = json.loads(call("set_book", book_id=b.id, notes="Chassidic talks on the parsha", script="rashi"))
+    assert got["notes"].startswith("Chassidic") and b.info["script"] == "rashi" and "desktop app" in got["note"]
+    call("set_word", book_id=b.id, source="משה", target="Moshe")
+    out = call("backup_book", book_id=b.id, pictures=False)
+    zp = out.split("Wrote ", 1)[1]
+    assert backup.is_backup(zp) and str(lib.root / "_backups") in zp
+    assert "already in the library" in call("restore_backup", path=zp)
+    call("set_word", book_id=b.id, source="משה", target="Moses")
+    res = json.loads(call("restore_backup", path=zp, if_exists="replace"))
+    assert res["replaced"] and res["kept_copy"] and terms.list_terms(b)[0]["target"] == "Moshe"
+    assert json.loads(call("restore_backup", path=zp, if_exists="copy"))["book"]["id"] != b.id
+    assert call("restore_backup", path=str(tmp_path / "none.zip")).startswith("Not brought back")
+    assert "Kinds:" in call("make_outputs", book_id=b.id, kinds=["poster"])
+
+
+@needs_tesseract
+def test_walk_from_import_to_facing_pdf(tmp_path, package):
+    """Item 16's walk: a book from import to the facing edition through the tools only."""
+    lib = Library(tmp_path / "lib")
+    call = caller(mcp_server.build(lib))
+    book = json.loads(call("import_book", path=str(package)))
+    first = call("read_pages", book_id=book["id"], pages=1)
+    assert first.startswith("Read 1 of 2 pages; 1 left")
+    assert call("read_pages", book_id=book["id"], pages=1).startswith("No page is left")
+    b = lib.get(book["id"])
+    assert call("unclear_spots", book_id=b.id) == "No unclear spots." or "ocr_read" in call("unclear_spots", book_id=b.id)
+    assert "No such unclear spot" in call("set_spot_text", book_id=b.id, page_key="p001", spot="zz", text="x")
+    assert _translate(call, b, "שלום עולם") == 2
+    made = json.loads(call("make_outputs", book_id=b.id, kinds=["pdf", "facing", "rebuild", "flow", "website"]))
+    assert not made.get("problems"), made
+    from pathlib import Path
+    for kind in ("pdf", "facing", "rebuild", "flow", "website"):
+        assert made["made"][kind] and all(Path(p).exists() for p in made["made"][kind]), kind
+    assert made["made"]["facing"][0].endswith("-facing.pdf")
+    assert any(p.endswith("-flowing.pdf") for p in made["made"]["flow"])
