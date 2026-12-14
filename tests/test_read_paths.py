@@ -20,6 +20,10 @@ def _calls(monkeypatch):
     monkeypatch.setattr(ex, "read_book", read_book)
     monkeypatch.setattr(jobs, "check_pages", lambda book, quiet=False: {})
     monkeypatch.setattr(jobs, "english_reader", lambda: "tesseract")
+    # the books' language is not what these tests are about: without
+    # tesseract (Windows CI) a photo's script cannot be detected
+    monkeypatch.setattr(jobs, "detect_script", lambda book, *a, **k: None)
+    monkeypatch.setattr(jobs, "languages", lambda book: ("Hebrew", "English"))
     return calls
 
 
