@@ -166,6 +166,18 @@ def role_of(lay, para) -> str:
     return label
 
 
+LANGS = ("Hebrew", "Aramaic", "Yiddish", "English")
+
+
+def para_lang(para: dict, src: str) -> str:
+    """The paragraph's own language (the page reader's "lang", found from
+    its words) when it is not the language the translator is told the book
+    is in: "Aramaic" in a Hebrew book, "Hebrew" in a Yiddish one. "" when
+    it is the book's (also for "Aramaic and Hebrew": both are), or not known."""
+    lang = para.get("lang")
+    return lang if lang in LANGS and lang.lower() not in (src or "").lower() else ""
+
+
 MAIN = ""  # stream_key of the main text
 
 
@@ -900,6 +912,9 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             base = {"role": role_of(lay, para), "_stream": stream_key(lay, para)}
             if len(ch) > 1:
                 base["runs_onto_next_page"] = True
+            lang = para_lang(para, src)
+            if lang and kind != "keep":
+                base["lang"] = lang         # a stretch of Aramaic or Yiddish in a Hebrew book: the model is told
             if kind == "keep":
                 items.append({"id": para["id"], **base, "text": text, "keep": True, "_pid": para["id"]})
                 continue

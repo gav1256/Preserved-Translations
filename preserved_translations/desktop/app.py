@@ -886,6 +886,20 @@ class Main(BookMenu, QMainWindow):
         vr.addWidget(self.vflat_lbl, 1)
         vr.addWidget(self.b_vflat)
         self.vflat_row.hide()
+        # the pages read as another language than the book is set to (work/language.json)
+        self.lang_row = QWidget()
+        lr = QHBoxLayout(self.lang_row)
+        lr.setContentsMargins(0, 0, 0, 0)
+        self.lang_lbl = QLabel()
+        self.lang_lbl.setWordWrap(True)
+        self.b_lang_use = QPushButton()
+        self.b_lang_keep = QPushButton()
+        self.b_lang_use.clicked.connect(self.lang_use)
+        self.b_lang_keep.clicked.connect(self.lang_keep)
+        lr.addWidget(self.lang_lbl, 1)
+        lr.addWidget(self.b_lang_use)
+        lr.addWidget(self.b_lang_keep)
+        self.lang_row.hide()
         self.vflat_timer = QTimer(self)
         self.vflat_timer.timeout.connect(self.show_vflat)
         self.vflat_timer.start(20000)
@@ -896,6 +910,7 @@ class Main(BookMenu, QMainWindow):
         rv.addLayout(btns)
         rv.addWidget(self.progress)
         rv.addWidget(self.vflat_row)
+        rv.addWidget(self.lang_row)
         rv.addWidget(self.rescan_box, 1)
         rv.addWidget(self.flags_box, 1)
         rv.addWidget(self.log, 1)
@@ -1071,6 +1086,38 @@ class Main(BookMenu, QMainWindow):
         self.show_rescan(b)
         self.show_flags(b)
         self.show_vflat()
+        self.show_language(b)
+
+    # --- the language the pages read as --------------------------------------------
+    def show_language(self, b):
+        sg = jobs.script_suggestion(b) if b else None
+        self._lang = sg
+        if not sg:
+            self.lang_row.hide()
+            return
+        short = lambda label: label.split(" (")[0]  # noqa: E731
+        self.lang_lbl.setText(f"The pages read as <b>{sg['label']}</b>. This book is set to "
+                              f"{sg['now'] or 'another language'}."
+                              + (" Using it means reading the pages again." if sg["reread"] else ""))
+        self.b_lang_use.setText(f"Use {short(sg['label'])}")
+        self.b_lang_keep.setText(f"Keep {short(sg['now'])}" if sg["now"] else "Keep as it is")
+        for w in (self.b_lang_use, self.b_lang_keep):
+            w.setEnabled(self.thread is None)
+        self.lang_row.show()
+
+    def lang_use(self):
+        sg = getattr(self, "_lang", None)
+        i = self.script.findData(sg["script"]) if sg else -1
+        if i >= 0:
+            self.script.setCurrentIndex(i)      # as if picked by hand: asks about reading again when needed
+            self.say(f"This book is now set to {sg['label']}.")
+            self.show_language(self.book())
+
+    def lang_keep(self):
+        sg, b = getattr(self, "_lang", None), self.book()
+        if sg and b:
+            jobs.decline_script(b, sg["script"])
+            self.show_language(b)
 
     # --- photos sent from vFlat later --------------------------------------------
     def show_vflat(self):

@@ -172,6 +172,16 @@ type the word as printed, or press *It is right*. Only that word changes
 if the page is read again). A word that is right as read keeps the page's
 translation.
 
+**The language, from the pages themselves.** Once a book is read, the reader
+says what it is written in from all its text (`work/language.json`) and what
+each paragraph is in (`lang`). A paragraph in another language than the book
+(a stretch of Aramaic or Yiddish in a Hebrew book) goes to the translator
+with `"lang"`, so its words are read in that language. When the whole book
+reads as something else than it is set to, a book left on *Auto* follows its
+pages if that needs no other OCR models (Hebrew / Aramaic and Hebrew);
+otherwise the window offers it (*Use Yiddish* / *Keep Hebrew*), and says when
+that means reading the pages again.
+
 **One answer for every copy of a misreading.** When you type or pick the text
 of an unclear spot and OCR read other spots letter for letter the same way, in
 type of the same size (a section title or a line printed on many pages), the

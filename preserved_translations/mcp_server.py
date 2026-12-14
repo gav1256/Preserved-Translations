@@ -355,7 +355,9 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         """Change a book's settings; leave a field empty to keep it. target:
         language to translate into. style: translation type id. script: what
         the book is printed in. notes: what the book is, in the person's words
-        (sent with every page). Call with only book_id to see the choices."""
+        (sent with every page). Call with only book_id to see the choices;
+        "pages_read_as" is the script the read pages point to, when it is
+        not the book's: ask the person before setting it."""
         from .scripts import SCRIPTS
         from .styles import STYLES
         b = lib.get(book_id)
@@ -374,6 +376,9 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         info = b.info
         out = {"from": src, "into": tgt, "style": info.get("style") or "general", "script": info.get("script") or "auto",
                "notes": info.get("notes", ""), "styles": list(STYLES), "scripts": ["auto", *SCRIPTS]}
+        sg = jobs.script_suggestion(b)
+        if sg:      # the person decides: tell them, and set script only if they say so
+            out["pages_read_as"] = {"script": sg["script"], "label": sg["label"], "needs_reading_again": sg["reread"]}
         if changes and jobs.ocr_options(b) != old and b.status()["extracted"]:
             out["note"] = ("The pages were read with the models for another script. Reading them again is done "
                            "in the desktop app (pick the script there).")

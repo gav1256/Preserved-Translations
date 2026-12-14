@@ -29,7 +29,12 @@ You receive JSON with:
   do not translate it, it is there so you know what the text around it says;
   "part": "2 of 3": a paragraph too long for one request comes in parts:
   translate only this part, so that it continues the previous part's
-  translation (the last entry of "before") mid-sentence where the source does.
+  translation (the last entry of "before") mid-sentence where the source does;
+  "lang": this paragraph is in another language than most of the book
+  ("Aramaic": the language of the Gemara, Zohar and Targum; "Yiddish":
+  Yiddish in Hebrew letters; "Hebrew"; "English"): read its words in that
+  language, not as look-alike words of the book's main language, and
+  translate it into {tgt} like the rest.
 - "after": the text that comes next (context only).
 
 Rules:

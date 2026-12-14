@@ -103,6 +103,55 @@ def detect_script(book: Book, force: bool = False) -> dict:
     return res
 
 
+SCRIPT_WORDS = 300   # words read before the pages' own language is taken as the book's
+
+
+def script_suggestion(book: Book) -> dict | None:
+    """After the pages are read the page reader tells the book's language
+    from all its text (work/language.json), which is surer than the few
+    sample pages the first guess was made from. When that is not what the
+    book is set to: {"script", "label", "now" (the label it is set to, or
+    ""), "why", "reread": the OCR models differ, so the pages would have to
+    be read again}. None when they agree, too little was read, or the
+    person already said no to this one."""
+    from .scripts import SCRIPTS, chosen
+    try:
+        lj = json.loads((book.work / "language.json").read_text(encoding="utf-8"))
+        sid = lj.get("script") or ""
+        words = sum(int(v) for v in (lj.get("words") or {}).values())
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    info = book.info
+    cur = chosen(info)
+    if sid not in SCRIPTS or (cur and cur.id == sid) or words < SCRIPT_WORDS or info.get("script_declined") == sid:
+        return None
+    new = SCRIPTS[sid]
+    opts = {"hebrew_model": new.hebrew_model, "rashi_mode": new.rashi, "adapt": new.adapt}
+    return {"script": sid, "label": new.label, "now": cur.label if cur else "", "why": lj.get("why", ""),
+            "reread": bool(ocr_options(book)) and ocr_options(book) != opts}
+
+
+def decline_script(book: Book, sid: str) -> None:
+    """The person keeps the book's script: this one is not suggested again."""
+    book.save_info(script_declined=sid)
+
+
+def use_read_language(book: Book) -> dict | None:
+    """A book left on "Auto" follows what its pages read as, when that needs
+    no other OCR models (Hebrew that turns out to be Aramaic and Hebrew, or
+    the other way): only the translator is told another language. Anything
+    else (the person picked the script, or the pages would have to be read
+    again) stays a suggestion for the person. Returns the suggestion taken."""
+    sg = script_suggestion(book)
+    info = book.info
+    if not sg or sg["reread"] or (info.get("script") or "auto") != "auto" or not info.get("script_detected"):
+        return None
+    book.save_info(script_detected=sg["script"], script_why=sg["why"])
+    print(f"the pages read as {sg['label']} (first taken for {sg['now']}); the translator is told so. "
+          "Change it next to the book's title if it is not.", flush=True)
+    return sg
+
+
 def set_aside_reading(book: Book) -> Path | None:
     """Before reading a book again with other models: move what was read
     and translated (layout, flow, translations, rendered pages, requests and
@@ -172,6 +221,7 @@ def extract_book(book: Book, dpi: int | None = None, langs: str = "eng+heb",
     if order_pages(book):
         out = sorted((book.work / "layout").glob("*.json"))
     check_pages(book)
+    use_read_language(book)
     return out
 
 
