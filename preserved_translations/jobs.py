@@ -1053,6 +1053,24 @@ def rebuild_book(book: Book, which: str = "both") -> list[Path]:
     return out
 
 
+def facing_book(book: Book) -> Path:
+    """The facing edition from flow pages (rebuild/flow.py facing_edition):
+    each page of the book as photographed, facing its translation as
+    running text at a reading size; a translation longer than a page goes
+    on over further pages, the original repeated beside each with a line in
+    the margin at the lines it covers. Written next to the book."""
+    import shutil
+
+    from .library import slugify
+    from .rebuild import facing_flow
+    if not book.status()["translated"]:
+        raise RuntimeError("no translated pages yet")
+    rep = facing_flow(book.work, title=book.title, progress=lambda m: print(m, flush=True))
+    dst = book.root / f"{slugify(book.title)}-facing-reading.pdf"
+    shutil.copyfile(rep["pdf"], dst)
+    return dst
+
+
 def website_dir(lib) -> Path:
     """Where the app writes the reading website: beside the books."""
     return lib.root / "_website"

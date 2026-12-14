@@ -544,3 +544,103 @@ def test_tight_translation_gets_the_flowing_edition_by_default(tmp_path):
     assert only["pdf"].name == "flow.pdf" and "docx" not in only and "fit" not in only
     # the book's own text is never flowed
     assert RB.rebuild(work, "original", docx=False, images=False, progress=quiet)["pdf"].name == "book.pdf"
+
+
+# ---- the facing edition from flow pages (flow.facing_edition)
+def _facing_work(tmp_path, long=90):
+    """Two printed pages with their pictures: page 17 has a long paragraph
+    (its translation runs over one page), page 18 is short."""
+    from PIL import Image, ImageDraw
+    work = tmp_path / "w"
+    (work / "translations").mkdir(parents=True)
+    (work / "pages").mkdir()
+    models = []
+    for stem, no in (("001", "17"), ("002", "18")):
+        im = Image.new("RGB", (1000, 1500), "white")
+        d = ImageDraw.Draw(im)
+        items = [_flow_item("n", no, role="pageno", stream="0:h", level=-1, y=20)]
+        if stem == "001":
+            items.append(_flow_item("s0", "פרק", role="heading", y=100))
+            lines = [{"text": "שורה", "bbox": [100, 200 + 40 * i, 900, 230 + 40 * i]} for i in range(24)]
+            items.append(dict(_flow_item("s1", "א", y=200), lines=lines, bbox=[100, 200, 900, 1190]))
+            items.append(_flow_item("s2", "ב", y=1250))
+        else:
+            lines = [{"text": "שורה", "bbox": [100, 100, 900, 130]}]
+            items.append(_flow_item("s1", "ג", y=100))
+            items.append(_flow_item("s2", "ד", y=200))
+        for it in items:
+            for ln in it["lines"]:
+                x0, y0, x1, y1 = ln["bbox"]
+                d.rectangle([x0, y0 + 8, x1, y1 - 8], fill=(40, 40, 40))       # "print"
+        im.save(work / "pages" / f"{stem}.png")
+        models.append((stem, {"size": [1000, 1500], "direction": "rtl", "image": f"{stem}.png", "items": items}))
+    tr1 = {"s0": "Chapter One", "s1": "A long paragraph that goes on and on. " * long,
+           "s2": "The page ends with words that run over"}
+    tr2 = {"s1": "and end on the next page.", "s2": "A new paragraph."}
+    (work / "translations" / "001.json").write_text(json.dumps(tr1), encoding="utf-8")
+    (work / "translations" / "002.json").write_text(json.dumps(tr2), encoding="utf-8")
+    (work / "flow.json").write_text(json.dumps({"links": [["001/ps2", "002/ps1"]]}), encoding="utf-8")
+    return work, models
+
+
+def _blue_rows(page):
+    """Rows of a PDF page's picture that hold the margin line's colour."""
+    import numpy as np
+    pix = page.get_pixmap(dpi=72)
+    a = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)[:, :, :3].astype(int)
+    blue = (a[:, :, 2] > a[:, :, 0] + 50) & (a[:, :, 2] > 130)
+    return np.flatnonzero(blue.sum(1) >= 1)
+
+
+def test_facing_blocks_restart_at_each_printed_page(tmp_path):
+    from preserved_translations.rebuild import flow as FL
+    work, models = _facing_work(tmp_path, long=3)
+    blks, meta = FL.blocks(work, models, per_page=True)
+    kinds = [b["kind"] for b in blks]
+    assert kinds == ["heading", "para", "para", "break", "para", "para"]
+    # the paragraph cut by the page turn stays in two pieces, each on its own page
+    assert " ".join(w for w, _ in blks[2]["words"]).endswith("run over")
+    assert " ".join(w for w, _ in blks[4]["words"]).startswith("and end")
+    assert [b.get("src") for b in blks if b["kind"] != "break"] == [0, 0, 0, 1, 1]
+    assert len(blks[1]["lines"]) == 24 and not any(b["marks"] for b in blks)     # no printed-page marks
+    assert meta["sources"][0]["image"] == "001.png" and meta["sources"][0]["x"] == [0, 1000]
+    # the flowing edition is as it was
+    assert "break" not in [b["kind"] for b in FL.blocks(work, models)[0]]
+
+
+def test_facing_edition_from_flow_pages(tmp_path):
+    import pymupdf
+    from preserved_translations.rebuild import flow as FL
+    work, models = _facing_work(tmp_path)
+    rep = FL.facing_edition(work, models, None, F.FONT_SETS["seforim"], tmp_path / "facing.pdf", title="The Book",
+                            progress=lambda *a: None)
+    doc = pymupdf.open(tmp_path / "facing.pdf")
+    n17 = rep["most_pages_for_one"]
+    assert rep["printed_pages"] == 2 and rep["run_over"] == 1 and n17 >= 2 and rep["openings"] == n17 + 1
+    assert doc.page_count == 2 * rep["openings"] and rep["lines_set_smaller"] == 0
+    # original, translation, original, translation ...: a picture, then text at a reading size
+    for i, page in enumerate(doc):
+        if i % 2 == 0:
+            assert any(im[2] > 500 for im in page.get_images()) and not page.get_text().strip()
+        else:
+            assert not any(im[2] > 500 for im in page.get_images()) and page.get_text().strip()
+    assert doc[1].get_text().lstrip().startswith("Chapter One")
+    assert f"p. 17  (1 / {n17})" in " ".join(doc[1].get_text().split("\n")) or f"(1 / {n17})" in doc[1].get_text()
+    last17 = doc[2 * n17 - 1].get_text()
+    assert "run over" in last17 and "and end on the next page" not in last17      # the run stops with the printed page
+    p18 = doc[2 * n17 + 1].get_text()
+    assert p18.lstrip().startswith("and end on the next page.") and "p. 18" in p18 and "/" not in p18
+    sizes_ = {round(sp["size"], 1) for page in doc for b in page.get_text("dict")["blocks"]
+              for ln in b.get("lines", []) for sp in ln["spans"] if sp["color"] == 0x141414}
+    assert min(sizes_) >= FL.BODY_PT                                              # nothing shrunk to fit
+    # the margin line: on each copy of page 17 beside the lines its facing page translates, going down the page
+    rows = [_blue_rows(doc[2 * j]) for j in range(n17)]
+    assert all(len(r) for r in rows)
+    assert all(rows[j].mean() < rows[j + 1].mean() for j in range(n17 - 1))
+    covered = sum(len(r) for r in rows)
+    assert covered > 0.5 * (1280 - 200) * 648 / 1500                             # most of the page's lines are marked once
+    assert len(_blue_rows(doc[2 * n17])) == 0                                     # one facing page: no line
+    cat = doc.pdf_catalog()
+    assert doc.xref_get_key(cat, "PageLayout")[1] == "/TwoPageLeft"
+    assert "R2L" in doc.xref_get_key(cat, "ViewerPreferences")[1]
+    assert json.loads((tmp_path / "facing.json").read_text(encoding="utf-8"))["openings"] == rep["openings"]

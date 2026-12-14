@@ -297,6 +297,15 @@ the CPU. It is licensed CC BY-NC 4.0: free for non-commercial use, and Dicta
 gives free commercial licences to small businesses on request. `--rashi all`
 reads every Hebrew line with it, `--rashi off` turns it off.
 
+**From flow pages.** `rebuild -o work --facing book-facing.pdf` (in the app:
+Book → *Make facing edition*; in a chat app: `make_outputs` kind
+`facing_flow`) makes the facing edition the other way round: the original
+stays as photographed and the translation beside it is set as running text
+at a reading size (11 pt, the flowing edition's type, footnotes at the foot
+of the page). The run starts anew at each printed page. A translation longer
+than its page goes on over further pages; the original is repeated beside
+each one, with a thin line in the margin at the lines that page translates.
+
 ### Clean rebuild, and the flowing edition of a translation
 
 ```bash

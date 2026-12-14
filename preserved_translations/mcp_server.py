@@ -388,13 +388,15 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
     def make_outputs(book_id: str, kinds: list[str]) -> str:
         """Make editions of a book and return their paths on this computer.
         kinds, any of: "pdf" (translation over the scans, as render_book),
-        "facing" (original facing translation), "rebuild" (the original set on
+        "facing" (original facing translation, set in place), "facing_flow"
+        (each scanned page facing its translation at a reading size; long
+        pages run over, a margin line shows the lines), "rebuild" (the original set on
         clean new pages, PDF + Word), "rebuild_translation" (the translation
         on clean pages), "flow" (the translation as running text at a reading
         size, PDF + Word), "website" (the reading website of the library)."""
         from .library import slugify
         b = lib.get(book_id)
-        known = ("pdf", "facing", "rebuild", "rebuild_translation", "flow", "website")
+        known = ("pdf", "facing", "facing_flow", "rebuild", "rebuild_translation", "flow", "website")
         bad = [k for k in kinds if k not in known]
         if bad or not kinds:
             return f"Unknown kind {bad[0]!r}. " * bool(bad) + "Kinds: " + ", ".join(known)
@@ -417,6 +419,8 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
                     pdf = b.root / f"{slugify(b.title)}-facing.pdf"
                     quiet(to_facing_pdf, pages, pdf, rtl)
                     out[k] = [str(pdf)]
+                elif k == "facing_flow":
+                    out[k] = [str(quiet(jobs.facing_book, b))]
                 elif k in ("rebuild", "rebuild_translation"):
                     if k == "rebuild_translation" and not b.status()["translated"]:
                         raise RuntimeError("no translated pages yet")

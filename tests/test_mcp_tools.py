@@ -160,10 +160,11 @@ def test_walk_from_import_to_facing_pdf(tmp_path, package):
     assert call("unclear_spots", book_id=b.id) == "No unclear spots." or "ocr_read" in call("unclear_spots", book_id=b.id)
     assert "No such unclear spot" in call("set_spot_text", book_id=b.id, page_key="p001", spot="zz", text="x")
     assert _translate(call, b, "שלום עולם") == 2
-    made = json.loads(call("make_outputs", book_id=b.id, kinds=["pdf", "facing", "rebuild", "flow", "website"]))
+    made = json.loads(call("make_outputs", book_id=b.id, kinds=["pdf", "facing", "facing_flow", "rebuild", "flow", "website"]))
     assert not made.get("problems"), made
     from pathlib import Path
-    for kind in ("pdf", "facing", "rebuild", "flow", "website"):
+    for kind in ("pdf", "facing", "facing_flow", "rebuild", "flow", "website"):
         assert made["made"][kind] and all(Path(p).exists() for p in made["made"][kind]), kind
     assert made["made"]["facing"][0].endswith("-facing.pdf")
+    assert made["made"]["facing_flow"][0].endswith("-facing-reading.pdf")
     assert any(p.endswith("-flowing.pdf") for p in made["made"]["flow"])
