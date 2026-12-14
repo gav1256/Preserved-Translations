@@ -290,7 +290,31 @@ def wrap(words, size, width):
     return lines, sp
 
 
+# The lines set on a page are noted here while a recorder is on (see
+# record_lines): the PDFs carry them as an invisible text layer, so the
+# translation can be searched and copied.
+_REC: list | None = None
+_REC_SEG: str | None = None
+
+
+def _note_line(line, x0, x1, y, size):
+    if _REC is not None and line:
+        _REC.append({"seg": _REC_SEG, "box": [round(x0), round(y - 0.75 * size), round(x1), round(y + 0.25 * size)],
+                     "text": " ".join(w for w, *_ in line)})
+
+
+def record_lines(on: bool = True) -> list:
+    """Start (or stop) noting every line drawn by draw_line / draw_line_ltr;
+    returns the list they are added to (the lines noted so far when stopping)."""
+    global _REC, _REC_SEG
+    got = _REC or []
+    _REC, _REC_SEG = ([] if on else None), None
+    return _REC if on else got
+
+
 def draw_line(draw, line, x_right, width, y, size, color, justify, sp):
+    _note_line(line, x_right - (width if justify else sum(ww for _, _, ww in line) + sp * (len(line) - 1)),
+               x_right, y, size)
     # group consecutive LTR tokens (English names, numbers) so they keep their order
     groups = []
     for w, st, ww in line:
@@ -406,6 +430,8 @@ def draw_line_ltr(draw, line, x_left, width, y, size, color, justify, sp):
     """The mirror of draw_line, for English (or any left-to-right) text that may
     quote Hebrew: a run of Hebrew words reads right to left inside the line, and
     only the punctuation at the run's two edges belongs to the English."""
+    _note_line(line, x_left, x_left + (width if justify else sum(ww for _, _, ww in line) + sp * (len(line) - 1)),
+               y, size)
     groups = []
     for w, st, ww in line:
         heb = bool(HEB_LETTER.search(w))
@@ -669,6 +695,9 @@ def typeset(img: Image.Image, seg: dict, color, limit_y: int | None = None,
     seg["_size"] = size  # what it came to, for the facing edition's choice of pages
     seg["_nominal"] = max(8, int(base * k * seg.get("scale", 1.0)))
     pen = ImageDraw.Draw(img) if draw else None
+    if draw and _REC is not None:
+        global _REC_SEG
+        _REC_SEG = seg["id"]
     drawn = []
     for l, last, xl, xr, y in laid:
         width = xr - xl
@@ -830,12 +859,17 @@ def typeset_rotated(img: Image.Image, seg: dict, color, ltr: bool = False):
     natural = sum(ww for _, _, ww in words) + sp * (len(words) - 1)
     pad = size // 2
     layer = Image.new("RGBA", (int(natural) + 2 * pad, int(size * 1.6)), (0, 0, 0, 0))
+    global _REC
+    rec, _REC = _REC, None  # the turned layer has its own coordinates: note the label in its box
+    if rec is not None and words:
+        rec.append({"seg": seg["id"], "box": list(seg["bbox"]), "text": " ".join(w for w, *_ in words)})
     if ltr:
         draw_line_ltr(ImageDraw.Draw(layer), words, pad, natural, int(size * 1.15), size,
                       tuple(color), False, sp)
     else:
         draw_line(ImageDraw.Draw(layer), words, natural + pad, natural, int(size * 1.15), size,
                   tuple(color), False, sp)
+    _REC = rec
     layer = layer.rotate(seg["rotate"], resample=Image.BICUBIC, expand=True)
     x0, y0, x1, y1 = seg["bbox"]
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
@@ -1064,7 +1098,11 @@ def render_page(image: Path, layout: dict, out: Path, ltr: bool | None = None,
         plan = sizes.role_targets(layout, segs, natural, heads, manual, book)
         for s in segs:
             s.pop("_size", None)
-    _set_segments(img, segs, allsegs, opts, obstacles, colors, ltr, plan)
+    record_lines()
+    try:
+        _set_segments(img, segs, allsegs, opts, obstacles, colors, ltr, plan)
+    finally:
+        noted = record_lines(False)
     res = np.array(img)
     res[keep] = rgb[keep]  # handwriting/colour marks back on top
     Image.fromarray(res).save(out, quality=92)
@@ -1077,6 +1115,7 @@ def render_page(image: Path, layout: dict, out: Path, ltr: bool | None = None,
         if sid in plan:  # the size it fitted at alone, and its role's size
             f["alone"], f["role_size"] = (natural or {}).get(sid), plan[sid][0]
     out.with_suffix(".fit.json").write_text(json.dumps(fit), encoding="utf-8")
+    write_page_text(out, img.size, page_text_lines(layout, noted, {s["id"] for s in segs}))
 
 
 def apply_translations(layout: dict, tr: dict):
@@ -1177,6 +1216,192 @@ def render(work: Path, out_dir: Path | None = None, direction: str = "auto") -> 
     return done
 
 
-def to_pdf(images: list[Path], pdf: Path):
+# ---------------------------------------------------------------- text layer
+# The overlay and facing PDFs are page pictures. Each picture has a side file
+# (<name>.text.json: its lines of text with their boxes, in reading order),
+# and the PDF gets those lines as invisible text (text render mode 3), so it
+# can be searched and copied from and a screen reader has something to read.
+#
+# The text is set in a "glyphless" font: every character maps to one empty
+# glyph, so no real font has to be embedded (about 1 KB for the whole book).
+# The font file is Tesseract's pdf.ttf (Apache License 2.0), which exists for
+# exactly this.
+_GLYPHLESS_TTF = (
+    "AAEAAAAKAIAAAwAgT1MvMlbeyJQAAAEoAAAAYGNtYXAACgA0AAABkAAAAB5nbHlmFSJBJAAAAbgAAAAYaGVhZAt48WUAAACsAAAA"
+    "NmhoZWEMAgQCAAAA5AAAACRobXR4BAAAAAAAAYgAAAAIbG9jYQAMAAAAAAGwAAAABm1heHAABAAFAAABCAAAACBuYW1l8usW2gAA"
+    "AdAAAABLcG9zdAABAAEAAAIcAAAAIAABAAAAAQAAsJRxEF8PPPUEBwgAAAAAAM+a/G4AAAAA1MOn8gAAAAAEAAgAAAAAEAACAAAA"
+    "AAAAAAEAAAgA//8AAAQAAAAAAAQAAAEAAAAAAAAAAAAAAAAAAAACAAEAAAACAAQAAQAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAwAA"
+    "AZAABQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUAAQABAAAAAAAAAAAAAAAAAAAAAAAAAAAAR09PRwBAAAAAAAAB//8AAAABAAGA"
+    "AAAAAAAAAAAAAAAAAAABAAAAAAAABAAAAAAAAAIAAQAAAAAAFAADAAAAAAAUAAYACgAAAAAAAAAAAAAAAAAMAAAAAQAAAAAEAAgA"
+    "AAMAADEhESEEAPwACAAAAAADACoAAAADAAAABQAWAAAAAQAAAAAABQALABYAAwABBAkABQAWAAAAVgBlAHIAcwBpAG8AbgAgADEA"
+    "LgAwVmVyc2lvbiAxLjAAAAEAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAA="
+)
+_TOUNICODE = b"""/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /Adobe-Identify-UCS def
+/CMapType 2 def
+1 begincodespacerange
+<0000> <FFFF>
+endcodespacerange
+1 beginbfrange
+<0000> <FFFF> <0000>
+endbfrange
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end
+"""
+_HEB_ANY = re.compile("[\u0590-\u05ff\ufb1d-\ufb4f]")
+# left out of the layer: vowel points and cantillation (not the maqaf), so a word is found by its
+# letters alone, and the direction marks OCR leaves in a line
+_POINTS = re.compile("[\u0591-\u05bd\u05bf-\u05c7\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def page_text_lines(layout: dict, noted: list, typeset_ids: set) -> list[dict]:
+    """A rendered page's lines for its text layer, in reading order: the
+    translation lines as they were set (noted while drawing), and the OCR
+    lines of whatever stayed as it was in the picture."""
+    from .learn import reading_segments
+    by_seg: dict = {}
+    for ln in noted:
+        by_seg.setdefault(ln.get("seg"), []).append({"box": ln["box"], "text": ln["text"]})
+    out, seen = [], set()
+    for sg in reading_segments(layout):
+        seen.add(sg["id"])
+        if sg["id"] in by_seg:
+            out += by_seg[sg["id"]]
+        elif sg["id"] not in typeset_ids and not sg.get("lines_merged_into"):
+            out += [{"box": list(l["bbox"]), "text": l["text"]} for l in sg.get("lines", []) if l.get("text")]
+    for sid, lines in by_seg.items():
+        if sid not in seen:
+            out += lines
+    return out
+
+
+def write_page_text(image: Path, size, lines: list[dict]) -> None:
+    """The side file of a page picture: its text lines (pixel boxes)."""
+    Path(image).with_suffix(".text.json").write_text(
+        json.dumps({"size": list(size), "lines": lines}, ensure_ascii=False), encoding="utf-8")
+
+
+def read_page_text(image: Path) -> dict | None:
+    p = Path(image).with_suffix(".text.json")
+    try:
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+    except (ValueError, OSError):
+        return None
+
+
+def _visual_words(text: str) -> list[tuple[str, bool]]:
+    """A line's words from left to right as they stand on the page, Hebrew
+    words with their letters in that order too: (word, is Hebrew). PDF
+    viewers expect text the way it lies on the page and turn right-to-left
+    runs back into reading order when they search or copy (checked with
+    MuPDF, PDFium and Poppler); text stored in reading order comes out
+    reversed in them."""
+    words = _POINTS.sub("", text).split()
+    groups: list[tuple[bool, list[str]]] = []
+    for w in words:
+        h = bool(_HEB_ANY.search(w))
+        if groups and groups[-1][0] == h:
+            groups[-1][1].append(w)
+        else:
+            groups.append((h, [w]))
+    if rtl_text([text]):
+        groups.reverse()
+    out = []
+    for h, ws in groups:
+        out += [(w[::-1].translate(MIRROR), True) for w in reversed(ws)] if h else [(w, False) for w in ws]
+    return out
+
+
+def _text_ops(lines: list[dict], scale: float, page_h: float) -> bytes:
+    """PDF operators for the invisible text of one page."""
+    ops = ["q BT 3 Tr"]
+    for ln in lines:
+        words = _visual_words(ln.get("text") or "")
+        if not words:
+            continue
+        x0, y0, x1, y1 = (v * scale for v in ln["box"])
+        if x1 - x0 < 1 or y1 - y0 < 1:
+            continue
+        # the space between two words goes with the word it follows in reading
+        # order: after a Latin word, before (to the left of) a Hebrew one
+        toks = [w for w, _ in words]
+        for k in range(len(words) - 1):
+            if not words[k][1]:
+                toks[k] += " "
+            else:
+                toks[k + 1] = " " + toks[k + 1]
+        fs = max(1.0, (y1 - y0) * 0.8)
+        base = page_h - (y1 - 0.25 * (y1 - y0))
+        per = (x1 - x0) / max(1, sum(len(t) for t in toks))  # every glyph is half an em wide
+        pos = 0
+        for t in toks:
+            code = "".join("%04X" % ord(c) for c in t if ord(c) < 0x10000)
+            ops.append(f"{per / (0.5 * fs):.4f} 0 0 1 {x0 + pos * per:.2f} {base:.2f} Tm /PTgl {fs:.2f} Tf <{code}> Tj")
+            pos += len(t)
+    ops.append("ET Q")
+    return "\n".join(ops).encode("ascii")
+
+
+def _glyphless_font(doc) -> int:
+    """Add the glyphless font to the PDF once; its xref."""
+    import base64
+    t0, cid, desc, ff, c2g, tu = (doc.get_new_xref() for _ in range(6))
+    ttf = base64.b64decode(_GLYPHLESS_TTF)
+    for xref, data in ((ff, ttf), (c2g, b"\x00\x01" * 65536), (tu, _TOUNICODE)):
+        doc.update_object(xref, "<<>>")
+        doc.update_stream(xref, data)
+    doc.xref_set_key(ff, "Length1", str(len(ttf)))
+    doc.update_object(desc, "<</Type/FontDescriptor/FontName/GlyphLessFont/Flags 5/FontBBox[0 0 500 1000]"
+                            f"/ItalicAngle 0/Ascent 1000/Descent -1/CapHeight 1000/StemV 80/FontFile2 {ff} 0 R>>")
+    doc.update_object(cid, "<</Type/Font/Subtype/CIDFontType2/BaseFont/GlyphLessFont"
+                           "/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>"
+                           f"/FontDescriptor {desc} 0 R/CIDToGIDMap {c2g} 0 R/DW 500>>")
+    doc.update_object(t0, "<</Type/Font/Subtype/Type0/BaseFont/GlyphLessFont/Encoding/Identity-H"
+                          f"/DescendantFonts[{cid} 0 R]/ToUnicode {tu} 0 R>>")
+    return t0
+
+
+def add_text_layer(doc, page, lines: list[dict], scale: float, font_xref: int | None = None) -> int | None:
+    """Put lines ({"box": pixels, "text"}) on a PDF page as invisible text.
+    scale: PDF points per pixel. Returns the font's xref, to pass in for the
+    next page (one font for the whole file)."""
+    lines = [ln for ln in lines or [] if (ln.get("text") or "").strip()]
+    if not lines:
+        return font_xref
+    if font_xref is None:
+        font_xref = _glyphless_font(doc)
+    page.clean_contents()  # one balanced content stream to add to
+    kind, val = doc.xref_get_key(page.xref, "Resources")
+    if kind == "xref":
+        doc.xref_set_key(int(val.split()[0]), "Font/PTgl", f"{font_xref} 0 R")
+    else:
+        doc.xref_set_key(page.xref, "Resources/Font/PTgl", f"{font_xref} 0 R")
+    old = page.read_contents()
+    xref = page.get_contents()[0]
+    doc.update_stream(xref, old + b"\n" + _text_ops(lines, scale, page.rect.height))
+    return font_xref
+
+
+def to_pdf(images: list[Path], pdf: Path, dpi: int = 150):
+    """The pages as one PDF. Each page has its text as an invisible layer
+    (when the page has a .text.json beside it), so the PDF can be searched."""
     ims = [Image.open(p).convert("RGB") for p in images]
-    ims[0].save(pdf, save_all=True, append_images=ims[1:], resolution=150)
+    ims[0].save(pdf, save_all=True, append_images=ims[1:], resolution=dpi)
+    texts = [read_page_text(p) for p in images]
+    if not any(t and t.get("lines") for t in texts):
+        return
+    import pymupdf
+    doc = pymupdf.open(pdf)
+    font = None
+    for page, im, t in zip(doc, ims, texts):
+        if t and t.get("lines"):
+            # the side file's own size, in case the picture was resized since
+            font = add_text_layer(doc, page, t["lines"], page.rect.width / (t.get("size") or im.size)[0], font)
+    data = doc.tobytes(garbage=3, deflate=True)
+    doc.close()
+    Path(pdf).write_bytes(data)

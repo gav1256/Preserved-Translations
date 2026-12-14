@@ -183,6 +183,16 @@ names the one awaited). Pages already in `work/translations/` are kept.
 
 Steps can be run one at a time: `extract`, `translate`, `render`.
 
+The PDFs (`--pdf`, with or without `--facing`) are page pictures with the
+text under them as an invisible layer, so they can be searched and copied
+from: the translation as it was set, line by line, and in the facing edition
+the text read from each original page. Vowel points are left out of the layer
+(a pointed word is found by its letters). Known limit: in Chrome and Edge, a
+right-to-left book's facing PDF finds single English words but not English
+phrases (their reader turns left-to-right lines round in a document marked
+right-to-left); Hebrew phrases are found there, and readers built on MuPDF
+(SumatraPDF) or Poppler find both. Acrobat has not been checked.
+
 ### Facing-page bilingual edition
 
 ```
