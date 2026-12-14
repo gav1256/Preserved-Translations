@@ -192,9 +192,11 @@ def page_eval(gt: dict, lay: dict, model: dict, page, W: float, H: float) -> dic
         gf = (g.get("font") or "frank").split("_")[0]
         pf, pb = font_class(p["font"])
         ratios.append(p["size_px"] / g["size"])
-        fam_ok += pf == gf or {pf, gf} == {"frank", "david"}
+        # square type is one class: the synthetic pages set pointed verses ("taamey") in Frank Ruehl
+        same = pf == gf or {pf, gf} <= {"frank", "david", "taamey"}
+        fam_ok += same
         d = fam_by.setdefault(gf, [0, 0])
-        d[0] += pf == gf or {pf, gf} == {"frank", "david"}
+        d[0] += same
         d[1] += 1
         bold_ok += pb == (g.get("font") or "").endswith("_b")
     r["pdf_cer"] = e / max(1, n)                 # text layer of the PDF vs truth (OCR + rebuild)

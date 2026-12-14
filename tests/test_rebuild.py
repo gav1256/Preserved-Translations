@@ -204,3 +204,27 @@ def test_schema2_page_number_in_the_head_is_text(tmp_path):
     roles = {i.get("seg"): i["role"] for i in m["items"] if i["type"] == "text"}
     assert roles["s9"] == "pageno" and roles["s1"] == "body" and roles["s0"] == "title"
     assert m["version"] == RB.ANALYSER_VERSION and m["schema"] == 2
+
+
+def test_reader_tag_alone_is_not_rashi_script():
+    def it(role, level, size, tag="DictaRashi", n=4):
+        return {"type": "text", "role": role, "level": level, "size_px": size, "half": 0,
+                "lines": [{"text": "אבג דהו", "ocr": tag}] * n}
+    # a Talmud page: every line was read by the Rashi reader
+    gemara, rashi, head, num = it("body", 0, 14), it("body", 1, 12), it("head", -1, 18, n=1), it("pageno", -1, 18, n=1)
+    A._scripts([gemara, rashi, head, num], 12)
+    assert [t["script"] for t in (gemara, rashi, head, num)] == ["square", "rashi", "square", "square"]
+    fs = F.FONT_SETS["seforim"]
+    assert RB._family("אבג", gemara, fs) == fs["hebrew"] and RB._family("אבג", rashi, fs) == fs["rashi"]
+    # a book printed wholly in Rashi script: no commentary beside the main text
+    main, head = it("body", 0, 14), it("head", -1, 18, n=1)
+    A._scripts([main, head], 14)
+    assert main["script"] == "rashi" and head["script"] == "square"
+    # the layout's own word wins when a stream carries one
+    a, b = dict(it("body", 0, 14), stream_script="rashi"), dict(it("body", 1, 12), stream_script="square")
+    A._scripts([a, b], 12)
+    assert (a["script"], b["script"]) == ("rashi", "square")
+    # square type read by the usual reader stays square
+    c = it("body", 0, 14, tag="")
+    A._scripts([c], 14)
+    assert c["script"] == "square"

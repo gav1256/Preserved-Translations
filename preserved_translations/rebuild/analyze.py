@@ -311,6 +311,7 @@ def analyse(rgb: np.ndarray, layout: dict) -> dict:
     # ---- text lines: real ones become text, the rest artwork
     schema = int(layout.get("schema") or 1)
     levels = {st.get("id"): st.get("level") for st in layout.get("streams") or []}
+    scripts = {st.get("id"): st.get("script") for st in layout.get("streams") or []}
     lone_number = schema >= 2 and not any(s.get("role") == "pageno" for s in segs)
     items, text_boxes = [], []
     for s in segs:
@@ -325,7 +326,8 @@ def analyse(rgb: np.ndarray, layout: dict) -> dict:
                                  "height": l["height"], "ocr": l.get("ocr", "")} for l in good],
                       "text": s.get("text", ""), "stream": s.get("stream"), "para": s.get("para"),
                       "kind": s.get("kind"), "found_by": s.get("found_by"),
-                      "ocr_role": role, "level": levels.get(s.get("stream"))})
+                      "ocr_role": role, "level": levels.get(s.get("stream")),
+                      "stream_script": scripts.get(s.get("stream"))})
         for l in good:
             text_boxes.append(l["bbox"])
 
@@ -609,6 +611,7 @@ def _text_style(items: list[dict], ink: np.ndarray, body: float, W: int, H: int,
         it["bold"] = bool(it["stroke"] > 1.25 * base)
         it["weight"] = 900 if it["stroke"] > 1.75 * base else (700 if it["bold"] else 400)
         it["role"] = _role(it, texts, items, body, H, schema)
+    _scripts(texts, body)
     # the OCR named no page number and several pieces of the head row read
     # as numerals (the ב of "סימן ב"): the page number is the outermost one
     for h, (a, b) in enumerate(halves):
@@ -620,6 +623,44 @@ def _text_style(items: list[dict], ink: np.ndarray, body: float, W: int, H: int,
             for it in nums:
                 if it is not keep and it.get("ocr_role") == "head":
                     it["role"] = "head"
+
+
+def _scripts(texts: list[dict], body: float) -> None:
+    """it["script"]: "rashi" for text printed in Rashi script, else "square".
+
+    A line's `ocr` tag names the reader that won (DictaRashi), not the type
+    on the page: on a Talmud page that reader wins for the Gemara and the
+    running head too. So the tag is only a hint, weighed with where the
+    text stands: the layout's own word when a stream carries `script`;
+    else Rashi script only for commentary (a stream below the main one, a
+    footnote, smaller type) read by the Rashi reader, and never for a
+    running head, page number, heading or title. Main text read by the
+    Rashi reader is Rashi script only on a page with no such commentary
+    (a book printed wholly in Rashi script)."""
+    plain = ("body", "small", "footnote", "caption", "")
+    # a stream is read as one: the reader that won most of its lines
+    votes: dict = {}
+    for it in texts:
+        if it["role"] in plain:
+            v = votes.setdefault(it.get("stream") or id(it), [0, 0])
+            v[0] += sum("rashi" in (l.get("ocr") or "").lower() for l in it["lines"])
+            v[1] += len(it["lines"])
+
+    def tagged(it):
+        v = votes.get(it.get("stream") or id(it))
+        return bool(v) and 2 * v[0] > v[1]
+    main = _main_size(texts, body)
+    comm = [it for it in texts if tagged(it) and it["role"] in plain and it["size_px"] <= 1.05 * main
+            and ((it.get("level") or 0) >= 1 or it["role"] in ("footnote", "small"))]
+    ids = {id(it) for it in comm}
+    for it in texts:
+        given = it.get("stream_script")
+        if given in ("rashi", "square"):
+            it["script"] = given if it["role"] in plain or given == "square" else "square"
+        elif id(it) in ids or (tagged(it) and it["role"] in plain and not comm):
+            it["script"] = "rashi"
+        else:
+            it["script"] = "square"
 
 
 def _lead_bold(ink: np.ndarray, line: dict, rtl: bool) -> int:

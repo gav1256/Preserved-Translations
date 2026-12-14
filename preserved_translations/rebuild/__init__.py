@@ -212,8 +212,10 @@ class Book:
 
 
 def _family(text: str, it: dict, fonts: dict) -> str:
-    kind = "rashi" if any("rashi" in (l.get("ocr") or "").lower() for l in it["lines"]) else ""
-    return F.family_for(text, fonts, kind)
+    """The face of an item's text. Rashi script only where the analyser
+    found the page printed in it (analyze._scripts): the OCR's reader tag
+    alone (DictaRashi) says which reader won, not what the type is."""
+    return F.family_for(text, fonts, "rashi" if it.get("script") == "rashi" else "")
 
 
 def _weight(it: dict, items: list) -> int:
