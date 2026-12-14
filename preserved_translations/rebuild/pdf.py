@@ -7,6 +7,7 @@ lead words."""
 from __future__ import annotations
 
 import html
+import re
 from functools import lru_cache
 
 import pymupdf
@@ -19,6 +20,10 @@ from . import fonts as F
 # words, so a phrase can be searched and copied (hair spaces broke both).
 _SPACER = ('<img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" '
            'style="width:%.1fpt;height:0">')
+# MuPDF writes the fi, fl and ff ligatures of the Latin face into the text layer
+# as other letters ("first" reads "ϥrst": no search finds it, a copy is wrong),
+# so they are not formed
+_LIGATURE = re.compile(r"f(?=[fil])")
 MIN_SPACE = 0.6     # a line too long for its box closes its word spaces up to this much ...
 TIGHT_SPACE = 0.75  # ... and a paragraph's size is chosen so most lines need no more than this
 
@@ -83,7 +88,8 @@ def _body(line: Line, space: float) -> str:
     base = line.base_weight
     parts = []
     for w, wt in line.words:
-        t = html.escape(w)
+        # (an empty element between the letters keeps fi, fl, ff apart)
+        t = _LIGATURE.sub("f<i></i>", html.escape(w))
         if F.face(line.family, wt) != F.face(line.family, base):
             t = f"<span style=\"font-family:'{F.face(line.family, wt)}'\">{t}</span>"
         parts.append(t)

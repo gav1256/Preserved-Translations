@@ -414,3 +414,133 @@ def test_head_pieces_side_by_side_are_one_line():
     assert m["text"] == "הוזח אבגד" and m["lines"][0]["text"] == "הוזח אבגד"      # read from the right
     assert m["bbox"] == [400, 50, 520, 70] and m["weight"] == 700 and m["_tr"] == "First Second"
     assert RB._merge_heads([a, far, num], None) == [a, far, num]
+
+
+# ---- the flowing edition of a translation (rebuild/flow.py)
+def _flow_item(seg, text, role="body", stream="0:0", level=0, para=None, y=100, **kw):
+    return dict({"type": "text", "id": seg, "seg": seg, "role": role, "stream": stream, "level": level,
+                 "para": para or "p" + seg, "text": text, "bbox": [100, y, 900, y + 30], "half": 0, "size_px": 20,
+                 "align": "justify", "lines": [{"text": text, "bbox": [100, y, 900, y + 30]}]}, **kw)
+
+
+def _flow_work(tmp_path):
+    work = tmp_path / "w"
+    (work / "translations").mkdir(parents=True)
+    m1 = {"size": [1000, 1500], "direction": "rtl", "items": [
+        _flow_item("h", "כותרת", role="head", stream="0:h", level=-1, y=20),
+        _flow_item("n", "17", role="pageno", stream="0:h", level=-1, y=20),
+        _flow_item("s0", "פרק", role="heading", y=100),
+        _flow_item("s1", "א", y=200), _flow_item("s2", "ב", y=300, lead_bold=1),
+        _flow_item("f1", "הערה", role="footnote", stream="0:n", level=9, y=1300)]}
+    m2 = {"size": [1000, 1500], "direction": "rtl", "items": [
+        _flow_item("n", "18", role="pageno", stream="0:h", level=-1, y=20),
+        _flow_item("s1", "ג", y=100), _flow_item("s2", "ד", y=200),
+        _flow_item("c1", "פירוש", stream="0:1r", level=1, y=100)]}
+    tr1 = {"h": "The Book", "s0": "Chapter One", "s1": "First paragraph of the **first** page.",
+           "s2": "Opening words that run over the page turn", "f1": "A note on the first page."}
+    tr2 = {"s1": "and end on the next page.", "s2": "A new paragraph.", "c1": "The commentary speaks."}
+    (work / "translations" / "001.json").write_text(json.dumps(tr1), encoding="utf-8")
+    (work / "translations" / "002.json").write_text(json.dumps(tr2), encoding="utf-8")
+    (work / "flow.json").write_text(json.dumps({"links": [["001/ps2", "002/ps1"]]}), encoding="utf-8")
+    return work, [("001", m1), ("002", m2)]
+
+
+def test_flow_blocks_keep_the_books_order_and_note_the_printed_pages(tmp_path):
+    from preserved_translations.rebuild import flow as FL
+    work, models = _flow_work(tmp_path)
+    blks, meta = FL.blocks(work, models)
+    said = [(b["kind"], " ".join(w for w, _ in b["words"])) for b in blks if b["words"]]
+    assert said == [
+        ("heading", "Chapter One"),
+        ("para", "First paragraph of the first page."),
+        # the paragraph cut by the page turn is one paragraph again ...
+        ("para", "Opening words that run over the page turn and end on the next page."),
+        # ... and each page's notes follow its own text, under a label
+        ("label", "Notes, p. 17"), ("note", "A note on the first page."),
+        ("para", "A new paragraph."),
+        ("label", "Notes, p. 18"), ("note", "The commentary speaks.")]
+    head, first, joined = [b for b in blks if b["words"]][:3]
+    assert head["section"] == "Chapter One" and first["first"] and not joined["first"]
+    # the printed page is noted on the first thing set from it; page 18 starts inside the paragraph
+    assert head["marks"] == {0: "17"} and not first["marks"] and joined["marks"] == {8: "18"}
+    assert joined["words"][0][1] == RB.LEAD_WEIGHT and ("first", 700) in first["words"]
+    assert meta["title"] == "The Book" and not meta["rtl"]
+    assert [s["label"] for s in meta["sources"]] == ["17", "18"]
+
+
+def test_flow_page_label():
+    from preserved_translations.rebuild import flow as FL
+    assert FL.page_label([_flow_item("n", "17", role="pageno")], 3) == "17"
+    assert FL.page_label([_flow_item("s", "text")], 3) == "scan 3"
+
+
+def test_flow_pdf_and_docx_are_set_at_a_reading_size(tmp_path):
+    import pymupdf
+    from preserved_translations.rebuild import flow as FL
+    work, models = _flow_work(tmp_path)
+    tp = work / "translations" / "002.json"
+    tr = json.loads(tp.read_text(encoding="utf-8"))
+    tr["s2"] = "A first office paragraph that flows on and on. " * 90      # more than one page of it
+    tp.write_text(json.dumps(tr), encoding="utf-8")
+    res = FL.flow_edition(work, models, None, F.FONT_SETS["seforim"], tmp_path, title="The Book",
+                          progress=lambda *a: None)
+    rep = res["report"]
+    assert rep["pages"] >= 2 and rep["body_pt"] == FL.BODY_PT and rep["lines_set_smaller"] == 0
+    assert rep["starts"] == {"17": 1, "18": 1}
+    assert json.loads((tmp_path / "flow-report.json").read_text(encoding="utf-8"))["pages"] == rep["pages"]
+    doc = pymupdf.open(res["pdf"])
+    x0, y0, x1, y1 = rep["text_block"]
+    body = set()
+    for page in doc:
+        for b in page.get_text("dict")["blocks"]:
+            for ln in b.get("lines", []):
+                for sp in ln["spans"]:
+                    if sp["color"] == 0x141414 and sp["text"].strip():
+                        body.add(round(sp["size"], 1))
+                        assert sp["bbox"][0] >= x0 - 1.5 and sp["bbox"][2] <= x1 + 1.5 and sp["bbox"][3] <= y1 + 6
+    assert min(body) >= FL.NOTE_PT and FL.BODY_PT in body          # nothing is shrunk to fit
+    text = " ".join(p.get_text() for p in doc)
+    assert "[p. 17]" in text and "[p. 18]" in text and "Notes, p. 17" in text
+    assert "**" not in text and "first office" in text            # fi, ff are letters in the text layer
+    assert doc[0].search_for("run over the page turn and end")
+    assert "The Book" in doc[1].get_text() and "Chapter One" in doc[1].get_text()   # running head
+    with zipfile.ZipFile(res["docx"]) as z:
+        xml = z.read("word/document.xml").decode("utf-8")
+        styles = z.read("word/styles.xml").decode("utf-8")
+        assert any(n.endswith(".odttf") for n in z.namelist())
+    assert 'w:pStyle w:val="Heading2"' in xml and 'w:pStyle w:val="Title"' in xml    # the outline
+    for name in ("PT Flow Body", "PT Flow Note", "PT Flow Note Label", "PT Source Page"):
+        assert name in styles
+    assert xml.count('w:rStyle w:val="PTSourcePage"') == 2 and "[p. 18]" in xml
+    assert "<w:bidi" not in xml                                    # an English book runs left to right
+
+
+def test_needs_flow():
+    assert RB.needs_flow({"translated_pages": 10, "tight_pages": 0, "median_body_pt": 7.5})
+    assert RB.needs_flow({"translated_pages": 10, "tight_pages": 2, "median_body_pt": 9.5})
+    assert not RB.needs_flow({"translated_pages": 10, "tight_pages": 1, "median_body_pt": 9.5})
+    assert not RB.needs_flow({"translated_pages": 0, "tight_pages": 0, "median_body_pt": None})
+
+
+def test_tight_translation_gets_the_flowing_edition_by_default(tmp_path):
+    import pymupdf
+    work = make_work(tmp_path)
+    quiet = lambda *a: None  # noqa: E731
+    out = RB.rebuild(work, "translation", images=False, progress=quiet)
+    assert "flow" not in out and out["pdf"].name == "book.pdf"       # it fits: the page's layout is the result
+    tp = work / "translations" / "001.json"
+    tr = json.loads(tp.read_text(encoding="utf-8"))
+    tr["s1"] = "A much longer translation of the same paragraph. " * 40
+    tp.write_text(json.dumps(tr), encoding="utf-8")
+    out = RB.rebuild(work, "translation", images=False, progress=quiet)
+    assert out["pdf"].name == "flow.pdf" and out["docx"].name == "flow.docx"
+    assert out["layout_pdf"].name == "book.pdf" and out["layout_pdf"].exists() and out["layout_docx"].exists()
+    assert out["flow"]["body_pt"] == 11.0 and out["fit"]["tight_pages"] == 1
+    assert "longer translation" in pymupdf.open(out["pdf"])[0].get_text()
+    # asked for by name: only the one or the other
+    keep = RB.rebuild(work, "translation", images=False, progress=quiet, flow=False)
+    assert keep["pdf"].name == "book.pdf" and "flow" not in keep and "layout_pdf" not in keep
+    only = RB.rebuild(work, "translation", docx=False, progress=quiet, flow=True)
+    assert only["pdf"].name == "flow.pdf" and "docx" not in only and "fit" not in only
+    # the book's own text is never flowed
+    assert RB.rebuild(work, "original", docx=False, images=False, progress=quiet)["pdf"].name == "book.pdf"

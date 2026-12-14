@@ -728,18 +728,34 @@ def _pdf_housekeeping(doc, numbers: list, rtl: bool, title: str | None, hebrew: 
 
 def rebuild(work: Path, text: str = "original", pdf: bool = True, docx: bool = True,
             images: bool = True, font_set: str = "seforim", trim: str = "auto", progress=print,
-            title: str | None = None) -> dict:
+            title: str | None = None, flow: bool | str = "auto") -> dict:
     """Set the whole book on fresh pages. text: "original" (the OCR text in
     its own language) or "translation" (pages without a translation keep
     their own text). Returns {"pdf": path, "docx": path, "images": [...]};
     for a translation also "fit": the summary of clean/translation/fit.json
-    (pages whose translation had to be set too small to read, or ran over)."""
+    (pages whose translation had to be set too small to read, or ran over).
+
+    flow (translation only; see flow.py): False keeps the printed page's
+    layout, page for page. True writes only the flowing edition
+    (clean/translation/flow.pdf, flow.docx): the translation at a reading
+    size with its own page breaks. "auto" (the default) sets the pages in
+    their layout and, if that came out too tight to read (needs_flow), the
+    flowing edition as well; "pdf" and "docx" are then the flowing files,
+    "layout_pdf" and "layout_docx" the page-for-page ones, "flow" the
+    flowing edition's report."""
     import pymupdf
     work = Path(work)
     models = page_models(work, progress)
     if not models:
         raise RuntimeError("nothing to rebuild: read the pages first")
     lib = _art(work, models)
+    if text == "translation" and flow is True:
+        from .flow import flow_edition
+        out = work / "clean" / text
+        out.mkdir(parents=True, exist_ok=True)
+        fl = flow_edition(work, models, lib, F.FONT_SETS.get(font_set, F.FONT_SETS["seforim"]), out, pdf, docx,
+                          trim, title, progress=progress)
+        return {"trim": fl["report"]["trim"], "flow": fl["report"], **{k: fl[k] for k in ("pdf", "docx") if k in fl}}
     book = Book(models, font_set, trim)
     out = work / "clean" / text
     out.mkdir(parents=True, exist_ok=True)
@@ -798,4 +814,27 @@ def rebuild(work: Path, text: str = "original", pdf: bool = True, docx: bool = T
                      f"(text under {READABLE_PT:g} pt, smallest {sm['smallest_body_pt']:g} pt"
                      + (f"; {sm['overflow_paragraphs']} paragraphs run over their room" if sm["overflow_paragraphs"] else "")
                      + f"): {', '.join(sm['tight'][:8])}{' ...' if len(sm['tight']) > 8 else ''}. See {fp}")
+        if flow == "auto" and needs_flow(sm) and (pdf or docx):
+            from .flow import flow_edition
+            progress("the translation does not fit the printed pages at a readable size: "
+                     "writing the flowing edition as well (flow.pdf, flow.docx)")
+            fl = flow_edition(work, models, lib, book.fonts, out, pdf, docx, "auto", title, progress=progress)
+            for k in ("pdf", "docx"):
+                if k in fl:
+                    if k in res:
+                        res["layout_" + k] = res[k]
+                    res[k] = fl[k]
+            res["flow"] = fl["report"]
     return res
+
+
+def needs_flow(summary: dict) -> bool:
+    """Is a translation set page for page too tight to be the edition a
+    reader is given? Yes if the usual page's text is under READABLE_PT, or
+    more than a tenth of the translated pages are tight (under READABLE_PT,
+    or text that ran over its room)."""
+    n = summary.get("translated_pages") or 0
+    if not n:
+        return False
+    med = summary.get("median_body_pt")
+    return (med is not None and med < READABLE_PT) or summary.get("tight_pages", 0) > 0.1 * n
