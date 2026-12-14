@@ -47,3 +47,59 @@ What the main numbers mean (1.0 is best unless said):
 Known limits: `baseline_err_em` is biased (truth boxes include descenders); a running head in pieces
 comes back from the PDF as one line, which costs `pdf_line_recall`; the synthetic pages have no frames,
 drop caps, contents pages or footnote markers.
+
+## eval_translation.py: a score for the translation
+
+Passages that have a published English translation go through the app's own translate path
+(`translate.translate()`: the same prompt, translation type, glossary, chunking, retries and free check)
+with the provider you choose, and what comes back is scored. Use it before and after a change to
+`prompt.py`, `styles/`, `translate.py` or the choice of model.
+
+The repository holds no text: `tools/translation_eval/refs.json` names the passages (Sefaria refs in
+seven genres: Chumash with Rashi, Mishnah, Gemara, Midrash, halacha, mussar and Chassidut, responsa),
+`manifest.json` records the version, licence, size and a hash of each. Texts, translations and the
+judge's answers are kept in `~/.cache/preserved-translations/translation-eval` (`--cache`).
+
+1. Fetch the passages once (160 of them; only versions under a free licence: public domain, CC0,
+   CC-BY, CC-BY-SA, CC-BY-NC; the first Sefaria segments of each ref, 150 to 1500 Hebrew letters):
+
+       python tools/eval_translation.py fetch
+
+2. Translate, score, and have a model judge (the key of the provider in the environment, as for the app):
+
+       python tools/eval_translation.py run --provider gemini --model gemini-pro-latest \
+           --per-genre 5 --judge --jobs 5 --max-requests 40 --max-judge-requests 40 --out /tmp/tr-eval/base
+
+   `--style shiurim`, `--glossary PACK`, `--chunk-chars N`, `--edit-pass`, `--audit-pass` are the app's
+   own switches. `--noise 0.03` sends the text as a scan might be read (no vowel points, 3% of the letters
+   swapped for a look-alike, lost, or a word broken); `--strip-points` only takes the points off.
+   `--profile model` lets the app ask for the book profile itself (one more request per passage; the
+   default gives title and genre from Sefaria). A translation is kept per configuration and passage
+   and a judge's answer per request, so a second run costs only what changed; `--fresh` asks again.
+   `OUT/summary.json` has numbers and refs only; `OUT/results.json` also holds the texts and the
+   judge's error list: keep OUT outside the repository.
+
+3. Does the judge see errors? Plant one known error in each translation of a judged run (a sentence
+   dropped, a number changed, a ruling or negation flipped) and count what it finds:
+
+       python tools/eval_translation.py calibrate --from /tmp/tr-eval/base --n 12
+
+4. Two runs side by side: `python tools/eval_translation.py compare /tmp/tr-eval/base /tmp/tr-eval/new`
+
+| number | meaning (1.0 or 100 is best unless said) |
+|---|---|
+| `det` | 0-100, mean of the free checks below that apply |
+| `ids`, `len ok` | paragraphs that came back; paragraphs inside `check.py`'s length band |
+| `len` | English letters per Hebrew letter (about 1.3 to 2.2 for a close translation) |
+| `cites`, `ref nums` | bracketed source references kept; their chapter, verse and daf numbers found as digits |
+| `nums`, `no heb` | digits of the source kept; paragraphs with no Hebrew letters left in the English |
+| `gloss` | fixed glossary terms (type + packs) rendered as fixed |
+| `consistency` | recurring names and terms (a probe list) written one way across the passages |
+| `refs added` | references the translation gives that the source does not (count per passage, not scored) |
+| `chrF`, `chrF++` | closeness to the published translation: a trend line only (some published versions are elucidated and two to four times as long) |
+| `mqm`, `err/1000w` | the judge: 100 less weighted errors per 100 source words; weighted errors per 1000 source words (minor 1, major 5, critical 10) |
+| `overall` | mean of `det`, `mqm` (when judged) and `consistency` |
+
+Known limits: each passage is its own little book, so `consistency` measures the prompt's conventions,
+not the book glossary; a judge of the same model family as the translator is lenient with it (use
+another family when you have its key); `ref nums` reads Hebrew numerals by rule and can miss.

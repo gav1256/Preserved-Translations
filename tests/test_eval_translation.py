@@ -1,0 +1,230 @@
+"""The translation score (tools/eval_translation.py) with made-up text and
+fake models: no network, no book text."""
+import argparse
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+from preserved_translations import translate as T
+
+_spec = importlib.util.spec_from_file_location(
+    "eval_translation", Path(__file__).resolve().parent.parent / "tools" / "eval_translation.py")
+E = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(E)
+
+HE = ["אמר רבי עקיבא שלשה דברים הם שנאמר (שמות כ, ג) לא יהיה לך אלהים אחרים על פני ועוד נאמר (ברכות דף י\"ב) כל האומר",
+      "ועוד אמר משה לישראל שמרו את השבת כי היא קדושה לכם ומי שאינו שומר אותה חייב מיתה בשנת 1840 נדפס הספר הזה"]
+EN = ["Rabbi Akiva said: there are three things, as it is said (Exodus 20:3), You shall have no other gods before Me. "
+      "It is also said (Berakhot 12a) that whoever says this is praised.",
+      "Moses also said to Israel: keep the Sabbath, for it is holy to you. Whoever does not keep it is liable to death. "
+      "This book was printed in 1840."]
+
+
+def passage(ref="Test 1", genre="mishnah"):
+    return {"ref": ref, "title": "Test", "categories": ["Mishnah"], "genre": genre, "he": list(HE), "en": list(EN),
+            "he_version": "v", "he_licence": "CC0", "en_version": "w", "en_licence": "CC-BY"}
+
+
+def test_chrf():
+    assert E.chrf("the cat sat", "the cat sat") == pytest.approx(100)
+    assert E.chrf("", "the cat sat") == 0
+    near, far = E.chrf("the cat sat down", "the cat sat"), E.chrf("a dog ran off", "the cat sat")
+    assert 50 < near < 100 and far < 30
+    assert 50 < E.chrf("the cat sat down", "the cat sat", word_order=2) < 100 and E.chrf("x y", "x y", word_order=2) > 99
+
+
+def test_hebrew_numerals_and_citations():
+    assert [E.gematria(x) for x in ("א", "י״ב", "קכ\"ג", "ט\"ו", "שלום", "אב")] == [1, 12, 123, 15, None, None]
+    assert E.citations("נאמר (שמות כ, ג) ועוד (ברכות דף י\"ב) וגם (עיין שם) וכן (פירוש אחר)") == [[20, 3], [12]]
+    assert E.citations("(תהלים קי״ט, ק״ה)") == [[119, 105]]
+
+
+def test_clean_and_licence():
+    assert E.clean('a<sup class="x">1</sup><i class="footnote">note</i> <b>b</b>&nbsp;c') == "a b c"
+    assert E.licence_ok("CC-BY-NC") and E.licence_ok("Public Domain")
+    assert not E.licence_ok("Copyright: JPS") and not E.licence_ok(None)
+
+
+def test_paragraph_scores():
+    good = E.score_paragraph(HE[0], EN[0])
+    assert good["returned"] and good["length_ok"] and good["no_hebrew_left"]
+    assert (good["citations"], good["citations_kept"]) == (2, 2)
+    assert (good["ref_numbers"], good["ref_numbers_kept"]) == (3, 3)
+    bad = E.score_paragraph(HE[0], "Rabbi Akiva said three things, as it is said in Exodus. שנאמר לא יהיה")
+    assert bad["citations_kept"] == 0 and bad["ref_numbers_kept"] == 0 and not bad["no_hebrew_left"]
+    assert not E.score_paragraph(HE[0], "Short.")["length_ok"]
+    n = E.score_paragraph(HE[1], "It was printed in 1841.")
+    assert (n["numbers"], n["numbers_kept"]) == (1, 0)
+    assert not E.score_paragraph(HE[0], "")["returned"]
+    added = E.score_paragraph("ונאמר לא תרצח ועוד", "It is said, \"You shall not murder\" (Exodus 20:13), and so on.")
+    assert (added["refs_src"], added["refs_out"]) == (0, 1) and good["refs_out"] == 2
+
+
+def test_glossary_and_consistency():
+    fixed = [{"source": "שבת", "target": "Shabbos"}, {"source": "משה", "target": "Moshe (Rabbeinu)"}]
+    assert E.glossary_hits(fixed, HE[1], "Moshe told them to keep Shabbos") == (2, 2, [])
+    assert E.glossary_hits(fixed, HE[1], EN[1]) == (2, 0, ["משה", "שבת"])
+    a = {"source": [HE[1]], "translation": [EN[1]], "terms": [{"source": "קדושה", "target": "holiness"}]}
+    b = {"source": [HE[1]], "translation": ["Moshe told Yisrael to keep Shabbos."],
+         "terms": [{"source": "קדושה", "target": "sanctity"}]}
+    c = E.consistency([a, a, b])
+    assert c["probe_words"] == 3 and c["probe_consistency"] == pytest.approx(6 / 9, abs=1e-3)
+    assert set(c["mixed"]) == {"משה", "שבת", "ישראל"} and c["own_terms_two_renderings"] == ["קדושה"]
+    assert E.consistency([a, a])["probe_consistency"] == 1
+
+
+def test_ocr_noise_is_repeatable_and_light():
+    a, b = E.ocr_noise("שָׁלוֹם " + HE[0], 0.05, "k"), E.ocr_noise("שָׁלוֹם " + HE[0], 0.05, "k")
+    assert a == b != HE[0] and "ָ" not in a
+    assert E.ocr_noise(HE[0], 0.0, "k") == HE[0]
+    assert abs(len(a) - len(HE[0]) - 5) < 0.15 * len(HE[0])
+
+
+def test_fetch_passage_takes_a_free_version_and_pairs_segments():
+    calls = []
+
+    def get(url):
+        calls.append(url)
+        if "all" not in url:  # the primary English version is not free to use
+            return {"indexTitle": "Book", "categories": ["Mishnah"], "versions": [
+                {"language": "he", "license": "Public Domain", "versionTitle": "H", "text": [HE[0], HE[1], ""]},
+                {"language": "en", "license": "Copyright: X", "versionTitle": "C", "text": ["x", "y", "z"]}]}
+        return {"versions": [
+            {"language": "en", "license": "Copyright: X", "versionTitle": "C", "text": ["x", "y", "z"]},
+            {"language": "en", "license": "CC-BY", "versionTitle": "Free", "text": [EN[0] + "<sup>1</sup>", EN[1], "z"]}]}
+    p = E.fetch_passage("Book 1", get)
+    assert len(calls) == 2 and p["en_version"] == "Free" and p["he_version"] == "H"
+    assert p["he"] == HE and p["en"] == [EN[0], EN[1]] and p["title"] == "Book"
+    only = {"versions": [{"language": "he", "license": "CC0", "text": HE}]}
+    assert E.fetch_passage("Book 2", lambda url: only) is None
+
+
+class FakeModel:
+    """Answers translation requests from a table by source text."""
+
+    def __init__(self, table):
+        self.table, self.calls = table, []
+
+    def complete(self, system, user):
+        req = json.loads(user)
+        self.calls.append(req)
+        return json.dumps({"translations": {p["id"]: self.table[p["text"]] for p in req["paragraphs"]},
+                           "terms": [{"source": "שבת", "target": "Sabbath"}]})
+
+
+def args(tmp_path, **kw):
+    base = dict(cache=str(tmp_path / "cache"), manifest=str(tmp_path / "manifest.json"), provider="fake", model="m1",
+                style="general", glossary=None, chunk_chars=None, edit_pass=False, audit_pass=False, src="Hebrew",
+                profile="given", noise=0.0, strip_points=False, per_genre=None, genres="", limit=None, judge=False,
+                judge_provider="fakejudge", judge_model=None, judge_no_reference=False, fresh_judge=False,
+                max_requests=None, max_judge_requests=None, fresh=False, jobs=1, out=str(tmp_path / "out"))
+    base.update(kw)
+    return argparse.Namespace(**base)
+
+
+def put_passages(tmp_path, passages):
+    rows = []
+    for p in passages:
+        E.write_json(tmp_path / "cache" / "passages" / (E.sha(p["ref"]) + ".json"), p)
+        rows.append({"ref": p["ref"], "genre": p["genre"], "hash": E.passage_hash(p)})
+    E.write_json(tmp_path / "manifest.json", {"passages": rows})
+
+
+class FakeJudge:
+    """Reports an omission when a paragraph is much shorter than the source
+    and an accuracy error when 1840 is not in the second paragraph."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def complete(self, system, user):
+        self.calls += 1
+        assert "MQM" in system
+        errs = []
+        for p in json.loads(user)["paragraphs"]:
+            if len(p["translation"]) < len(p["source"]):
+                errs.append({"id": p["id"], "category": "omission", "severity": "major", "source": "", "translation": "",
+                             "why": "a sentence is missing"})
+            if "1840" in p["source"] and "1840" not in p["translation"]:
+                errs.append({"id": p["id"], "category": "accuracy", "severity": "critical", "source": "1840",
+                             "translation": "", "why": "wrong year"})
+        return json.dumps({"errors": errs + [{"id": "p1", "category": "taste", "severity": "minor"}]})
+
+
+def test_run_goes_through_the_real_translate_path_and_keeps_results(tmp_path, monkeypatch, capsys):
+    put_passages(tmp_path, [passage("Test 1", "mishnah"), passage("Other 2", "gemara")])
+    model, judge = FakeModel(dict(zip(HE, EN))), FakeJudge()
+    monkeypatch.setattr(T, "get_provider", lambda name, **kw: model)
+    monkeypatch.setattr(E, "judge_provider", lambda a: judge)
+    a = args(tmp_path, judge=True)
+    assert E.cmd_run(a) == 0
+    assert T.get_provider("x") is model  # the wrapper is taken off again
+    # the app's own request: its system prompt's payload, the given profile, both paragraphs in one chunk
+    assert len(model.calls) == 2 and [p["id"] for p in model.calls[0]["paragraphs"]] == ["p1", "p2"]
+    assert model.calls[0]["book"]["title"] == "Test"
+    s = json.loads((tmp_path / "out" / "summary.json").read_text(encoding="utf-8"))
+    assert set(s["summary"]) == {"mishnah", "gemara", "ALL"} and s["requests"] == {"translate": 2, "judge": 2}
+    al = s["summary"]["ALL"]
+    assert al["chrf"] == pytest.approx(100) and al["det_score"] == 100 and al["mqm"] == 100 and al["overall"] == 100
+    assert "Rabbi Akiva" not in json.dumps(s)  # numbers and refs only
+    assert "| ALL |" in capsys.readouterr().out
+    # a second run costs nothing: translations and judge answers are kept
+    assert E.cmd_run(a) == 0 and len(model.calls) == 2 and judge.calls == 2
+    # another model is another configuration
+    assert E.cmd_run(args(tmp_path, model="m2", max_requests=1)) == 0 and len(model.calls) == 3
+    s2 = json.loads((tmp_path / "out" / "summary.json").read_text(encoding="utf-8"))
+    assert s2["stopped"] and len(s2["passages"]) == 1  # the request limit stopped it after one passage
+
+
+def test_bad_translation_scores_lower_and_judge_is_scored(tmp_path, monkeypatch):
+    put_passages(tmp_path, [passage()])
+    bad = {HE[0]: "Rabbi Akiva said three things.", HE[1]: "Moses told Israel to keep the Sabbath; it was printed in 1841 "
+           "and whoever does not keep it is liable to death, for it is holy to you all."}
+    monkeypatch.setattr(T, "get_provider", lambda name, **kw: FakeModel(bad))
+    monkeypatch.setattr(E, "judge_provider", lambda a: FakeJudge())
+    assert E.cmd_run(args(tmp_path, judge=True)) == 0
+    s = json.loads((tmp_path / "out" / "summary.json").read_text(encoding="utf-8"))
+    row = s["passages"][0]
+    assert row["citations_kept"] == 0 and row["numbers_kept"] == 0 and row["chrf"] < 60
+    words = sum(len(x.split()) for x in HE)
+    assert row["mqm"] == pytest.approx(100 * (1 - 15 / words), abs=0.01)  # major 5 + critical 10; "taste" is dropped
+    assert s["summary"]["ALL"]["det_score"] < 80
+    out = tmp_path / "cmp"
+    E.write_json(out / "summary.json", s)
+    assert E.cmd_compare(argparse.Namespace(a=str(tmp_path / "out"), b=str(out))) == 0
+
+
+def test_seeded_errors_and_calibration(tmp_path, monkeypatch, capsys):
+    text = ["First he said one thing. Then the sages answered him that it is permitted on that day. And so it was.",
+            "There were 12 of them."]
+    om, info = E.seed_error(text, "omission", "s")
+    assert info["kind"] == "omission" and "sages answered" in info["was"] and "sages" not in om[0] and om[1] == text[1]
+    nu, info = E.seed_error(text, "number", "s")
+    assert info["id"] == "p2" and info["was"] == "12" and nu[1] != text[1]
+    fl, info = E.seed_error(text, "flip", "s")
+    assert "forbidden" in fl[0] and info["was"] == "permitted"
+    assert E.seed_error(["No place for it."], "number", "s") is None
+    seed = {"id": "p1", "kind": "omission", "was": "x", "now": ""}
+    err = {"id": "p1", "category": "omission", "severity": "major", "source": "", "translation": "", "why": ""}
+    assert E.caught(seed, [], [err]) and not E.caught(seed, [err], [err]) and E.caught(seed, [err], [err, err])
+    assert not E.caught(dict(seed, id="p2"), [], [err])
+    num = {"id": "p1", "kind": "number", "was": "12", "now": "15"}
+    assert E.caught(num, [], [dict(err, category="accuracy", translation="15 of them")])
+
+    put_passages(tmp_path, [passage()])
+    monkeypatch.setattr(T, "get_provider", lambda name, **kw: FakeModel(dict(zip(HE, EN))))
+    judge = FakeJudge()
+    monkeypatch.setattr(E, "judge_provider", lambda a: judge)
+    assert E.cmd_run(args(tmp_path, judge=True)) == 0
+    a = args(tmp_path, from_run=str(tmp_path / "out"), n=3)
+    assert E.cmd_calibrate(a) == 0
+    cal = json.loads((tmp_path / "out" / "calibration.json").read_text(encoding="utf-8"))
+    assert cal["cases"] == 1 and cal["recall"] == 1.0 and cal["detail"][0]["penalty_after"] > 0
+
+
+def test_choose_spreads_over_books():
+    ps = [dict(passage(f"A {i}"), title="A") for i in range(3)] + [dict(passage("B 1"), title="B")]
+    assert [p["ref"] for p in E.choose(ps, 2)] == ["A 0", "B 1"]
+    assert len(E.choose(ps, None)) == 4 and E.choose(ps, 2, {"gemara"}) == []
