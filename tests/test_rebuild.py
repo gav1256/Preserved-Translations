@@ -228,3 +228,53 @@ def test_reader_tag_alone_is_not_rashi_script():
     c = it("body", 0, 14, tag="")
     A._scripts([c], 14)
     assert c["script"] == "square"
+
+
+# ---- the Word file: faces, sizes, page numbers, direction
+def test_printed_number_formats():
+    pytest.importorskip("sefer_ocr")
+    from preserved_translations.rebuild import docx_out as DX
+    assert DX.printed_number("17") == (17, "decimal", False)
+    assert DX.printed_number("יב") == (12, "hebrew1", False)
+    assert DX.printed_number("ב.") == (2, "hebrew1", True)
+    assert DX.printed_number("שלום") is None
+    assert DX.style_key({"script": "rashi"}, "body") == "commentary"
+    assert DX.style_key({"script": "rashi"}, "head") == "head" and DX.style_key({}, "body") == "body"
+
+
+def _docx_parts(path):
+    with zipfile.ZipFile(path) as z:
+        return z.read("word/document.xml").decode("utf-8"), z.read("word/styles.xml").decode("utf-8"), z.namelist()
+
+
+def test_docx_numbers_direction_and_rashi_face(tmp_path):
+    import re
+    pytest.importorskip("sefer_ocr")
+    work = make_work(tmp_path)
+    lp = work / "layout" / "001.json"
+    lay = json.loads(lp.read_text(encoding="utf-8"))
+    lay["schema"] = 2
+    lay["streams"] = [{"id": "0:0", "level": 0, "paragraphs": []}, {"id": "0:1", "level": 1, "paragraphs": []}]
+    for sg in lay["segments"]:
+        if sg["id"] == "s2":            # the left column is a commentary, read by the Rashi reader
+            sg["stream"] = "0:1"
+            for l in sg["lines"]:
+                l["ocr"] = "DictaRashi"
+    lp.write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    out = RB.rebuild(work, "original", pdf=False, images=False, progress=lambda *a: None)
+    xml, styles, names = _docx_parts(out["docx"])
+    # the book's page יב is page 12, counted in Hebrew letters
+    assert re.search(r'<w:pgNumType[^>]*w:start="12"', xml) and re.search(r'<w:pgNumType[^>]*w:fmt="hebrew1"', xml)
+    assert "<w:bidi/>" in re.search(r"<w:sectPr.*?</w:sectPr>", xml, flags=re.S).group(0)
+    assert "PT Commentary" in styles and "Noto Rashi Hebrew" in styles
+    assert '<w:pStyle w:val="PTCommentary"/>' in xml
+    # the heading is larger than the text (each style at its own size)
+    size = {n: int(v) for n, v in re.findall(r'<w:style [^>]*w:styleId="(PT\w+)".*?<w:sz w:val="(\d+)"', styles, flags=re.S)}
+    assert size["PTTitle"] > size["PTBody"]
+
+    # an English translation runs left to right, and counts in digits
+    out = RB.rebuild(work, "translation", pdf=False, images=False, progress=lambda *a: None)
+    xml, styles, names = _docx_parts(out["docx"])
+    for sect in re.findall(r"<w:sectPr.*?</w:sectPr>", xml, flags=re.S):
+        assert "<w:bidi/>" not in sect
+    assert re.search(r'<w:pgNumType[^>]*w:start="12"', xml) and 'w:fmt="hebrew1"' not in xml

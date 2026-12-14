@@ -304,7 +304,7 @@ def docx_eval(path: Path, gts: list[dict]) -> dict:
     extra = {"sect_bidi": len(re.findall(r"<w:sectPr(?:(?!</w:sectPr>).)*<w:bidi/>", xml, flags=re.S)),
              "page_start": int(start.group(1)) if start else None, "page_fmt": fmt.group(1) if fmt else None,
              "gt_first_pageno": gt_no,
-             "rashi_face": "Rashi" in xml or "Rashi" in styles,
+             "rashi_face": "Rashi" in xml or 'w:val="PTCommentary"' in xml,
              "paragraph_styles": sorted(set(re.findall(r'<w:pStyle w:val="([^"]+)"', xml))),
              "distinct_sizes": len(set(re.findall(r'<w:sz w:val="(\d+)"', xml + styles)))}
     return {**extra, "docx_paragraphs": len(texts), "gt_paragraphs": len(truth),
@@ -443,6 +443,9 @@ def run(syn: Path, out: Path, books: list[str], pages: int, translation: bool, f
             fake_translation(work)
             tr = rebuild(work, "translation", progress=lambda *_: None)
             r["translation"] = body_pt(work / "clean" / "translation" / "book.pdf")
+            if tr.get("docx"):
+                dx = docx_eval(tr["docx"], [])
+                r["translation"].update({"docx_sect_bidi": dx["sect_bidi"], "docx_page_fmt": dx["page_fmt"]})
             fit = work / "clean" / "translation" / "fit.json"
             if fit.exists():
                 r["translation"]["fit"] = json.loads(fit.read_text(encoding="utf-8")).get("summary")
@@ -460,9 +463,9 @@ def run(syn: Path, out: Path, books: list[str], pages: int, translation: bool, f
     for k in ("title", "lang", "r2l", "page_labels"):
         print(f"pdf {k:20s} " + " ".join(f"{str(res[n]['pdf'].get(k))[:14]:>14s}" for n in names))
     if translation:
-        for k in ("dominant_pt", "under_8pt"):
-            print(f"translation {k:12s} " + " ".join(f"{str(round(v, 3) if v is not None else v):>14s}"
-                                                      for v in (res[n]["translation"][k] for n in names)))
+        for k in ("dominant_pt", "under_8pt", "docx_sect_bidi", "docx_page_fmt", "tight_pages"):
+            vs = [res[n]["translation"].get(k, (res[n]["translation"].get("fit") or {}).get(k)) for n in names]
+            print(f"translation {k:12s} " + " ".join(f"{str(round(v, 3) if isinstance(v, float) else v):>14s}" for v in vs))
     (out / "summary.json").write_text(json.dumps(
         {n: {"mean": r["mean"], "pdf": r["pdf"], "docx": r.get("docx"), "translation": r.get("translation")}
          for n, r in res.items()}, ensure_ascii=False, indent=1), encoding="utf-8")
