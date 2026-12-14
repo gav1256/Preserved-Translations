@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 
 from .library import Book
@@ -308,6 +309,7 @@ def check_pages(book: Book, quiet: bool = False) -> dict:
     numbers, blurred, glare, cut off, badly read): work/rescan.json, and
     its summary printed. Items the person chose to skip are left out."""
     from sefer_ocr import rescan
+    restore_fixes(book)
     report = rescan.check(book.work, upload_names=book.upload_names())
     skip = set(book.info.get("rescan_skipped") or [])
     report["rescan"] = [e for e in report["rescan"] if item_id(e) not in skip]
@@ -354,6 +356,10 @@ UNREADABLE = "UNREADABLE"
 def spot_prompt(src: str) -> str:
     return (f"This is a small piece of a scanned page of a {src} book. Transcribe exactly the printed text "
             "you see, line by line joined with spaces, keeping vowel points and punctuation as printed. "
+            "Transcribe exactly as printed: do not correct spelling, and never replace a word with a more "
+            "likely one. Copy misprints, unusual spellings, rare, Aramaic and Yiddish words and words you "
+            "do not know letter for letter. Keep abbreviations as printed, with their geresh (\u05f3) and "
+            "gershayim (\u05f4); do not expand them. "
             "Do not translate, explain or guess at text that is cut off. Reply with the text only. If you "
             f"cannot read it with confidence, reply only {UNREADABLE}.")
 
@@ -381,7 +387,7 @@ def read_spots_with_ai(book: Book, backend: str, **kw) -> dict:
             print(f"AI could not read the spot on image {e['where']['image']}: {err}", flush=True)
             continue
         if text and UNREADABLE not in text:
-            rescan.set_text(book.work, e["where"]["key"], e["seg"], text, "ai")
+            set_spot_text(book, e["where"]["key"], e["seg"], text, "ai")
             print(f"AI read the spot on image {e['where']['image']}: {text[:80]}", flush=True)
             n += 1
     rep = check_pages(book, quiet=True)
@@ -416,12 +422,149 @@ def read_initials_with_ai(book: Book, backend: str, **kw) -> dict:
     return {"asked": asked, "changed": changed}
 
 
-def fix_spot(book: Book, entry: dict, text: str, how: str) -> None:
-    """The person typed the text of an unclear spot (how='typed'), or sent a
-    close-up photo of it that we read (how='photo')."""
+def history_path(work: Path) -> Path:
+    return Path(work) / "rescan" / "history.jsonl"
+
+
+def _page_stamp(book: Book, key: str) -> list[int]:
+    """Size and time of a page's image: a fix is put back only on the photo
+    it was made on, not on a new photo of the page."""
+    try:
+        st = (book.work / "pages" / f"{key}.png").stat()
+        return [st.st_size, st.st_mtime_ns]
+    except OSError:
+        return []
+
+
+def set_spot_text(book: Book, key: str, seg_id: str, text: str, how: str) -> None:
+    """Put the settled text of a spot into its box (sefer_ocr.rescan.set_text:
+    the box gets fixed_by, the page is translated again) and note it in
+    work/rescan/history.jsonl (when, where, what OCR read, the text, how), so
+    that restore_fixes can put it back if the page is read again or a pass
+    over the book rebuilds the box from its lines."""
     from sefer_ocr import rescan
-    rescan.set_text(book.work, entry["where"]["key"], entry["seg"], text, how)
+    lp = book.work / "layout" / f"{key}.json"
+    sg = next((x for x in json.loads(lp.read_text(encoding="utf-8"))["segments"] if x.get("id") == seg_id), None)
+    rescan.set_text(book.work, key, seg_id, text, how)      # KeyError: no such box
+    note = {"when": time.strftime("%Y-%m-%dT%H:%M:%S"), "key": key, "seg": seg_id, "bbox": sg.get("bbox"),
+            "old": sg.get("ocr_text", sg.get("text", "")), "new": " ".join(text.split()), "how": how,
+            "page": _page_stamp(book, key)}
+    hp = history_path(book.work)
+    hp.parent.mkdir(parents=True, exist_ok=True)
+    with hp.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(note, ensure_ascii=False) + "\n")
+
+
+def _overlap(a: list, b: list) -> float:
+    """Shared area of two boxes over the area of both together."""
+    w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0:
+        return 0.0
+    both = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - w * h
+    return w * h / both if both > 0 else 0.0
+
+
+def restore_fixes(book: Book) -> int:
+    """Put back spots that were settled (typed by the person, read from a
+    close-up, or settled by other readers) and then lost: the page was read
+    again (the reader tuned to the book reads every page a second time), or
+    a pass over the whole book rebuilt the box's text from its lines. The
+    last fix noted for each box in work/rescan/history.jsonl is put back
+    when the page's photo is still the one it was made on and a box is still
+    in that place. A page photographed again is left as it now reads.
+    Returns the number of boxes put back."""
+    from sefer_ocr import rescan
+    try:
+        lines = history_path(book.work).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return 0
+    last: dict[tuple, dict] = {}
+    for ln in lines:
+        try:
+            h = json.loads(ln)
+            last[(h["key"], tuple(h["bbox"]))] = h
+        except (ValueError, KeyError, TypeError):
+            continue
+    n = 0
+    for h in last.values():
+        lp = book.work / "layout" / f"{h['key']}.json"
+        if not h.get("page") or h["page"] != _page_stamp(book, h["key"]) or not lp.exists():
+            continue
+        try:
+            segs = json.loads(lp.read_text(encoding="utf-8")).get("segments", [])
+        except ValueError:
+            continue
+        best = max((x for x in segs if x.get("id") and x.get("bbox")),
+                   key=lambda x: (_overlap(x["bbox"], h["bbox"]), x.get("id") == h["seg"]), default=None)
+        if best is None or _overlap(best["bbox"], h["bbox"]) < 0.5:
+            continue
+        if best.get("fixed_by") and best.get("text") == h["new"]:
+            continue                                  # still there
+        rescan.set_text(book.work, h["key"], best["id"], h["new"], h["how"])
+        n += 1
+    if n:
+        print(f"{n} spots settled before were put back after the pages were read again", flush=True)
+    return n
+
+
+def _spot_shape(book: Book, entry: dict, cache: dict) -> tuple[str, float] | None:
+    """(role, line height) of an unclear spot's box."""
+    key = entry["where"]["key"]
+    if key not in cache:
+        try:
+            cache[key] = json.loads((book.work / "layout" / f"{key}.json").read_text(encoding="utf-8"))["segments"]
+        except (OSError, ValueError, KeyError):
+            cache[key] = []
+    sg = next((x for x in cache[key] if x.get("id") == entry["seg"]), None)
+    if sg is None:
+        return None
+    hs = sorted(float(l.get("height") or 0) for l in sg.get("lines", []) if l.get("height"))
+    return (sg.get("role") or sg.get("kind") or "", hs[len(hs) // 2] if hs else 0.0)
+
+
+def same_misreads(book: Book, entry: dict, report: dict | None = None) -> list[dict]:
+    """The other unclear spots of the book that OCR read letter for letter as
+    it read this one, in type of the same size (line height within 15%) and
+    the same kind of box: a section title or a running line printed on many
+    pages is misread the same way each time, so one answer settles them all.
+    Spots already settled are not among them."""
+    ocr = " ".join((entry.get("ocr") or "").split())
+    if len(ocr) < 4:
+        return []
+    cache: dict = {}
+    mine = _spot_shape(book, entry, cache)
+    out = []
+    for e in (report or rescan_report(book)).get("rescan", []):
+        if e.get("action") != "unclear" or (e["where"]["key"], e["seg"]) == (entry["where"]["key"], entry["seg"]) \
+                or " ".join((e.get("ocr") or "").split()) != ocr:
+            continue
+        other = _spot_shape(book, e, cache)
+        if not mine or not other or mine[0] != other[0]:
+            continue
+        if mine[1] and other[1] and abs(mine[1] - other[1]) > 0.15 * max(mine[1], other[1]):
+            continue
+        out.append(e)
+    return out
+
+
+def fix_spot(book: Book, entry: dict, text: str, how: str, also: list[dict] | None = None) -> list[dict]:
+    """The person typed the text of an unclear spot (how='typed'), picked a
+    reader's suggestion ('picked'), or sent a close-up photo of it that we
+    read (how='photo'). also: other spots OCR misread in just the same way
+    (same_misreads) that get the same text; their fixed_by names the spot
+    the text came from ("typed, as on p012 s3"). Returns the spots in `also`
+    that were given the text."""
+    set_spot_text(book, entry["where"]["key"], entry["seg"], text, how)
+    done = []
+    for e in also or []:
+        try:
+            set_spot_text(book, e["where"]["key"], e["seg"], text,
+                          f"{how}, as on {entry['where']['key']} {entry['seg']}")
+        except (KeyError, OSError, ValueError):
+            continue
+        done.append(e)
     check_pages(book, quiet=True)
+    return done
 
 
 def read_photo_text(photo: Path, book: Book) -> str:

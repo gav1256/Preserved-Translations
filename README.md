@@ -140,6 +140,29 @@ the table, with the readings offered as suggestions to pick from
 (`work/rescan/suggestions.json`). Only the crop of a spot is ever sent. On
 Pninei Simcha our own close-up reading alone settled 40 of 76 spots.
 
+**The AI model may not correct the print.** A vision model tends to write the
+likely word where the page has an abbreviation, a rare, Aramaic or Yiddish
+word, or a misprint, and the word it writes is a real word, so the word list
+cannot tell. Its reading is therefore used by itself only when the readers
+that only read (Dicta, Google, our OCR close up) bear it out: one of them read
+the same line, and every word of the AI's reading was read the same, letter
+for letter, by one of them or by the page's own OCR. It also counts as the
+second reader for another reader's text only when it read just the same
+words. Anything else it reads is a suggestion for you to pick or correct. The
+prompt tells it to copy the print as it is, spelling, abbreviations, geresh
+and gershayim included.
+
+**One answer for every copy of a misreading.** When you type or pick the text
+of an unclear spot and OCR read other spots letter for letter the same way, in
+type of the same size (a section title or a line printed on many pages), the
+app asks whether to put the text there too (`fixed_by: "typed, as on p012
+s3"`). Every settled spot is noted in `work/rescan/history.jsonl` (when,
+where, what OCR read, the text, how). If the page is later read again (the
+reader tuned to the book reads each page a second time) or a pass over the
+whole book rebuilds the box from its lines, the next check of the pages puts
+the text back, as long as the photo is still the one the fix was made on; a
+page photographed again is read afresh.
+
 **The same page twice.** An exact copy of a photo already in the book (the
 same picture saved again) is left out at import and when adding pages. Another
 photo of a page already in the book is read, then used as a second reading:

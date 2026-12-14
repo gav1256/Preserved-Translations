@@ -1214,8 +1214,20 @@ class Main(QMainWindow):
             + (f", {e['where']['printed']}" if e['where'].get('printed') else "")
             + ": type or correct the text exactly as printed.", start)
         if ok and text.strip():
-            jobs.fix_spot(self.book(), e, text, how)
-            self.say(f"Saved the text of the spot on image {e['where']['image']}; that page will be "
+            same = jobs.same_misreads(self.book(), e)
+            if same:
+                where = ", ".join(str(x["where"]["image"]) for x in same[:12]) + ("…" if len(same) > 12 else "")
+                if QMessageBox.question(
+                        self, "Text of this spot",
+                        f"OCR read {len(same)} other spot{'s' if len(same) > 1 else ''} in just the same way "
+                        f"(“{e.get('ocr', '')[:50]}”, on image{'s' if len(same) > 1 else ''} {where}), in type "
+                        "of the same size. Put this text there too?") != QMessageBox.Yes:
+                    same = []
+            same = jobs.fix_spot(self.book(), e, text, how, also=same)
+            self.say(f"Saved the text of the spot on image {e['where']['image']}"
+                     + (f" and of {len(same)} more read the same way" if same else "")
+                     + "; those pages will be translated again." if same else
+                     f"Saved the text of the spot on image {e['where']['image']}; that page will be "
                      "translated again.")
             self.show_rescan(self.book())
 
