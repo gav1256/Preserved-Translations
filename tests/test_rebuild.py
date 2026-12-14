@@ -278,3 +278,38 @@ def test_docx_numbers_direction_and_rashi_face(tmp_path):
     for sect in re.findall(r"<w:sectPr.*?</w:sectPr>", xml, flags=re.S):
         assert "<w:bidi/>" not in sect
     assert re.search(r'<w:pgNumType[^>]*w:start="12"', xml) and 'w:fmt="hebrew1"' not in xml
+
+
+# ---- fit report of a translated rebuild
+def test_fit_report_marks_tight_pages():
+    rows = [{"seg": "s1", "role": "body", "factor": 0.6, "pt": 5.0, "overflow": True, "chars": 900},
+            {"seg": "s2", "role": "heading", "factor": 1.0, "pt": 14.0, "overflow": False, "chars": 20}]
+    ok = [{"seg": "s1", "role": "body", "factor": 0.95, "pt": 10.5, "overflow": False, "chars": 500}]
+    rep = RB.fit_report([("p1", rows), ("p2", ok), ("p3", [])])
+    assert rep["pages"]["p1"]["tight"] and rep["pages"]["p1"]["body_pt"] == 5.0 and rep["pages"]["p1"]["overflow"] == 1
+    assert not rep["pages"]["p2"]["tight"] and not rep["pages"]["p3"]["tight"]
+    sm = rep["summary"]
+    assert sm["tight_pages"] == 1 and sm["tight"] == ["p1"] and sm["translated_pages"] == 2
+    assert sm["smallest_body_pt"] == 5.0 and sm["readable_pt"] == RB.READABLE_PT
+
+
+def test_translation_writes_fit_json_and_warns(tmp_path):
+    work = make_work(tmp_path)
+    said = []
+    out = RB.rebuild(work, "translation", docx=False, images=False, progress=said.append)
+    fp = work / "clean" / "translation" / "fit.json"
+    rep = json.loads(fp.read_text(encoding="utf-8"))
+    assert out["fit"]["path"] == fp and rep["summary"]["pages"] == 1
+    assert {p["seg"] for p in rep["pages"]["001"]["paragraphs"]} >= {"s1", "s2"}
+    assert not any(m.startswith("warning") for m in said)
+    # four times the text cannot be read in the same room: said aloud, and in the report
+    tp = work / "translations" / "001.json"
+    tr = json.loads(tp.read_text(encoding="utf-8"))
+    tr["s1"] = "A much longer translation of the same paragraph. " * 40
+    tp.write_text(json.dumps(tr), encoding="utf-8")
+    said.clear()
+    out = RB.rebuild(work, "translation", docx=False, images=False, progress=said.append)
+    assert out["fit"]["tight_pages"] == 1 and out["fit"]["smallest_body_pt"] < RB.READABLE_PT
+    assert any(m.startswith("warning") and "too tight" in m for m in said)
+    # the book's own text has no fit to report
+    assert "fit" not in RB.rebuild(work, "original", docx=False, images=False, progress=lambda *a: None)

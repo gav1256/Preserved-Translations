@@ -28,6 +28,7 @@ OUT_DPI = 150
 COLOR = (0.08, 0.08, 0.08)
 BODY_WEIGHT = 500   # seforim print their text dark: the medium face matches them
 LEAD_WEIGHT = 900   # the bold first word of a paragraph is set heavy in seforim
+READABLE_PT = 8.0   # a translation set smaller than this is too tight to read
 
 
 def _translations(work: Path, stem: str) -> dict:
@@ -319,11 +320,12 @@ def _frames(it, s, ox, oy, limit_pt, page_cols, rtl_page, texts=(), m=None) -> l
 
 
 def _set_translation(page, it, text: str, book: Book, s, ox, oy, size_pt, frames: list,
-                     shrinks=SHRINKS, draw: bool = True) -> float:
+                     shrinks=SHRINKS, draw: bool = True, fit: dict | None = None) -> float:
     """A translation set anew in the item's place: same column, size and
     leading as the original, smaller only if it must be to fit in its
     frames (each ends above the next text below it). With draw=False,
-    returns the size factor it needs."""
+    returns the size factor it needs. fit: filled with how it came out
+    (factor, pt, overflow: it runs past its room even at the smallest size)."""
     from .pdf import Line, break_lines, draw_line
     rtl = F.is_rtl(text)
     fam = _family(text, it, book.fonts)
@@ -367,6 +369,9 @@ def _set_translation(page, it, text: str, book: Book, s, ox, oy, size_pt, frames
             fits = False
         if fits or shrink == shrinks[-1]:
             break
+    if fit is not None:
+        fit.update({"factor": round(shrink, 3), "pt": round(font_pt * shrink, 2), "overflow": not fits,
+                    "chars": len(text)})
     if not draw:
         return shrink
     fpt = font_pt * shrink
@@ -482,7 +487,9 @@ def _limit_below(it, texts, m, s, oy, book) -> float:
     return oy + (lim - 0.3 * m["body_px"]) * s
 
 
-def set_page(page, m: dict, half: int, book: Book, lib: D.ArtLibrary, tr: dict | None) -> None:
+def set_page(page, m: dict, half: int, book: Book, lib: D.ArtLibrary, tr: dict | None) -> list:
+    """Set one printed page. Returns the fit of each translated paragraph:
+    [{seg, role, factor, pt, overflow, chars}] (empty for the book's own text)."""
     import pymupdf
     s, ox, oy = book.transform(m, half)
     items = [it for it in m["items"] if it.get("half", _half_of(m, it)) == half]
@@ -507,7 +514,7 @@ def set_page(page, m: dict, half: int, book: Book, lib: D.ArtLibrary, tr: dict |
     texts = [it for it in items if it["type"] == "text"]
     cols = _page_columns(texts)
     rtl_page = m.get("direction", "rtl") == "rtl"
-    plan = []
+    plan, fits = [], []
     for it in texts:
         it["_w"] = _weight(it, texts)
         size_pt = D.snap(it["size_px"] * s, book.sizes.get(it["role"], [])) * book.k
@@ -538,7 +545,41 @@ def set_page(page, m: dict, half: int, book: Book, lib: D.ArtLibrary, tr: dict |
         k = least.get(it["role"], need) if it["role"] in ("body", "footnote", "small") else need
         k = min(k, need) if len(fr) > 1 else k
         rest = tuple(x for x in SHRINKS if x <= k + 1e-6) or (k,)
-        _set_translation(page, it, t, book, s, ox, oy, size_pt, fr, shrinks=rest)
+        row = {"seg": it.get("seg"), "role": it["role"]}
+        _set_translation(page, it, t, book, s, ox, oy, size_pt, fr, shrinks=rest, fit=row)
+        fits.append(row)
+    return fits
+
+
+def fit_report(pages: list[tuple[str, list]]) -> dict:
+    """How the translation fitted, page by page: the size most of each
+    page's running text came out at (by letters), paragraphs that still
+    ran over, and which pages are too tight to read (under READABLE_PT,
+    or text cut off). {"pages": {name: {...}}, "summary": {...}}."""
+    out: dict = {}
+    for name, rows in pages:
+        body = sorted((r["pt"], r["chars"]) for r in rows if r["role"] in ("body", "small", "footnote")) or \
+            sorted((r["pt"], r["chars"]) for r in rows)
+        pt = None
+        if body:
+            half, run = sum(n for _, n in body) / 2, 0
+            for v, n in body:
+                run += n
+                if run >= half:
+                    pt = v
+                    break
+        over = sum(1 for r in rows if r["overflow"])
+        out[name] = {"body_pt": pt, "min_pt": min((r["pt"] for r in rows), default=None),
+                     "min_factor": min((r["factor"] for r in rows), default=None), "overflow": over,
+                     "tight": bool(rows) and (over > 0 or (pt is not None and pt < READABLE_PT)),
+                     "paragraphs": [{k: r[k] for k in ("seg", "role", "factor", "pt", "overflow")} for r in rows]}
+    tight = [n for n, p in out.items() if p["tight"]]
+    pts = [p["body_pt"] for p in out.values() if p["body_pt"] is not None]
+    return {"pages": out,
+            "summary": {"pages": len(out), "translated_pages": len(pts), "tight_pages": len(tight), "tight": tight,
+                        "overflow_paragraphs": sum(p["overflow"] for p in out.values()),
+                        "smallest_body_pt": min(pts) if pts else None,
+                        "median_body_pt": float(np.median(pts)) if pts else None, "readable_pt": READABLE_PT}}
 
 
 def _half_of(m, it) -> int:
@@ -554,7 +595,9 @@ def rebuild(work: Path, text: str = "original", pdf: bool = True, docx: bool = T
             images: bool = True, font_set: str = "seforim", trim: str = "auto", progress=print) -> dict:
     """Set the whole book on fresh pages. text: "original" (the OCR text in
     its own language) or "translation" (pages without a translation keep
-    their own text). Returns {"pdf": path, "docx": path, "images": [...]}."""
+    their own text). Returns {"pdf": path, "docx": path, "images": [...]};
+    for a translation also "fit": the summary of clean/translation/fit.json
+    (pages whose translation had to be set too small to read, or ran over)."""
     import pymupdf
     work = Path(work)
     models = page_models(work, progress)
@@ -565,7 +608,7 @@ def rebuild(work: Path, text: str = "original", pdf: bool = True, docx: bool = T
     out = work / "clean" / text
     out.mkdir(parents=True, exist_ok=True)
     doc = pymupdf.open()
-    names = []
+    names, fitted = [], []
     for stem, m in models:
         tr = _translations(work, stem) if text == "translation" else None
         halves = D.page_halves(m)
@@ -575,8 +618,9 @@ def rebuild(work: Path, text: str = "original", pdf: bool = True, docx: bool = T
             order.reverse()
         for h in order:
             page = doc.new_page(width=book.W, height=book.H)
-            set_page(page, m, h, book, lib, tr)
+            rows = set_page(page, m, h, book, lib, tr)
             names.append(stem if len(halves) == 1 else f"{stem}_{'LR'[h] if len(halves) == 2 else h}")
+            fitted.append((names[-1], rows))
         progress(f"set {stem}")
     res: dict = {"trim": book.trim_name}
     if pdf:
@@ -600,4 +644,15 @@ def rebuild(work: Path, text: str = "original", pdf: bool = True, docx: bool = T
         res["docx"] = write_docx(models, book, lib, out / "book.docx",
                                  {stem: _translations(work, stem) for stem, _ in models} if text == "translation" else None)
     (out / "pages.json").write_text(json.dumps(names), encoding="utf-8")
+    if text == "translation":
+        rep = fit_report(fitted)
+        fp = out / "fit.json"
+        fp.write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
+        sm = rep["summary"]
+        res["fit"] = dict(sm, path=fp)
+        if sm["tight_pages"]:
+            progress(f"warning: {sm['tight_pages']} of {sm['translated_pages']} translated pages are too tight to read "
+                     f"(text under {READABLE_PT:g} pt, smallest {sm['smallest_body_pt']:g} pt"
+                     + (f"; {sm['overflow_paragraphs']} paragraphs run over their room" if sm["overflow_paragraphs"] else "")
+                     + f"): {', '.join(sm['tight'][:8])}{' ...' if len(sm['tight']) > 8 else ''}. See {fp}")
     return res
