@@ -1,0 +1,491 @@
+[
+ {
+  "name": "gershayim ascii query",
+  "words": [
+   "אמר",
+   "רש\"י",
+   "ז\"ל",
+   "כתב",
+   "הרמב\"ם",
+   "בשם",
+   "רש\"י"
+  ],
+  "query": "רש\"י",
+  "hits": [
+   [
+    1,
+    1
+   ],
+   [
+    6,
+    6
+   ]
+  ]
+ },
+ {
+  "name": "gershayim hebrew mark query",
+  "words": [
+   "אמר",
+   "רש\"י",
+   "ז\"ל",
+   "כתב",
+   "הרמב\"ם",
+   "בשם",
+   "רש\"י"
+  ],
+  "query": "רש״י",
+  "hits": [
+   [
+    1,
+    1
+   ],
+   [
+    6,
+    6
+   ]
+  ]
+ },
+ {
+  "name": "no mark query",
+  "words": [
+   "אמר",
+   "רש\"י",
+   "ז\"ל",
+   "כתב",
+   "הרמב\"ם",
+   "בשם",
+   "רש\"י"
+  ],
+  "query": "רשי",
+  "hits": [
+   [
+    1,
+    1
+   ],
+   [
+    6,
+    6
+   ]
+  ]
+ },
+ {
+  "name": "page has hebrew gershayim",
+  "words": [
+   "אמר",
+   "רש״י",
+   "ז״ל"
+  ],
+  "query": "רש\"י",
+  "hits": [
+   [
+    1,
+    1
+   ]
+  ]
+ },
+ {
+  "name": "page has no mark",
+  "words": [
+   "אמר",
+   "רשי",
+   "זל"
+  ],
+  "query": "רש״י",
+  "hits": [
+   [
+    1,
+    1
+   ]
+  ]
+ },
+ {
+  "name": "curly quotes",
+  "words": [
+   "אמר",
+   "רש”י"
+  ],
+  "query": "רש\"י",
+  "hits": [
+   [
+    1,
+    1
+   ]
+  ]
+ },
+ {
+  "name": "rambam with prefix and final mem",
+  "words": [
+   "אמר",
+   "רש\"י",
+   "ז\"ל",
+   "כתב",
+   "הרמב\"ם",
+   "בשם",
+   "רש\"י"
+  ],
+  "query": "הרמב\"ם",
+  "hits": [
+   [
+    4,
+    4
+   ]
+  ]
+ },
+ {
+  "name": "rambam without prefix",
+  "words": [
+   "כתב",
+   "הרמב\"ם"
+  ],
+  "query": "רמב״ם",
+  "hits": [
+   [
+    1,
+    1
+   ]
+  ]
+ },
+ {
+  "name": "final letter typed plain",
+  "words": [
+   "כתב",
+   "הרמב\"ם"
+  ],
+  "query": "רמב\"מ",
+  "hits": [
+   [
+    1,
+    1
+   ]
+  ]
+ },
+ {
+  "name": "zal",
+  "words": [
+   "אמר",
+   "רש\"י",
+   "ז\"ל",
+   "כתב"
+  ],
+  "query": "ז\"ל",
+  "hits": [
+   [
+    2,
+    2
+   ]
+  ]
+ },
+ {
+  "name": "geresh",
+  "words": [
+   "אמר",
+   "ר׳",
+   "יוחנן",
+   "וגו'",
+   "שם"
+  ],
+  "query": "ר' יוחנן",
+  "hits": [
+   [
+    1,
+    2
+   ]
+  ]
+ },
+ {
+  "name": "geresh word",
+  "words": [
+   "אמר",
+   "ר׳",
+   "יוחנן",
+   "וגו'",
+   "שם"
+  ],
+  "query": "וגו׳",
+  "hits": [
+   [
+    3,
+    3
+   ]
+  ]
+ },
+ {
+  "name": "phrase with abbreviation",
+  "words": [
+   "אמר",
+   "רש\"י",
+   "ז\"ל",
+   "כתב"
+  ],
+  "query": "רש\"י ז\"ל",
+  "hits": [
+   [
+    1,
+    2
+   ]
+  ]
+ },
+ {
+  "name": "phrase, marks left out",
+  "words": [
+   "אמר",
+   "רש\"י",
+   "ז\"ל",
+   "כתב"
+  ],
+  "query": "אמר רשי זל",
+  "hits": [
+   [
+    0,
+    2
+   ]
+  ]
+ },
+ {
+  "name": "vowel points ignored",
+  "words": [
+   "הַמִּקְדָּשׁ"
+  ],
+  "query": "מקדש",
+  "hits": [
+   [
+    0,
+    0
+   ]
+  ]
+ },
+ {
+  "name": "vowel points in query",
+  "words": [
+   "בראשית",
+   "ברא"
+  ],
+  "query": "בְּרֵאשִׁית",
+  "hits": [
+   [
+    0,
+    0
+   ]
+  ]
+ },
+ {
+  "name": "cantillation",
+  "words": [
+   "בְּרֵאשִׁ֖ית",
+   "בָּרָ֣א",
+   "אֱלֹהִ֑ים"
+  ],
+  "query": "ברא אלהים",
+  "hits": [
+   [
+    1,
+    2
+   ]
+  ]
+ },
+ {
+  "name": "maqaf page, space query",
+  "words": [
+   "אל",
+   "בית־המקדש",
+   "בא"
+  ],
+  "query": "בית המקדש",
+  "hits": [
+   [
+    1,
+    1
+   ]
+  ]
+ },
+ {
+  "name": "maqaf page, maqaf query",
+  "words": [
+   "אל",
+   "בית־המקדש",
+   "בא"
+  ],
+  "query": "בית־המקדש",
+  "hits": [
+   [
+    1,
+    1
+   ]
+  ]
+ },
+ {
+  "name": "space page, maqaf query",
+  "words": [
+   "אל",
+   "בית",
+   "המקדש",
+   "בא"
+  ],
+  "query": "בית־המקדש",
+  "hits": [
+   [
+    1,
+    2
+   ]
+  ]
+ },
+ {
+  "name": "maqaf page, phrase across words",
+  "words": [
+   "אל",
+   "בית־המקדש",
+   "בא"
+  ],
+  "query": "המקדש בא",
+  "hits": [
+   [
+    1,
+    2
+   ]
+  ]
+ },
+ {
+  "name": "maqaf page, joined query",
+  "words": [
+   "בית־המקדש"
+  ],
+  "query": "ביתהמקדש",
+  "hits": [
+   [
+    0,
+    0
+   ]
+  ]
+ },
+ {
+  "name": "prefixes",
+  "words": [
+   "ולהגרים:",
+   "גרים",
+   "שנתגיירו"
+  ],
+  "query": "גרים",
+  "hits": [
+   [
+    0,
+    0
+   ],
+   [
+    1,
+    1
+   ]
+  ]
+ },
+ {
+  "name": "final letter inside a longer word",
+  "words": [
+   "מלכים",
+   "מלך"
+  ],
+  "query": "מלך",
+  "hits": [
+   [
+    0,
+    0
+   ],
+   [
+    1,
+    1
+   ]
+  ]
+ },
+ {
+  "name": "english phrase, case, punctuation",
+  "words": [
+   "The",
+   "Temple,",
+   "was"
+  ],
+  "query": "temple was",
+  "hits": [
+   [
+    1,
+    2
+   ]
+  ]
+ },
+ {
+  "name": "quoted english phrase",
+  "words": [
+   "a",
+   "wall",
+   "of",
+   "hewn",
+   "stone.",
+   "And"
+  ],
+  "query": "\"hewn stone\"",
+  "hits": [
+   [
+    3,
+    4
+   ]
+  ]
+ },
+ {
+  "name": "apostrophe",
+  "words": [
+   "the",
+   "king's",
+   "house,",
+   "don’t"
+  ],
+  "query": "king's",
+  "hits": [
+   [
+    1,
+    1
+   ]
+  ]
+ },
+ {
+  "name": "apostrophe curly on page",
+  "words": [
+   "the",
+   "king's",
+   "house,",
+   "don’t"
+  ],
+  "query": "don't",
+  "hits": [
+   [
+    3,
+    3
+   ]
+  ]
+ },
+ {
+  "name": "empty query",
+  "words": [
+   "a",
+   "b",
+   "c"
+  ],
+  "query": "",
+  "hits": []
+ },
+ {
+  "name": "only marks",
+  "words": [
+   "a",
+   "b",
+   "c"
+  ],
+  "query": "\" ״",
+  "hits": []
+ },
+ {
+  "name": "no match",
+  "words": [
+   "אמר",
+   "רש\"י"
+  ],
+  "query": "רמב\"ן",
+  "hits": []
+ }
+]

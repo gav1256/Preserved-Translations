@@ -30,7 +30,8 @@ pages are not redone.
     book's glossary terms in it, and the explanation of the word when one was
     looked up in the desktop app's Learn window.
   * **Find**: searches the book's text (vowel points, punctuation and case
-    ignored; a Hebrew word is found with its prefixes) and jumps to each place.
+    ignored; a Hebrew word is found with its prefixes; an abbreviation is found
+    however its marks are typed: רש"י, רש״י or רשי) and jumps to each place.
   * Arrow keys and swiping turn pages (the other way round for Hebrew books);
     the page and view are in the address, so a link opens the same place.
 
