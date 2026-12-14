@@ -164,6 +164,14 @@ words. Anything else it reads is a suggestion for you to pick or correct. The
 prompt tells it to copy the print as it is, spelling, abbreviations, geresh
 and gershayim included.
 
+**Single unclear words.** A paragraph that reads well can still hold one
+doubtful word. These are listed after the unclear spots (the least sure 200
+of the book at a time): the stretch of the line is shown with the word boxed;
+type the word as printed, or press *It is right*. Only that word changes
+(`word_fixes` on the line; noted in `work/rescan/history.jsonl` and put back
+if the page is read again). A word that is right as read keeps the page's
+translation.
+
 **One answer for every copy of a misreading.** When you type or pick the text
 of an unclear spot and OCR read other spots letter for letter the same way, in
 type of the same size (a section title or a line printed on many pages), the

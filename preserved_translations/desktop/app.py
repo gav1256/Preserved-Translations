@@ -850,6 +850,8 @@ class Main(BookMenu, QMainWindow):
         self.b_type = QPushButton("Type the text…")
         self.b_close = QPushButton("Close-up photo…")
         self.b_ai = QPushButton("Try other readers")
+        self.b_word_ok = QPushButton("It is right")
+        self.b_word_ok.setToolTip("The word is printed as OCR read it. It is taken off the list.")
         self.crop = QLabel()
         self.crop.setAlignment(Qt.AlignCenter)
         self.crop.hide()
@@ -857,7 +859,8 @@ class Main(BookMenu, QMainWindow):
                       (self.b_move, self.rescan_move), (self.b_remove, self.rescan_remove), (self.b_skip, self.rescan_skip)):
             b.clicked.connect(fn)
             rrow.addWidget(b)
-        for b, fn in ((self.b_type, self.spot_type), (self.b_close, self.spot_photo), (self.b_ai, self.spot_ai)):
+        for b, fn in ((self.b_type, self.spot_type), (self.b_word_ok, self.word_ok),
+                      (self.b_close, self.spot_photo), (self.b_ai, self.spot_ai)):
             b.clicked.connect(fn)
             rrow.insertWidget(rrow.count() - 1, b)
         self.b_skip.setToolTip("Keep the page as it is and stop asking (e.g. the book is no longer at hand).")
@@ -1132,17 +1135,24 @@ class Main(BookMenu, QMainWindow):
         rows = jobs.table_rows(b, rep) if b and b.status()["extracted"] else []
         self.rescan_table.setRowCount(0)
         self._rows = rows
-        todo = [r for r in rows if not r.get("done")]
+        words = [r for r in rows if r["action"] == "word"]
+        todo = [r for r in rows if not r.get("done") and r["action"] != "word"]
         if not rows:
             self.rescan_box.hide()
             return
         n = rep.get("numbering") or {}
         nums = f" Printed page numbers found from {n['first']} to {n['last']}." if n.get("found") else ""
         notes = [r["text"] for r in rep.get("rescan", []) if r["action"] in ("order",)]
-        self.rescan_lbl.setText(f"<b>{b.title}</b>: pages to rescan ({len(todo)}). Photograph these again and "
-                                f"drop the photos here; the rest of the book is kept.{nums}"
+        n_words = jobs.word_count(b, rep) if words else 0
+        head = (f"pages to rescan ({len(todo)}). Photograph these again and drop the photos here; the rest "
+                "of the book is kept." if todo or not words else "no pages to rescan.")
+        if words:
+            head += (f" Unclear words ({n_words}): single words OCR was not sure of. Look at each one, type it "
+                     "as printed or say it is right."
+                     + (f" The {len(words)} least sure are shown." if n_words > len(words) else ""))
+        self.rescan_lbl.setText(f"<b>{b.title}</b>: {head}{nums}"
                                 + ("<br>" + "<br>".join(notes) if notes else ""))
-        icons = {"add": "➕", "retake": "📷", "move": "↕", "remove": "✂", "unclear": "✎", "check": "🔍",
+        icons = {"add": "➕", "retake": "📷", "move": "↕", "remove": "✂", "unclear": "✎", "word": "✎", "check": "🔍",
                  "number": "#", "order": "⇄", "done": "✓"}
         self.rescan_table.setRowCount(len(rows))
         from .. import spots
@@ -1176,15 +1186,35 @@ class Main(BookMenu, QMainWindow):
         self.b_number.setVisible(act == "number")
         self.b_number.setEnabled(not busy)
         spot = act == "unclear"
+        word = act == "word"
         for w in (self.b_type, self.b_close, self.b_ai):
             w.setVisible(spot)
             w.setEnabled(not busy)
-        self.b_ai.setVisible(spot)
+        self.b_type.setVisible(spot or word)
+        self.b_type.setText("Type the word…" if word else "Type the text…")
+        self.b_word_ok.setVisible(word)
+        self.b_word_ok.setEnabled(not busy)
+        self.b_skip.setVisible(not word)
         for w in (self.b_replace, self.b_add, self.b_move, self.b_remove):
-            w.setVisible(not spot)
+            w.setVisible(not spot and not word)
         self.crop.hide()
         b = self.book()
         pic = None
+        if word and b:
+            im = jobs.word_picture(b, e)
+            if im is not None:
+                import io
+                buf = io.BytesIO()
+                im.save(buf, "PNG")
+                pm = QPixmap()
+                pm.loadFromData(buf.getvalue())
+                if pm.height() < 56:                  # small print: show it larger
+                    pm = pm.scaledToHeight(56, Qt.SmoothTransformation)
+                if pm.width() > 900:
+                    pm = pm.scaledToWidth(900, Qt.SmoothTransformation)
+                self.crop.setPixmap(pm)
+                self.crop.show()
+            return
         if spot and b and e.get("crop") and (b.work / e["crop"]).exists():
             pic, width = b.work / e["crop"], 900
         elif act == "number" and b:
@@ -1365,9 +1395,38 @@ class Main(BookMenu, QMainWindow):
                      "translated again.")
             self.show_rescan(self.book())
 
+    def _word_done(self, e, ok: bool, said: str):
+        b = self.book()
+        row = self.rescan_table.currentRow()
+        self.say(said if ok else "That page was read again since; the list was made anew.")
+        self.show_rescan(b)
+        if 0 <= row < len(self._rows):                # stay at the same place: the next word
+            self.rescan_table.selectRow(row)
+
+    def word_type(self, e):
+        text, ok = QInputDialog.getText(
+            self, "Unclear word", f"Image {e['where']['image']}"
+            + (f", {e['where']['printed']}" if e['where'].get('printed') else "")
+            + ": type the boxed word as printed.", text=e.get("ocr", ""))
+        if ok and text.strip():
+            same = " ".join(text.split()) == e.get("ocr")
+            done = jobs.fix_word(self.book(), e, text, "right as read" if same else "typed")
+            self._word_done(e, done, f"“{e.get('ocr', '')}” is right as read." if same else
+                            f"Saved “{' '.join(text.split())}” for “{e.get('ocr', '')}” on image "
+                            f"{e['where']['image']}; that page will be translated again.")
+
+    def word_ok(self):
+        e = self._entry()
+        if e and e["action"] == "word":
+            done = jobs.fix_word(self.book(), e, e.get("ocr", ""), "right as read")
+            self._word_done(e, done, f"“{e.get('ocr', '')}” is right as read.")
+
     def spot_type(self):
         e = self._entry()
         if not e:
+            return
+        if e["action"] == "word":
+            self.word_type(e)
             return
         from .. import spots
         sugg = spots.suggestions_for(self.book(), e)

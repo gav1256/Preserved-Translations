@@ -321,6 +321,8 @@ def check_pages(book: Book, quiet: bool = False) -> dict:
 def item_id(entry: dict) -> str:
     """A name for one rescan request that stays the same when the book is
     checked again (the page keys, not the image numbers, which shift)."""
+    if entry.get("action") == "word":
+        return f"word:{entry['where']['key']}:{entry['seg']}:{entry['line']}:{entry['word']}"
     refs = [entry.get(k) for k in ("where", "after", "before") if entry.get(k)]
     return entry["action"] + ":" + ",".join(r["key"] + (r.get("side") or "") for r in refs)
 
@@ -479,11 +481,15 @@ def restore_fixes(book: Book) -> int:
     except OSError:
         return 0
     last: dict[tuple, dict] = {}
+    words: list[dict] = []
     for ln in lines:
         try:
             h = json.loads(ln)
+            if h.get("kind") == "word":
+                words.append(h)
+                continue
             last[(h["key"], tuple(h["bbox"]))] = h
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, AttributeError):
             continue
     n = 0
     for h in last.values():
@@ -502,8 +508,200 @@ def restore_fixes(book: Book) -> int:
             continue                                  # still there
         rescan.set_text(book.work, h["key"], best["id"], h["new"], h["how"])
         n += 1
+    n += _restore_words(book, words)
     if n:
         print(f"{n} spots settled before were put back after the pages were read again", flush=True)
+    return n
+
+
+# --- single unclear words (the engine's "unclear_words") ---------------------------
+WORD_ROWS = 200     # unclear words shown at a time (the least sure of the book)
+
+
+def unclear_words(book: Book, report: dict | None = None, limit: int | None = WORD_ROWS) -> list[dict]:
+    """Single words OCR was not sure of, in boxes that read well otherwise
+    (sefer_ocr.rescan "unclear_words"), as rows like the unclear spots:
+    {"action": "word", "where", "seg", "line", "word", "ocr", "crop",
+    "bbox", "line_bbox", "conf", "text"}. The least sure LIMIT of the book,
+    in page order; words the person settled or skipped are left out."""
+    from sefer_ocr import rescan
+    rep = report if report is not None else rescan_report(book)
+    skip = set(book.info.get("rescan_skipped") or [])
+    out = []
+    for u in rep.get("unclear_words") or []:
+        try:
+            e = {"action": "word", "where": u["where"], "seg": u["seg"], "line": int(u["line"]),
+                 "word": int(u["word"]), "ocr": u.get("text", ""), "crop": u.get("crop", ""),
+                 "bbox": u.get("bbox"), "line_bbox": u.get("line_bbox"), "conf": u.get("conf")}
+            e["text"] = f"Unclear word on {rescan.describe(u['where'])}: OCR read “{e['ocr']}”."
+        except (KeyError, TypeError, ValueError):
+            continue
+        if item_id(e) not in skip:
+            out.append(e)
+    if limit is not None and len(out) > limit:
+        keep = {id(e) for e in sorted(out, key=lambda e: e["conf"] if e["conf"] is not None else 100)[:limit]}
+        out = [e for e in out if id(e) in keep]
+    return out
+
+
+def word_count(book: Book, report: dict | None = None) -> int:
+    return len(unclear_words(book, report, limit=None))
+
+
+def word_picture(book: Book, entry: dict, pad: float = 6.0):
+    """A PIL image of an unclear word in its place: the stretch of its line
+    around it (PAD line heights each side), the word boxed. Cut from the
+    page's picture; when that is not at hand, the crop the check saved (the
+    word with its neighbours, not boxed); None when there is neither."""
+    from PIL import Image, ImageDraw
+    bb, lb = entry.get("bbox"), entry.get("line_bbox")
+    try:
+        lay = json.loads((book.work / "layout" / f"{entry['where']['key']}.json").read_text(encoding="utf-8"))
+        page = book.work / "pages" / lay.get("image", "")
+        if bb and lb and page.is_file():
+            with Image.open(page) as im:
+                im = im.convert("RGB")
+                h = max(8, lb[3] - lb[1])
+                x0, x1 = max(0, int(bb[0] - pad * h)), min(im.width, int(bb[2] + pad * h))
+                y0, y1 = max(0, lb[1] - h // 2), min(im.height, lb[3] + h // 2)
+                if x1 - x0 > 4 and y1 - y0 > 4:
+                    cut = im.crop((x0, y0, x1, y1))
+                    m = max(2, h // 10)
+                    ImageDraw.Draw(cut).rectangle((bb[0] - x0 - m, bb[1] - y0 - m, bb[2] - x0 + m, bb[3] - y0 + m),
+                                                  outline=(200, 30, 30), width=max(2, h // 14))
+                    return cut
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        crop = book.work / (entry.get("crop") or "")
+        if entry.get("crop") and crop.is_file():
+            with Image.open(crop) as im:
+                return im.convert("RGB")
+    except OSError:
+        pass
+    return None
+
+
+def word_context(book: Book, entry: dict, around: int = 4) -> str:
+    """The words of the line around an unclear word, the word itself in
+    [[ ]], as the line reads now: "... כל [[במתולות]] היה ..."."""
+    try:
+        lay = json.loads((book.work / "layout" / f"{entry['where']['key']}.json").read_text(encoding="utf-8"))
+        sg = next(x for x in lay["segments"] if x.get("id") == entry["seg"])
+        toks = (sg["lines"][entry["line"]].get("text") or "").split()
+    except (OSError, ValueError, KeyError, IndexError, StopIteration):
+        return ""
+    i = entry["word"]
+    if not 0 <= i < len(toks):
+        return ""
+    return " ".join(toks[max(0, i - around):i] + [f"[[{toks[i]}]]"] + toks[i + 1:i + 1 + around])
+
+
+def _word_now(book: Book, entry: dict) -> str | None:
+    """The word of the entry as the layout has it now (None: no such word)."""
+    from sefer_ocr import layout as L
+    try:
+        lay = json.loads((book.work / "layout" / f"{entry['where']['key']}.json").read_text(encoding="utf-8"))
+        sg = next(x for x in lay["segments"] if x.get("id") == entry["seg"])
+        ws = L.line_words(sg["lines"][entry["line"]]) or []
+        return ws[entry["word"]]["text"]
+    except (OSError, ValueError, KeyError, IndexError, StopIteration, TypeError):
+        return None
+
+
+def fix_word(book: Book, entry: dict, text: str, how: str = "typed") -> bool:
+    """The person typed ONE unclear word as printed (how='typed'), or said it
+    is right as read (text = what OCR read, how='right as read'). Only that
+    word of the line changes (sefer_ocr.rescan.set_word); the page is
+    translated again. Noted in work/rescan/history.jsonl, so restore_fixes
+    puts it back when the page is read again. False when the page was read
+    again since and the word is no longer there (the list is then made anew)."""
+    from sefer_ocr import rescan
+    key = entry["where"]["key"]
+    text = " ".join((text or "").split())
+    if not text:
+        return False
+    if _word_now(book, entry) != entry.get("ocr"):
+        check_pages(book, quiet=True)
+        return False
+    # a word that is right as read changes no text: the page keeps its translation
+    keep = [(f, f.read_bytes()) for f in (book.work / "translations" / f"{key}.json", book.work / "out" / f"{key}.jpg")
+            if text == entry.get("ocr") and f.exists()]
+    try:
+        rescan.set_word(book.work, key, entry["seg"], entry["line"], entry["word"], text, how)
+    except KeyError:
+        check_pages(book, quiet=True)
+        return False
+    for f, data in keep:
+        f.write_bytes(data)
+    bb, lb = entry.get("bbox") or [0, 0, 0, 0], entry.get("line_bbox")
+    note = {"when": time.strftime("%Y-%m-%dT%H:%M:%S"), "kind": "word", "key": key, "seg": entry["seg"],
+            "line_bbox": lb, "x0": bb[0], "x1": bb[2], "old": entry.get("ocr", ""), "new": text, "how": how,
+            "page": _page_stamp(book, key)}
+    hp = history_path(book.work)
+    hp.parent.mkdir(parents=True, exist_ok=True)
+    with hp.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(note, ensure_ascii=False) + "\n")
+    if len(text.split()) != 1:
+        check_pages(book, quiet=True)      # the line has more words now: the other words' places moved
+        return True
+    # one word for one word: take it off the list without checking the whole book again
+    rp = book.work / "rescan.json"
+    try:
+        rep = json.loads(rp.read_text(encoding="utf-8"))
+        me = (key, entry["seg"], entry["line"], entry["word"])
+        rep["unclear_words"] = [u for u in rep.get("unclear_words") or []
+                                if (u["where"]["key"], u["seg"], u["line"], u["word"]) != me]
+        rp.write_text(json.dumps(rep, ensure_ascii=False), encoding="utf-8")
+    except (OSError, ValueError, KeyError):
+        check_pages(book, quiet=True)
+    return True
+
+
+def _restore_words(book: Book, notes: list[dict]) -> int:
+    """restore_fixes for single words: the last fix noted for each word is
+    put back into the line that lies in the same place, on the same photo."""
+    from sefer_ocr import layout as L, rescan
+    last: dict[tuple, dict] = {}
+    for h in notes:
+        try:
+            last[(h["key"], tuple(h["line_bbox"]), h["x0"], h["x1"])] = h
+        except (KeyError, TypeError):
+            continue
+    n = 0
+    lays: dict[str, dict | None] = {}
+    for h in last.values():
+        key = h["key"]
+        if not h.get("page") or h["page"] != _page_stamp(book, key):
+            continue
+        if key not in lays:
+            try:
+                lays[key] = json.loads((book.work / "layout" / f"{key}.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                lays[key] = None
+        lay = lays[key]
+        if not lay:
+            continue
+        best = max(((sg, li, ln) for sg in lay.get("segments", []) if sg.get("id") and not sg.get("fixed_by")
+                    for li, ln in enumerate(sg.get("lines", [])) if ln.get("bbox")),
+                   key=lambda t: _overlap(t[2]["bbox"], h["line_bbox"]), default=None)
+        if best is None or _overlap(best[2]["bbox"], h["line_bbox"]) < 0.5:
+            continue
+        sg, li, ln = best
+        w = h["x1"] - h["x0"]
+        if any(min(f["x1"], h["x1"]) - max(f["x0"], h["x0"]) > 0.5 * w for f in ln.get("word_fixes", [])):
+            continue                                  # still there
+        ws = L.line_words(ln) or []
+        wi = next((i for i, x in enumerate(ws) if x["x0"] is not None and
+                   min(x["x1"], h["x1"]) - max(x["x0"], h["x0"]) > 0.5 * w), None)
+        if wi is None:
+            continue
+        try:
+            rescan.set_word(book.work, key, sg["id"], li, wi, h["new"], h["how"])
+        except KeyError:
+            continue
+        lays.pop(key, None)                           # read it again for the next word of the page
+        n += 1
     return n
 
 
@@ -971,6 +1169,8 @@ def row_cells(entry: dict) -> tuple[str, str, str]:
     elif act == "unclear":
         reason = f"Unclear spot: OCR read “{entry.get('ocr', '')[:50]}”" + \
                  (" (clear photo, unusual type: type it)" if entry.get("clear") else "")
+    elif act == "word":
+        reason = f"Unclear word: OCR read “{entry.get('ocr', '')[:40]}”"
     elif act == "move":
         reason = "Out of place: " + text.split(": it ", 1)[-1]
     elif act == "remove":
@@ -1000,7 +1200,7 @@ def place_on_row(book: Book, entry: dict, photos: list[Path], number_check: bool
     number_check, a photo whose printed page number is read and does not fit
     the row is not placed: {"ok": False, "number": n, "expected": "p. 12"}."""
     act = entry["action"]
-    if act in ("move", "remove", "order", "assumed") or entry.get("done"):
+    if act in ("move", "remove", "order", "assumed", "word") or entry.get("done"):
         return {"ok": False, "reason": "this row takes no photo"}
     copies = [p for p in photos if book.copy_of(p)]
     photos = [p for p in photos if p not in copies]
@@ -1120,4 +1320,4 @@ def table_rows(book: Book, report: dict | None = None) -> list[dict]:
                                      f"counted as {r.get('printed')} from the pages around it."})
         else:
             rows.append(e)
-    return rows
+    return rows + unclear_words(book, rep)
