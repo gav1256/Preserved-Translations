@@ -259,3 +259,19 @@ def test_only_one_page_leaves_other_untranslated_pages_alone(tmp_path, monkeypat
     assert len(fake.calls) == 1
     assert jobs.retranslate_page(b, "page_001", "openai") == ["page_002", "page_003"]
     assert len(fake.calls) == 2 and not (b.work / "translations" / "page_002.json").exists()
+
+
+def test_translating_a_page_again_drops_its_kept_answers(tmp_path):
+    """A kept answer of the page (left by a failed delete on Windows, or a
+    stopped run) must not be used again when the person asks for a new
+    translation of that page; other pages' answers stay."""
+    import json
+    from preserved_translations import translate as T
+    work = tmp_path
+    (work / "answers").mkdir()
+    for name in ("page_002", "page_002~2", "page_0021", "page_003"):
+        T.save_answer(work, name, {"p1": "x"}, "h")
+    (work / "answers" / "page_002~3.json").write_text(json.dumps({"translations": {}}), encoding="utf-8")
+    T.forget_page_answers(work, "page_002")
+    left = sorted(p.stem for p in (work / "answers").glob("*.json"))
+    assert left == ["page_0021", "page_002~3", "page_003"]

@@ -536,11 +536,34 @@ def forget_answer(work: Path, name: str) -> None:
     """Drop an answer save_answer kept (never one a person or a chat app wrote)."""
     a = work / "answers" / f"{name}.json"
     try:
-        if json.loads(a.read_text(encoding="utf-8")).get("kept_by") == "translate":
-            a.unlink()
-            _hash_file(work, name).unlink(missing_ok=True)
+        if json.loads(a.read_text(encoding="utf-8")).get("kept_by") != "translate":
+            return
     except (OSError, ValueError, AttributeError):
-        pass
+        return
+    # Windows: a file just written can be held for a moment (a virus scanner
+    # reading it); a kept answer left behind would be used again instead of
+    # asking, so try a few times
+    import time
+    for attempt in range(6):
+        try:
+            a.unlink(missing_ok=True)
+            _hash_file(work, name).unlink(missing_ok=True)
+            return
+        except PermissionError:
+            time.sleep(0.1 * (attempt + 1))
+        except OSError:
+            return
+
+
+def forget_page_answers(work: Path, stem: str) -> None:
+    """Drop every answer save_answer kept for one page (its requests are
+    named <stem> and <stem>~N), so translating the page again asks again."""
+    d = work / "answers"
+    if not d.is_dir():
+        return
+    for a in d.glob(f"{stem}*.json"):
+        if a.stem == stem or a.stem.startswith(stem + "~"):
+            forget_answer(work, a.stem)
 
 
 _sleep = None  # tests put a fake here; None: time.sleep

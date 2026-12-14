@@ -717,6 +717,8 @@ def retranslate_page(book: Book, stem: str, provider: str, **kw) -> list[str]:
     other pages are left as they are. The earlier translation is kept in
     work/audit/earlier/ and put back if the new one cannot be had."""
     dest = set_page_aside(book, stem)
+    from .translate import forget_page_answers
+    forget_page_answers(book.work, stem)   # a kept answer would give the same text again
     ok = False
     try:
         missing = translate_book(book, provider, only={stem}, **kw)
