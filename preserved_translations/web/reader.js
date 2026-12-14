@@ -61,8 +61,39 @@
   function esc(s) {
     return (s || "").replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; });
   }
-  function markup(t) { // the translation's light markup: **bold**, new lines
-    return esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>");
+  function markup(t) { // the translation's light markup: **bold**, new lines, note markers
+    return notes(esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>"));
+  }
+  // a note marker comes as [^12] and the number its note opens with as [^12]: ;
+  // the marker is raised, and each leads to the other (noteJump)
+  function notes(html) {
+    if (html.indexOf("[^") < 0) return html;
+    return html.replace(/\s*\[\^([^\]\s\[&<]{1,6})\](:?)/g, function (all, n, opens) {
+      if (opens) return ' <a class="notenum" role="link" tabindex="0" data-note="' + n + '">' + n + ".</a>";
+      return '<sup><a class="noteref" role="link" tabindex="0" data-note="' + n + '">' + n + "</a></sup>";
+    });
+  }
+  function noteJump(a) {
+    var n = a.dataset.note, back = a.classList.contains("notenum");
+    var want = (back ? ".noteref" : ".notenum") + '[data-note="' + n + '"]';
+    var show = function () {
+      var to = stage.querySelector(want);
+      if (!to) return false;
+      to.scrollIntoView({ block: "center" });
+      to.classList.add("flash");
+      setTimeout(function () { to.classList.remove("flash"); }, 1600);
+      return true;
+    };
+    if (show()) return;
+    // on another page (a note at the foot of the next page): open that page's text
+    loadPage(B.pages[st.i].stem, function (data) {
+      var stem = (data.notes || {})[(back ? "<" : "") + n];
+      var i = B.pages.findIndex(function (p) { return p.stem === stem; });
+      if (i < 0) return;
+      st.view = "text"; st.i = i;
+      draw();
+      loadPage(stem, function () { setTimeout(show, 60); });
+    });
   }
   function highlight(t, m) { // as learn.highlight
     var plain = (t || "").replace(/\*\*/g, "");
@@ -351,6 +382,10 @@
       else t.textContent = "Not translated yet";
       row.appendChild(s); row.appendChild(t);
       box.appendChild(row);
+    });
+    box.addEventListener("click", function (e) {
+      var a = e.target.closest ? e.target.closest("a.noteref, a.notenum") : null;
+      if (a) { e.preventDefault(); noteJump(a); }
     });
     return box;
   }

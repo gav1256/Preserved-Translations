@@ -117,6 +117,16 @@ def export_book(work: Path, dest: Path, title: str, book_id: str, src: str = "",
     (dest / "pages").mkdir(parents=True, exist_ok=True)
     (dest / "img").mkdir(parents=True, exist_ok=True)
     glosses = lb._json(lb._gloss_path(), {})
+    # note markers ([^x] in the translation, notes.py): written [^12] for the reader,
+    # which raises them and links each to its note; a note on another page is listed
+    from . import notes as NT
+    nd = NT.load(work)
+    elsewhere: dict = {}
+    for (mark_page, label), note_page in NT.note_pages(nd).items():
+        if note_page != mark_page:
+            elsewhere.setdefault(mark_page, {})[NT.shown(label)] = note_page
+            elsewhere.setdefault(note_page, {})["<" + NT.shown(label)] = mark_page
+    numbered = lambda t: NT.TOKEN.sub(lambda m: f"[^{NT.shown(m.group(1))}]{m.group(2)}", t)  # noqa: E731
     pages, search, rtl_votes = [], {}, 0
     for i, stem in enumerate(lb.stems):
         img = lb.image(stem)
@@ -134,7 +144,10 @@ def export_book(work: Path, dest: Path, title: str, book_id: str, src: str = "",
         if has_tr:
             _save_image(out, dest / "img" / f"{stem}.t.jpg")
         words = lb.words(stem)
-        paras = lb.paragraphs(stem)
+        paras = lb.paragraphs(stem, raw=True)
+        for p in paras:
+            if "[^" in (p["translation"] or ""):
+                p["translation"] = numbered(p["translation"])
         pidx = {p["id"]: k for k, p in enumerate(paras)}
         text = " ".join(x.text for x in words)
         rtl_votes += len(text) if learn.is_rtl(text) else -len(text)
@@ -146,6 +159,8 @@ def export_book(work: Path, dest: Path, title: str, book_id: str, src: str = "",
                        "heading": p["heading"], "keep": p["keep"]} for p in paras],
             "glosses": {k[len(prefix):]: v for k, v in glosses.items() if k.startswith(prefix)},
         }
+        if stem in elsewhere:   # {"12": page of note 12, "<12": page of the marker of this page's note 12}
+            page["notes"] = elsewhere[stem]
         (dest / "pages" / f"{stem}.js").write_text(_js("PT.page", page), encoding="utf-8")
         search[stem] = [x.text for x in words]
         pages.append({"stem": stem, "label": _page_label(i, stem), "w": w, "h": h,

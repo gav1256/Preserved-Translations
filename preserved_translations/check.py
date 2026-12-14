@@ -38,6 +38,7 @@ _OPEN = re.compile(r"[(\[]")  # brackets of the translation, nested ones too
 # note markers: a lone asterisk, superscript digits, [^3], [3], [*], [a]
 _MARK = re.compile(r"(?<!\*)\*(?!\*)|[⁰¹²³⁴-⁹]+|\[\^?[^\]\s]{1,4}\]")
 _SQUARE = re.compile(r"\[[^\[\]]*\]")
+_T_MARK = re.compile(r"\((?:\d{1,3}|[a-z])\)")   # a marker as a translation may write it: (3), (a)
 _HEB_BRACKET = re.compile(r"(?<![א-ת])\[([א-ת]{1,3})\](?![א-ת֑-ׇ])")
 _HEB_NUMERAL = re.compile(r"^(?:ת{0,2}[ק-ש]?(?:טו|טז|[י-צ]?[א-ט]?))$")
 # a source reference as English writes one, in brackets: (Genesis 1:1), [Sukkah 2b]
@@ -51,13 +52,21 @@ def _source_marks(source: str) -> int:
     a marker only when they stand apart and read as a numeral ([א], [יב]):
     "[הנה]" and the "[ה]" of "[ה]אלהים" are an editor's insertions."""
     n = 0
+    many = []      # numerals of two letters or more: [לא], [מה], [של] are words too
     for m in _MARK.finditer(source):
         t = m.group(0)
         if t[0] == "[" and re.search(r"[א-ת]", t):
             h = _HEB_BRACKET.match(source, m.start())
             if not (h and h.end() == m.end() and _HEB_NUMERAL.match(h.group(1).translate(_FINALS))):
                 continue
+            if len(h.group(1)) > 1:
+                from .notes import value
+                many.append(value(h.group(1)))
+                continue
         n += 1
+    # ... so they count only as part of a run ([יא] ... [יב]), as markers come
+    vals = [v for v in many if v is not None]
+    n += sum(1 for i, v in enumerate(vals) if any(j != i and 0 < abs(v - w) <= 3 for j, w in enumerate(vals)))
     return n
 
 
@@ -120,6 +129,14 @@ def check(source: str, translation: str, tgt: str = "English", conventions=None)
     an empty list when nothing stands out. conventions: the book's choices
     (book.json "conventions"), checked where a program can."""
     source, translation = source or "", (translation or "").strip()
+    # markers the page reader found come as [^x] tokens: those are checked one
+    # by one (notes.check_markers), and taken out before anything is counted,
+    # so that their brackets and Hebrew letters are not taken for text
+    marker_why = []
+    if "[^" in source or "[^" in translation:
+        from . import notes
+        marker_why = notes.check_markers(source, translation) if translation else []
+        source, translation = notes.strip(source), notes.strip(translation)
     sn, sh = _letters(source)
     tn, th = _letters(translation)
     if not translation:
@@ -141,9 +158,10 @@ def check(source: str, translation: str, tgt: str = "English", conventions=None)
     if ps > pt:
         why.append(f"the source has {ps} references in brackets, the translation {pt}")
     # a marker of the source may come back as any marker or short [..] of the translation
-    ms, mt = _source_marks(source), len(_MARK.findall(translation))
+    ms, mt = _source_marks(source), len(_MARK.findall(translation)) + len(_T_MARK.findall(translation))
     if ms > mt:
         why.append(f"the source has {ms} note markers, the translation {mt}")
+    why += marker_why
     if t_script == "other" and s_script == "hebrew":
         added = len(_EN_REF.findall(translation)) - len(_SRC_BRACKET.findall(source))
         if added > 0 and (conventions or {}).get("references") != "add_in_brackets":

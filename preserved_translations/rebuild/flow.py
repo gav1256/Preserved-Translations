@@ -11,13 +11,18 @@ line that page starts on.
 The rules (simple on purpose):
 
 * The main text flows on from page to page.
-* Notes are not tied to a place in the text (the OCR has no link from a
-  note's mark to the note), so they cannot stand at the foot of the page
-  their mark falls on. The notes and commentaries of one printed page
-  follow that page's main text: under a short rule, in smaller type, each
-  stream under its own label ("Footnotes", "Commentary column (right
-  side)" ...). A Talmud page is therefore: the central text of the daf
-  side, then each commentary of that side in turn.
+* A note whose marker is known (notes.py: the marker came through the
+  translation as [^x], the note opens with [^x]: and work/notes.json
+  links the two, also over a page turn) is a footnote: its number is
+  raised in the text and the note stands at the foot of the page its
+  marker falls on (a long one goes on at the foot of the next page). In
+  the PDF marker and note are linked to each other; in Word it is a real
+  footnote that keeps the book's own number.
+* Other notes and commentaries are not tied to a place in the text. Those
+  of one printed page follow that page's main text: under a short rule,
+  in smaller type, each stream under its own label ("Footnotes",
+  "Commentary column (right side)" ...). A Talmud page is therefore: the
+  central text of the daf side, then each commentary of that side in turn.
 * A main paragraph that runs over to the next printed page is finished
   first; that page's notes come after it.
 * Running head: the book's title, and the section (the last heading)
@@ -28,9 +33,9 @@ The rules (simple on purpose):
 
 * The Word file is the same book in Word's own terms: Title and Heading
   styles (the outline), "PT Flow ..." styles for text, notes and labels,
-  the printed page inline in the character style "PT Source Page". The
-  notes are paragraphs under their label, not Word footnotes: a Word
-  footnote needs the place of its mark in the text, which is not known.
+  the printed page inline in the character style "PT Source Page".
+  Linked notes are Word footnotes (style "PT Flow Footnote"); the others
+  are paragraphs under their label.
 
     blocks(work, models, title)        the book as a list of blocks
     write_pdf(...) / write_docx(...)   the two files, from the same blocks
@@ -39,6 +44,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -49,6 +55,8 @@ TRIM = "6x9 in"        # the page of the flowing edition, unless one is asked fo
 BODY_PT = 11.0
 NOTE_PT = 9.5
 MARK_PT = 7.5
+FOOT_PT = 8.5          # a footnote at the foot of the page
+FOOT_LEAD = 1.22
 HEAD_PT = 8.5
 MARGIN = 60.0          # each side; the outer one holds the printed-page notes
 MEASURE_EM = 31        # the text block is at most this many ems wide (about 70 letters)
@@ -96,13 +104,63 @@ def _words(text: str, weight: int = 400, lead: int = 0) -> list:
     return out
 
 
+def _take_refs(ws: list) -> tuple[list, dict]:
+    """Note markers ([^x], notes.py) taken out of a paragraph's words:
+    (the words without them, {index of the word a marker follows: [label]})."""
+    from ..notes import TOKEN
+    out, refs = [], {}
+    for w, wt in ws:
+        if "[^" not in w:
+            out.append((w, wt))
+            continue
+        labels = [m.group(1) for m in TOKEN.finditer(w)]
+        rest = TOKEN.sub("", w)
+        if rest and (not out or re.search(r"\w", rest)):
+            out.append((rest, wt))
+        elif rest:                      # the comma or full stop after the marker goes back to its word
+            out[-1] = (out[-1][0] + rest, out[-1][1])
+        if labels:
+            refs.setdefault(max(0, len(out) - 1), []).extend(labels)
+    return out, refs
+
+
+def _sup(label: str) -> str:
+    from ..notes import SUP, shown
+    s = shown(label)
+    return s.translate(SUP) if s.isdigit() else (s if s in "*†‡" else f"[{s}]")
+
+
+def shown_words(b: dict) -> list:
+    """A block's words with its note markers raised after their words."""
+    refs = b.get("refs")
+    if not refs:
+        return b["words"]
+    out = list(b["words"])
+    for i, rs in refs.items():
+        if i < len(out):
+            out[i] = (out[i][0] + "".join(_sup(r["label"]) for r in rs), out[i][1])
+    return out
+
+
 def blocks(work: Path, models: list, title: str | None = None) -> tuple[list, dict]:
     """The translated book as blocks in reading order, and what is known
     about it. A block: {"kind": title | heading | para | rule | label |
     note | art, "words": [(word, weight)], "marks": {word index: printed
-    page}, "rtl", "first" (no indent), "section" (heading text)}."""
+    page}, "rtl", "first" (no indent), "section" (heading text)}.
+    A paragraph with note markers has "refs": {word index: [{"label",
+    "note": the note's block, or None when no note answers it}]}; a note
+    that is called is not in the list: it hangs on its markers ("num":
+    its number, "more": its further paragraphs)."""
     from . import _half_of, _translations
+    from .. import notes as NT
     work = Path(work)
+    nd = NT.load(work)
+    note_page = NT.note_pages(nd)
+    notes_from = nd.get("notes_from") or {}
+    continued = nd.get("continued") or {}
+    foot: dict = {}             # (page, label) -> the note's block
+    last_note: dict = {}        # page -> its last numbered note
+    stems = [stem for stem, _ in models]
     links = {}
     fp = work / "flow.json"
     if fp.exists():
@@ -118,7 +176,7 @@ def blocks(work: Path, models: list, title: str | None = None) -> tuple[list, di
     if title:
         out.append({"kind": "title", "words": _words(title, 700), "marks": {}, "rtl": F.is_rtl(title), "first": True})
     for stem, m in models:
-        tr = _translations(work, stem)
+        tr = _translations(work, stem, raw=True)
         labels = {}
         lp = work / "layout" / f"{stem}.json"
         if lp.exists():
@@ -150,9 +208,15 @@ def blocks(work: Path, models: list, title: str | None = None) -> tuple[list, di
                 k = next((i for i, t in enumerate(main) if t["bbox"][1] >= it["bbox"][1]), len(main))
                 main.insert(k, it)
             notes: dict = {}
+            if stem in notes_from:      # notes the page reader left in the main text (notes.py found where they begin)
+                k0 = next((i for i, it in enumerate(main) if it.get("seg") == notes_from[stem]), None)
+                if k0 is not None:
+                    notes["~main"] = [it for it in main[k0:] if it["type"] == "text"]
+                    main = main[:k0]
             for it in texts:
                 if not _is_main(it) and it["role"] not in ("head", "pageno", "foot"):
                     notes.setdefault(it.get("stream") or "", []).append(it)
+            cur_note = [None]
 
             def add(group: list, kind: str) -> None:
                 nonlocal pending
@@ -169,9 +233,32 @@ def blocks(work: Path, models: list, title: str | None = None) -> tuple[list, di
                         continue
                     head = kind == "para" and it["role"] in ("heading", "title")
                     key = f"{stem}/{it.get('para')}"
-                    pieces = [p for p in text.split("\n") if p.strip()]
-                    for pi, piece in enumerate(pieces):
-                        ws = _words(piece, 700 if head else 400, it.get("lead_bold", 0) if pi == 0 and not head else 0)
+                    pieces = []         # (text, the label of the note that opens here)
+                    for p in text.split("\n"):
+                        if kind != "note" or "[^" not in p:
+                            pieces.append((NT.TOKEN.sub(lambda m: NT.shown(m.group(1)) + "." if m.group(2)
+                                                        else m.group(0), p), None))
+                            continue
+                        at, lab = 0, None
+                        for m in NT.TOKEN.finditer(p):
+                            if m.group(2):
+                                pieces.append((p[at:m.start()], lab))
+                                at, lab = m.end(), m.group(1)
+                        pieces.append((p[at:], lab))
+                    pieces = [(p, lab) for p, lab in pieces if p.strip() or lab]
+                    for pi, (piece, opens) in enumerate(pieces):
+                        ws, refs = _take_refs(_words(piece, 700 if head else 400,
+                                                     it.get("lead_bold", 0) if pi == 0 and not head and not opens else 0))
+                        refs = {i: [{"label": l, "page": stem, "note": None} for l in ls] for i, ls in refs.items()}
+                        if opens:
+                            blk = {"kind": "note", "words": ws, "marks": {}, "rtl": F.is_rtl(NT.strip(piece)), "first": True,
+                                   "num": NT.shown(opens), "key": (stem, opens), "refs": refs}
+                            foot.setdefault((stem, opens), blk)
+                            last_note[stem] = cur_note[0] = blk
+                            out.append(blk)
+                            by_para[key] = blk
+                            after_head = False
+                            continue
                         if not ws:
                             continue
                         # one paragraph in several pieces (a column change), or run on from the page before
@@ -185,10 +272,21 @@ def blocks(work: Path, models: list, title: str | None = None) -> tuple[list, di
                             if pending and kind == "para":
                                 blk["marks"][len(blk["words"])] = pending
                                 pending = None
+                            for i, rs in refs.items():
+                                blk.setdefault("refs", {}).setdefault(i + len(blk["words"]), []).extend(rs)
                             blk["words"] += ws
                         else:
-                            blk = {"kind": "heading" if head else kind, "words": ws, "marks": {}, "rtl": F.is_rtl(piece),
+                            blk = {"kind": "heading" if head else kind, "words": ws, "marks": {}, "rtl": F.is_rtl(NT.strip(piece)),
                                    "first": after_head, "center": head or it.get("align") == "center"}
+                            if refs:
+                                blk["refs"] = refs
+                            if kind == "note":
+                                # it goes on the note before it; at the top of a page, the last note of the page before
+                                owner = cur_note[0]
+                                if owner is None and stem in continued:
+                                    owner = last_note.get(continued[stem])
+                                if owner is not None:
+                                    blk["of"] = owner
                             if head:
                                 blk["section"] = " ".join(w for w, _ in ws)
                                 blk["level"] = 1 if it["role"] == "title" else 2
@@ -214,12 +312,61 @@ def blocks(work: Path, models: list, title: str | None = None) -> tuple[list, di
                 name = (labels.get(sid) or "notes").strip()
                 name = name[:1].upper() + name[1:] + (f", p. {label}" if not label.startswith("scan") else f", {label}")
                 out.append({"kind": "label", "words": _words(name, 700), "marks": {}, "rtl": False, "first": True})
+                cur_note[0] = None
                 add(notes[sid], "note")
             if not first:
                 out.append({"kind": "rule", "words": [], "marks": {}, "end": True})
+    out = _hang_notes(out, foot, note_page, stems)
     book_title = title or (heads.most_common(1)[0][0] if heads else "")
     sample = " ".join(w for b in out[:400] for w, _ in b["words"][:30])
     return out, {"title": book_title, "sources": sources, "rtl": F.is_rtl(sample) if sample.strip() else False}
+
+
+def _hang_notes(out: list, foot: dict, note_page: dict, stems: list) -> list:
+    """Give each marker its note (work/notes.json says which page the note
+    is on; without it, the same page or the next), and take the notes that
+    are called out of the run of blocks. A note nobody calls stays where
+    it was, under its page's label, with its number before it."""
+    called = set()
+    for b in out:
+        for rs in (b.get("refs") or {}).values():
+            for r in rs:
+                pg = r.pop("page")
+                nxt = stems[stems.index(pg) + 1] if pg in stems and stems.index(pg) + 1 < len(stems) else None
+                for cand in (note_page.get((pg, r["label"])), pg, nxt):
+                    n = foot.get((cand, r["label"])) if cand else None
+                    if n is not None and n is not b and id(n) not in called:
+                        r["note"] = n
+                        called.add(id(n))
+                        break
+    kept = []
+    for b in out:
+        owner = b.get("of")
+        if id(b) in called:
+            continue
+        if owner is not None and id(owner) in called:
+            owner.setdefault("more", []).append(b)
+            continue
+        if b.get("num"):                # a note no marker calls: its number stands before it
+            b["words"] = [(b["num"] + ".", 400)] + b["words"]
+            b["refs"] = {i + 1: rs for i, rs in (b.get("refs") or {}).items()}
+        kept.append(b)
+    # labels and rules left with nothing under them
+    res: list = []
+    for i, b in enumerate(kept):
+        nxt = kept[i + 1] if i + 1 < len(kept) else None
+        if b["kind"] == "label" and (nxt is None or nxt["kind"] in ("label", "rule")):
+            continue
+        res.append(b)
+    out = []
+    for i, b in enumerate(res):
+        nxt = res[i + 1] if i + 1 < len(res) else None
+        if b["kind"] == "rule" and not b.get("end") and (nxt is None or nxt["kind"] == "rule"):
+            continue
+        if b["kind"] == "rule" and b.get("end") and (not out or out[-1]["kind"] not in ("note", "label")):
+            continue
+        out.append(b)
+    return out
 
 
 # ------------------------------------------------------------------ PDF
@@ -253,6 +400,71 @@ def write_pdf(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = 
     title = meta.get("title") or ""
 
     later: list = []
+    f_size, f_lead = FOOT_PT * k, FOOT_PT * k * FOOT_LEAD
+    foot_gap = 0.9 * body_pt            # between the last line of text and the first footnote (a short rule in it)
+    foot = {"lines": [], "carry": [], "refs": [], "n": 0, "linked": 0, "carried": 0}
+
+    def foot_h(n: int | None = None) -> float:
+        n = len(foot["lines"]) if n is None else n
+        return foot_gap + n * f_lead if n else 0.0
+
+    def note_lines(note: dict) -> list:
+        """A footnote as lines: [(words, family, rtl, last line of its paragraph, opens the note)]."""
+        res = []
+        for pi, nb in enumerate([note] + list(note.get("more") or [])):
+            ws = shown_words(nb)
+            if pi == 0:
+                ws = [(note["num"] + ".", 400)] + list(ws)
+            if not ws:
+                continue
+            text = " ".join(w for w, _ in ws)
+            fam = F.family_for(text, fonts)
+            ls = break_lines(ws, fam, f_size, lambda i: measure)
+            res += [(l, fam, F.is_rtl(text), j == len(ls) - 1, pi == 0 and j == 0) for j, l in enumerate(ls)]
+        return res
+
+    def footnotes():
+        """Set the page's footnotes at its foot, and link each marker in
+        the text with its note."""
+        pg, n = state["page"], len(foot["lines"])
+        if not n:
+            foot["refs"].clear()
+            return
+        y0 = bottom + 2 - (n - 1) * f_lead
+        a = (x1 - 72, x1) if rtl_book else (x0, x0 + 72)
+        pg.draw_line((a[0], y0 - f_lead * 0.95), (a[1], y0 - f_lead * 0.95), color=GREY, width=0.5)
+        where = {}
+        for j, (ws, fam, rtl, last, opens) in enumerate(foot["lines"]):
+            y = y0 + j * f_lead
+            draw_line(pg, Line(ws, fam, f_size, rtl), x0, x1, y, "start" if last else "justify", INK)
+            if opens is not False:
+                where[opens] = y
+        # the marker in the text and the number of its note lead to each other
+        try:
+            words = pg.get_text("words")
+        except Exception:  # noqa: BLE001
+            words = []
+        at = 0
+        for key, sup, y_line in foot["refs"]:
+            if key not in where:
+                continue
+            y = where[key]
+            num = pymupdf.Rect(x1 - 16, y - f_size, x1, y + 2) if rtl_book else pymupdf.Rect(x0, y - f_size, x0 + 16, y + 2)
+            hit = next((i for i in range(at, len(words)) if words[i][4].endswith(sup)
+                        and abs(words[i][3] - y_line) < 0.7 * body_pt), None)
+            if hit is None:
+                continue
+            at = hit + 1
+            wx0, wy0, wx1, wy1 = words[hit][:4]
+            share = min(1.0, 0.75 * len(sup) / max(1, len(words[hit][4])) + 0.1)
+            mark = pymupdf.Rect(wx1 - (wx1 - wx0) * share - 1, wy0, wx1 + 1, wy1)
+            pno = pg.number
+            pg.insert_link({"kind": pymupdf.LINK_GOTO, "from": mark, "page": pno, "to": pymupdf.Point(x0, y - f_lead)})
+            pg.insert_link({"kind": pymupdf.LINK_GOTO, "from": num, "page": pno,
+                            "to": pymupdf.Point(x0, max(0, y_line - 3 * body_pt))})
+            foot["linked"] += 1
+        foot["lines"].clear()
+        foot["refs"].clear()
 
     def margin_notes():
         # set after the page's text, so that in the text layer they do not
@@ -267,7 +479,13 @@ def write_pdf(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = 
     def new_page():
         if state["page"] is not None:
             margin_notes()
+            footnotes()
         state["page"] = doc.new_page(width=W, height=H)
+        if foot["carry"]:               # a footnote that did not end on the page before goes on here
+            most = max(3, int(0.6 * (bottom - top) / f_lead))
+            foot["lines"] = [(ws, fam, rtl, last, False) for ws, fam, rtl, last, _ in foot["carry"][:most]]
+            del foot["carry"][:most]
+            foot["carried"] += 1
         state["n"] += 1
         state["y"] = top + 0.75 * body_pt
         state["fresh"] = True
@@ -293,7 +511,8 @@ def write_pdf(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = 
         draw_line(pg, Line([(num, 400)], fonts["latin"], HEAD_PT * k + 0.5, False), x0, x1, H - 34, "center", GREY)
 
     def room(lead: float) -> int:
-        return int((bottom - state["y"]) // lead) + 1 if state["y"] <= bottom else 0
+        end = bottom - foot_h()
+        return int((end - state["y"]) // lead) + 1 if state["y"] <= end else 0
 
     new_page()
     for bi, b in enumerate(blks):
@@ -333,7 +552,9 @@ def write_pdf(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = 
         rtl = b.get("rtl", False)
         fam = F.family_for(text, fonts) if text else fonts["latin"]
         indent = 0.0 if (b.get("first") or b.get("center")) else 1.3 * size
-        lines = break_lines(b["words"], fam, size, lambda i: measure - (indent if i == 0 else 0)) if b["words"] else []
+        words = shown_words(b)
+        lines = break_lines(words, fam, size, lambda i: measure - (indent if i == 0 else 0)) if words else []
+        refs = b.get("refs") or {}
         if kind in ("heading", "title", "label"):
             if not state["fresh"]:
                 state["y"] += (0.45 if kind == "label" else 0.9) * lead
@@ -357,8 +578,20 @@ def write_pdf(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = 
             if take <= 0:
                 new_page()
                 continue
+            placed = 0
             for i in range(done, done + take):
                 ws = lines[i]
+                # the footnotes this line calls stand at the foot of its page: the line
+                # goes over the page when not even their first two lines have room under it
+                called = [r for j in sorted(refs) if wi <= j < wi + len(ws) for r in refs[j] if r.get("note") is not None]
+                new = [note_lines(r["note"]) for r in called]
+                if new and not state["fresh"]:
+                    first = min(2, len(new[0]))
+                    if state["y"] > bottom - foot_h(len(foot["lines"]) + first):
+                        break
+                elif placed and state["y"] > bottom - foot_h():
+                    break               # the footnotes of the lines above took this line's room
+                placed += 1
                 line = Line(ws, fam, size, rtl)
                 a, c = x0, x1
                 if i == 0 and indent:
@@ -376,9 +609,22 @@ def write_pdf(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = 
                     later.append((ml, yb))
                     starts.setdefault(lab, state["n"])
                     state["src"] = lab
+                for r, nl in zip(called, new):
+                    can = int((bottom - state["y"] - foot_gap) // f_lead) - len(foot["lines"])
+                    key = id(r["note"])
+                    nl = [(l, fm, rt, last, key if opens else False) for l, fm, rt, last, opens in nl]
+                    fits = max(1, can) if not foot["carry"] else max(0, can)
+                    foot["lines"] += nl[:fits]
+                    foot["carry"] += nl[fits:]
+                    foot["refs"].append((key, _sup(r["label"]), state["y"]))
+                    foot["n"] += 1
                 wi += len(ws)
                 state["y"] += lead
                 state["fresh"] = False
+            if placed < take:
+                done += placed
+                new_page()
+                continue
             done += take
         if b.get("section"):
             state["section"] = b["section"]
@@ -386,6 +632,10 @@ def write_pdf(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = 
         elif kind == "title":
             state["y"] += 0.8 * lead
     margin_notes()
+    footnotes()
+    while foot["carry"]:        # the end of a long last footnote
+        new_page()
+        footnotes()
     try:
         doc.subset_fonts()
     except Exception:  # pragma: no cover  (older PyMuPDF)
@@ -397,20 +647,27 @@ def write_pdf(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = 
     return {"pages": n_pages, "source_pages": len(meta.get("sources", [])), "body_pt": round(BODY_PT * k, 2),
             "note_pt": round(NOTE_PT * k, 2), "trim": trim if trim in D.TRIMS else TRIM,
             "text_block": [round(x0, 1), round(top, 1), round(x1, 1), round(bottom + 4, 1)],
-            "lines_set_smaller": tight, "starts": starts}
+            "lines_set_smaller": tight, "starts": starts, "footnotes": foot["n"],
+            "footnotes_linked": foot["linked"], "footnotes_carried_over": foot["carried"]}
 
 
 # ------------------------------------------------------------------ DOCX
 def write_docx(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = TRIM,
-               body_pt: float = BODY_PT) -> Path:
+               body_pt: float = BODY_PT, own_numbers: bool = False) -> Path:
     """The same blocks as a Word file that flows: Word's own Title and
     Heading styles (so the headings are the document's outline), named
     styles for the text, the notes and their labels, the printed page in
-    a character style of its own, a running head and a page number."""
+    a character style of its own, a running head and a page number.
+    A note that is linked to its marker is a Word footnote. Word numbers
+    them itself (1, 2, 3 ...), which every program that opens the file
+    shows right; own_numbers=True keeps the book's numbers instead (Word's
+    "custom mark": LibreOffice 24 shows a mark of several digits twice)."""
     import docx
     from docx.enum.style import WD_STYLE_TYPE
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.shared import Pt, RGBColor
+
+    from docx.oxml.ns import qn as DX_qn
 
     from . import docx_out as DX
     W, H = D.TRIMS.get(trim, D.TRIMS[TRIM])
@@ -468,16 +725,41 @@ def write_docx(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str =
     mark.font.color.rgb = RGBColor(0x70, 0x70, 0x70)
     strong = styles.add_style("PT Flow Strong", WD_STYLE_TYPE.CHARACTER)
     DX._set_run_fonts(strong.element.get_or_add_rPr(), DX.word_font(base, 700)[0], None, True, False)
+    S["footnote"] = style("PT Flow Footnote", FOOT_PT * k, False, J, 0, 0, 0, FOOT_LEAD)
+    noteref = styles.add_style("PT Flow Note Reference", WD_STYLE_TYPE.CHARACTER)
+    noteref.font.superscript = True
+    foots: list = []        # the Word footnotes: (id, note block)
+
+    def note_ref(par, r):
+        """A marker: a Word footnote reference, or a raised number alone
+        when no note answers it."""
+        from ..notes import shown
+        run = par.add_run()
+        run.style = noteref
+        note = r.get("note")
+        if note is not None:
+            fid = len(foots) + 2            # 0 and 1 are the separator lines
+            foots.append((fid, note))
+            ref = DX._el("footnoteReference", id=str(fid))
+            if own_numbers:
+                ref.set(DX_qn("w:customMarkFollows"), "1")
+            run._r.append(ref)
+            if not own_numbers:
+                return
+        t = DX._el("t")
+        t.text = note["num"] if note is not None else shown(r["label"])
+        run._r.append(t)
 
     def runs(par, b):
         """The words as runs: a run per stretch of one weight, the printed
         page ("[p. 17]") in its own run where that page starts."""
         marks = b.get("marks") or {}
+        refs = b.get("refs") or {}
         cur, cur_bold = [], None
 
-        def flush():
+        def flush(space=" "):
             if cur:
-                r = par.add_run(" ".join(cur) + " ")
+                r = par.add_run(" ".join(cur) + space)
                 if cur_bold and b["kind"] in ("para", "note"):
                     r.style = strong
                 cur.clear()
@@ -492,6 +774,12 @@ def write_docx(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str =
                 flush()
                 cur_bold = bold
             cur.append(w)
+            if i in refs:
+                flush("")
+                for r in refs[i]:
+                    note_ref(par, r)
+                if i + 1 < len(b["words"]):
+                    par.add_run(" ")
         flush()
         if par.runs and par.runs[-1].text.endswith(" "):
             par.runs[-1].text = par.runs[-1].text[:-1]
@@ -499,7 +787,7 @@ def write_docx(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str =
         if text and F.is_rtl(text) != rtl_book:      # a paragraph left in the other language
             DX._bidi(par._p.get_or_add_pPr(), not rtl_book)
             for r in par.runs:
-                if r.style is not mark:
+                if r.style is not mark and r.style is not noteref:
                     DX._set_run_fonts(r._r.get_or_add_rPr(), hebrew if not rtl_book else latin, None, False, not rtl_book)
 
     carry: list = []
@@ -541,10 +829,77 @@ def write_docx(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str =
     ftr.style = S["foot"]
     DX._page_field(ftr, HEAD_PT * k + 0.5, latin, False)
     doc.core_properties.title = meta.get("title") or ""
+    if foots:
+        _docx_footnotes(doc, foots, S["footnote"].style_id, noteref.style_id, strong.style_id, rtl_book,
+                        own_numbers)
     buf = io.BytesIO()
     doc.save(buf)
     Path(path).write_bytes(DX._embed_fonts(buf.getvalue(), used))
     return Path(path)
+
+
+def _docx_footnotes(doc, foots: list, par_style: str, ref_style: str, strong_style: str, rtl_book: bool,
+                    own_numbers: bool = False) -> None:
+    """The footnotes part of the Word file (python-docx has none): each
+    note a real footnote under the book's own number, with the two
+    separator notes Word expects."""
+    from xml.sax.saxutils import escape
+
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+    from docx.opc.packuri import PackURI
+    from docx.opc.part import Part
+
+    from . import docx_out as DX
+    W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+    def run(text, bold=False, rtl=False, ref=False):
+        rpr = (f'<w:rStyle w:val="{ref_style if ref else strong_style}"/>' if ref or bold else "") \
+            + ("<w:rtl/>" if rtl else "")
+        return (f"<w:r>{'<w:rPr>' + rpr + '</w:rPr>' if rpr else ''}"
+                f'<w:t xml:space="preserve">{escape(text)}</w:t></w:r>')
+
+    def para(nb, num=None):
+        text = " ".join(w for w, _ in shown_words(nb))
+        rtl = F.is_rtl(text) if text.strip() else rtl_book
+        out = [f'<w:p><w:pPr><w:pStyle w:val="{par_style}"/>{"<w:bidi/>" if rtl else ""}</w:pPr>']
+        if num is not None and own_numbers:
+            out.append(run(num, ref=True) + run(" "))
+        elif num is not None:
+            out.append(f'<w:r><w:rPr><w:rStyle w:val="{ref_style}"/></w:rPr><w:footnoteRef/></w:r>' + run(" "))
+        cur, cur_bold = [], False
+        for w, wt in shown_words(nb):
+            if (wt >= 700) != cur_bold and cur:
+                out.append(run(" ".join(cur) + " ", cur_bold, rtl))
+                cur = []
+            cur_bold = wt >= 700
+            cur.append(w)
+        if cur:
+            out.append(run(" ".join(cur), cur_bold, rtl))
+        return "".join(out) + "</w:p>"
+
+    xml = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>', f'<w:footnotes xmlns:w="{W}">',
+           '<w:footnote w:type="separator" w:id="0"><w:p><w:pPr><w:spacing w:after="0" w:line="240" '
+           'w:lineRule="auto"/></w:pPr><w:r><w:separator/></w:r></w:p></w:footnote>',
+           '<w:footnote w:type="continuationSeparator" w:id="1"><w:p><w:pPr><w:spacing w:after="0" w:line="240" '
+           'w:lineRule="auto"/></w:pPr><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>']
+    for fid, note in foots:
+        xml.append(f'<w:footnote w:id="{fid}">' + para(note, note["num"])
+                   + "".join(para(nb) for nb in note.get("more") or [] if nb["words"]) + "</w:footnote>")
+    xml.append("</w:footnotes>")
+    part = Part(PackURI("/word/footnotes.xml"),
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml",
+                "\n".join(xml).encode("utf-8"), doc.part.package)
+    doc.part.relate_to(part, RT.FOOTNOTES)
+    settings = doc.settings.element
+    pr = DX._el("footnotePr")
+    pr.append(DX._el("footnote", id="0"))
+    pr.append(DX._el("footnote", id="1"))
+    from docx.oxml.ns import qn
+    compat = settings.find(qn("w:compat"))
+    if compat is not None:
+        compat.addprevious(pr)
+    else:
+        settings.append(pr)
 
 
 def flow_edition(work: Path, models: list, lib, fonts: dict, out: Path, pdf: bool = True, docx: bool = True,
@@ -562,6 +917,9 @@ def flow_edition(work: Path, models: list, lib, fonts: dict, out: Path, pdf: boo
         res["docx"] = write_docx(blks, meta, fonts, lib, out / "flow.docx", trim, body_pt)
     rep["paragraphs"] = sum(1 for b in blks if b["kind"] == "para" and b["words"])
     rep["notes"] = sum(1 for b in blks if b["kind"] == "note")
+    called = [r for b in blks for rs in (b.get("refs") or {}).values() for r in rs]
+    rep["note_markers"] = len(called)
+    rep["notes_at_their_markers"] = sum(1 for r in called if r.get("note") is not None)
     rep["headings"] = sum(1 for b in blks if b["kind"] in ("heading", "title"))
     (out / "flow-report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
     res["report"] = rep

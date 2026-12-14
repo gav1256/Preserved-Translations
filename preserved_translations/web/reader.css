@@ -100,3 +100,10 @@ main { flex: 1; display: flex; min-height: 0; }
 .missing { background: #f4f1ea; color: #1d1b18; }
 }
 @media print { .bar, .panel, .hint { display: none; } body { overflow: visible; display: block; } .stage { overflow: visible; } }
+
+/* note markers of the translation and the numbers their notes open with */
+.noteref, .notenum { color: inherit; text-decoration: none; cursor: pointer; }
+.noteref { padding: 0 1px; font-size: 0.8em; }
+.notenum { font-weight: 600; }
+.noteref:hover, .notenum:hover { text-decoration: underline; }
+.noteref.flash, .notenum.flash { background: #ffe08a; border-radius: 3px; }

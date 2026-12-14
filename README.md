@@ -85,6 +85,15 @@ right-to-left translation.
      are translated. The model adds terms as it meets them; a rendering once
      chosen is kept, and you can edit it. The terms that occur in a request
      are sent with it, so a term is translated the same way throughout.
+   * `work/notes.json`: the book's note markers and the notes they call.
+     A raised marker the page reader found is sent to the model as `[^x]`
+     (`[^יב]`, `[^3]`) and the number a note opens with as `[^x]:`; each has
+     to come back once, in order. A translation that loses one is asked for
+     again; one that still lacks it gets the marker put back near its place
+     and is listed in `work/audit/flags.json`. Each marker is linked to its
+     note, also when the note is at the foot of the next page or was read
+     into the main text. The translation files keep the tokens; the pages
+     show a raised number, and the flowing edition makes footnotes of them.
 3. **render**: erases the English (inpainting the paper), typesets the Hebrew
    right-to-left in the same box (Frank Ruehl CLM, justified, bidi-correct
    numbers and English names), redraws underlines, and puts coloured ink back
@@ -288,9 +297,10 @@ edition** and gives that as its result (`flow.pdf`, `flow.docx`, `flow-report.js
 - `[p. 17]` in the margin on the line where each printed page starts, the same in the running head, so a
   reader can find the source page;
 - the notes and commentaries of a printed page after that page's main text, under a rule, each under its label
-  (a Talmud page: the central text, then each commentary). They are not at the foot of the page of their mark,
-  and not Word footnotes: the OCR does not link a note's mark to its note;
+  (a Talmud page: the central text, then each commentary);
 - in Word: Title and Heading styles (the outline), `PT Flow ...` styles, a running head and a page number.
+- a note whose marker is known (`work/notes.json`) is a footnote at the foot of the page its marker falls on:
+  linked both ways in the PDF, a real footnote in Word. Notes with no known marker stay under their page's label.
 
 `--flow` writes only the flowing edition, `--keep-layout` only the printed page's layout. The app's "Rebuild
 pages" follows the same rule (the translated files it puts beside the book are the flowing ones when the pages
