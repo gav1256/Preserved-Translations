@@ -23,7 +23,7 @@ from . import design as D
 from . import fonts as F
 from .analyze import analyse
 
-ANALYSER_VERSION = 14
+ANALYSER_VERSION = 15
 OUT_DPI = 150
 COLOR = (0.08, 0.08, 0.08)
 BODY_WEIGHT = 500   # seforim print their text dark: the medium face matches them
@@ -164,12 +164,14 @@ class Book:
         only roughly the type size, and every face is wider or narrower)."""
         from .pdf import Line
         ratios = []
+        by_fam: dict = {}
+        self.kfam: dict = {}
         for _, m in models:
             for it in m["items"]:
-                if it["type"] != "text" or it["role"] != "body" or it["align"] != "justify":
+                if it["type"] != "text" or it["role"] not in ("body", "footnote", "small") or it["align"] != "justify":
                     continue
                 s = self.scale(m, it.get("half", 0))
-                size_pt = D.snap(it["size_px"] * s, self.sizes.get("body", []))
+                size_pt = D.snap(it["size_px"] * s, self.sizes.get(it["role"], []))
                 for l in it["lines"][:-1]:
                     t = (l.get("text") or "").strip()
                     if len(t.split()) < 4:
@@ -178,13 +180,23 @@ class Book:
                     line = Line(_words(t, BODY_WEIGHT, 0), fam, size_pt / F.LETTER_BODY.get(fam, 0.6), F.is_rtl(t))
                     w = (l["bbox"][2] - l["bbox"][0]) * s
                     if w > 0:
-                        ratios.append(line.natural() / w)
-                if len(ratios) > 400:
-                    break
+                        by_fam.setdefault(fam, []).append(line.natural() / w)
+        # the lines are justified: our natural width should be a little short of theirs.
+        # Each face has its own factor (a pointed face or Rashi script runs wider or
+        # narrower than the square face); the book's is that of its square type
+        for fam, v in by_fam.items():
+            if len(v) >= 5:
+                self.kfam[fam] = float(np.clip(0.97 / np.median(v[:400]), 0.6, 1.8))
+        ratios = by_fam.get(self.fonts["hebrew"], [])
+        if len(ratios) < 5:
+            ratios = [r for v in by_fam.values() for r in v[:400]]
         if len(ratios) < 5:
             return 1.0
-        # the lines are justified: our natural width should be a little short of theirs
-        return float(np.clip(0.97 / np.median(ratios), 0.6, 1.8))
+        return float(np.clip(0.97 / np.median(ratios[:400]), 0.6, 1.8))
+
+    def adj(self, fam: str) -> float:
+        """The size correction of one face against the book's factor."""
+        return self.kfam.get(fam, self.k) / self.k if self.k else 1.0
 
     def scale(self, m, half: int = 0) -> float:
         a, b = D.page_halves(m)[half]
@@ -247,7 +259,7 @@ def _set_original(page, it, book: Book, s, ox, oy, size_pt) -> None:
         if not text:
             continue
         fam = _family(text, it, book.fonts)
-        font_pt = size_pt / F.LETTER_BODY.get(fam, 0.6)
+        font_pt = size_pt / F.LETTER_BODY.get(fam, 0.6) * book.adj(fam)
         x0, y0, x1, y1 = l["bbox"]
         base_px = y0 + 0.5 * (l["height"] + l["body"])
         if it["align"] == "justify" and i < n - 1:

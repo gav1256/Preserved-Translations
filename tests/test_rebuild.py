@@ -156,3 +156,51 @@ def test_text_like_rows_join_words_but_not_heads_of_two_sizes():
     regions = [[100, 50, 300, 90], [320, 60, 500, 84]]
     out = A._join_text_rows(regions, art, 20)
     assert len(out) == 2
+
+
+# ---- roles come from the OCR layout (schema 2)
+def _item(role, text, size=20, n=1, level=None, bbox=(100, 100, 300, 130), **kw):
+    return {"type": "text", "role": role, "ocr_role": role, "level": level, "half": 0, "size_px": size,
+            "bbox": list(bbox), "align": "start", "lines": [{"text": text, "bbox": list(bbox)}] * n, **kw}
+
+
+def test_page_number_is_a_real_numeral():
+    pytest.importorskip("sefer_ocr")
+    assert A.page_number("17") == "17" and A.page_number("יז") == "יז" and A.page_number("ב.") == "ב"
+    assert A.page_number('רש"י') is None and A.page_number("ערוך") is None and A.page_number("שלום עולם") is None
+
+
+def test_layout_roles_are_taken_as_given():
+    pytest.importorskip("sefer_ocr")
+    commentary = [_item("", "פירוש " * 8, size=14, n=6, level=1, bbox=(100, 900, 1100, 1200)) for _ in range(3)]
+    verse = _item("", "פסוק גדול", size=20, n=1, level=0, bbox=(500, 300, 1100, 340), bold=True)
+    num = _item("pageno", "17", bbox=(1000, 50, 1030, 75))
+    piece = _item("head", "ב", bbox=(500, 50, 520, 75))          # the ב of "סימן ב" beside a named page number
+    title = _item("head", 'רש"י', bbox=(800, 50, 860, 75))
+    note = _item("footnote", "הערה", size=14, level=9, bbox=(100, 1300, 1100, 1330))
+    texts = commentary + [verse, num, piece, title, note]
+    roles = [A._role(t, texts, texts, 14, 1700, 2) for t in texts]
+    # the main stream sets the main size: a verse in larger type is not a heading
+    assert roles == ["small"] * 3 + ["body", "pageno", "head", "head", "footnote"]
+    # a layout without roles of its own falls back to the guesses
+    old = [dict(t, level=None) for t in texts]
+    assert A._role(old[3], old, old, 14, 1700, 1) == "heading"
+    assert A._role(old[5], old, old, 14, 1700, 1) == "pageno"
+
+
+def test_schema2_page_number_in_the_head_is_text(tmp_path):
+    pytest.importorskip("sefer_ocr")
+    work = make_work(tmp_path)
+    lp = work / "layout" / "001.json"
+    lay = json.loads(lp.read_text(encoding="utf-8"))
+    lay["schema"] = 2
+    lay["streams"] = [{"id": "0:0", "level": 0, "paragraphs": []}, {"id": "0:h", "level": -1, "paragraphs": []}]
+    for sg in lay["segments"]:
+        if sg["id"] == "s9":
+            sg["role"] = "pageno"
+            sg["lines"][0]["conf"] = 30      # read with little confidence: still the page number
+    lp.write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    m = dict(RB.page_models(work, progress=lambda *a: None))["001"]
+    roles = {i.get("seg"): i["role"] for i in m["items"] if i["type"] == "text"}
+    assert roles["s9"] == "pageno" and roles["s1"] == "body" and roles["s0"] == "title"
+    assert m["version"] == RB.ANALYSER_VERSION and m["schema"] == 2

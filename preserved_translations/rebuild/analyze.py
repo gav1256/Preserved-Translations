@@ -19,6 +19,26 @@ LETTER = re.compile(r"[א-תA-Za-z0-9]")
 HEB_NUM = re.compile(r"^[\s\-–—.()\[\]]*([0-9]{1,4}|[א-ת]{1,3}['\"׳״]?[א-ת]?)[\s\-–—.()\[\]]*$")
 
 
+# roles the OCR layout (schema 2) decides itself: taken as they are
+OCR_ROLES = ("pageno", "footnote", "title", "caption")
+_NUM_PUNCT = re.compile(r"[\s\-–—.,:'\"׳״()\[\]]")
+
+
+def page_number(text: str) -> str | None:
+    """The page number a short text reads as: digits, or a Hebrew numeral
+    written properly (יז, קכג; not רש"י or any short word), else None."""
+    t = _NUM_PUNCT.sub("", text or "")
+    if re.fullmatch(r"[0-9]{1,4}", t):
+        return t
+    if not re.fullmatch(r"[א-ת]{1,4}", t):
+        return None
+    try:
+        from sefer_ocr import marks
+    except Exception:  # pragma: no cover - engine missing: the old loose test
+        return t if HEB_NUM.match(text or "") else None
+    return t if marks.value(t) is not None else None
+
+
 def _ink(gray: np.ndarray) -> np.ndarray:
     g = cv2.GaussianBlur(gray, (3, 3), 0)
     b = cv2.adaptiveThreshold(g, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 51, 15)
@@ -63,17 +83,23 @@ def stroke(ink: np.ndarray, box) -> float:
     return 2.0 * float(np.median(dt[ridge])) if ridge.any() else 0.0
 
 
-def _textlike(line: dict, body: float, ink: np.ndarray, role: str) -> bool:
+def _textlike(line: dict, body: float, ink: np.ndarray, role: str, lone_number: bool = False) -> bool:
     """Is this OCR line real text (and not an ornament, a rule or dots read
-    as letters)?"""
+    as letters)? lone_number: the OCR named no page number on this page,
+    so a numeral alone in the head or foot row is taken for it even when
+    it read with little confidence (the ב of a daf)."""
     t = line.get("text") or ""
     x0, y0, x1, y1 = line["bbox"]
     w = max(1, x1 - x0)
     letters = len(LETTER.findall(t))
     if not letters:
         return False
-    if role == "foot" and HEB_NUM.match(t) and line.get("conf", 0) > 50 and w < 6 * body:
-        return True  # a page number
+    if role in ("pageno", "head", "foot") and page_number(t) and w < 6 * body:
+        # a page number
+        if role == "pageno" or line.get("conf", 0) > 50:
+            return True
+        if lone_number and w < 3 * body and 0.6 * body <= y1 - y0 <= 3 * body:
+            return True
     if line.get("conf", 0) < 45:
         return False
     if letters * body / w < 0.42:  # far too few letters for its width
@@ -283,22 +309,23 @@ def analyse(rgb: np.ndarray, layout: dict) -> dict:
         halves = [(0, int(gutter)), (int(gutter), W)]
 
     # ---- text lines: real ones become text, the rest artwork
+    schema = int(layout.get("schema") or 1)
+    levels = {st.get("id"): st.get("level") for st in layout.get("streams") or []}
+    lone_number = schema >= 2 and not any(s.get("role") == "pageno" for s in segs)
     items, text_boxes = [], []
     for s in segs:
         role = s.get("role") or ""
-        good = [l for l in s["lines"] if _textlike(l, body, ink, role)]
+        good = [l for l in s["lines"] if _textlike(l, body, ink, role, lone_number)]
         if not good:
             continue
-        if len(good) < len(s["lines"]):
-            # a segment that lost lines keeps only the run of good ones
-            pass
         bb = [min(l["bbox"][0] for l in good), min(l["bbox"][1] for l in good),
               max(l["bbox"][2] for l in good), max(l["bbox"][3] for l in good)]
         items.append({"type": "text", "id": s["id"], "seg": s["id"], "role": role, "bbox": bb,
                       "lines": [{"bbox": l["bbox"], "text": l["text"], "body": l.get("body") or body,
                                  "height": l["height"], "ocr": l.get("ocr", "")} for l in good],
                       "text": s.get("text", ""), "stream": s.get("stream"), "para": s.get("para"),
-                      "kind": s.get("kind"), "found_by": s.get("found_by")})
+                      "kind": s.get("kind"), "found_by": s.get("found_by"),
+                      "ocr_role": role, "level": levels.get(s.get("stream"))})
         for l in good:
             text_boxes.append(l["bbox"])
 
@@ -459,8 +486,8 @@ def analyse(rgb: np.ndarray, layout: dict) -> dict:
         other = F_LAT if minority is F_HEB else F_HEB
         items = [it for it in items if not (it.get("reread") and len(it["text"].split()) <= 2
                                             and len(minority.findall(it["text"])) > len(other.findall(it["text"])))]
-    _text_style(items, ink, body, W, H, halves)
-    page = {"image": layout.get("image"), "size": [W, H], "body_px": body, "halves": halves,
+    _text_style(items, ink, body, W, H, halves, schema)
+    page = {"image": layout.get("image"), "size": [W, H], "body_px": body, "halves": halves, "schema": schema,
             "paper": [int(v) for v in paper], "direction": layout.get("direction", "rtl"), "items": items}
     return page
 
@@ -469,7 +496,7 @@ def analyse(rgb: np.ndarray, layout: dict) -> dict:
 def _columns(texts: list[dict], body: float) -> list[tuple[int, int]]:
     """Column extents: the edges of multi-line paragraphs, clustered."""
     spans = sorted((it["bbox"][0], it["bbox"][2]) for it in texts if len(it["lines"]) >= 2
-                   and it["role"] not in ("head", "foot"))
+                   and it["role"] not in ("head", "foot", "pageno"))
     cols: list[list[tuple[int, int]]] = []
     for a, b in spans:
         for c in cols:
@@ -486,7 +513,19 @@ def _columns(texts: list[dict], body: float) -> list[tuple[int, int]]:
     return sorted(out)
 
 
-def _text_style(items: list[dict], ink: np.ndarray, body: float, W: int, H: int, halves) -> None:
+def _main_size(texts: list[dict], body: float, half: int | None = None) -> float:
+    """The type size of the page's main text: the OCR's main stream
+    (level 0) when the layout has streams, line for line; else the
+    paragraphs of three lines or more (on a page of commentary those are
+    the commentary, which is why the stream is asked first)."""
+    ts = [t for t in texts if t["role"] not in ("head", "foot", "pageno") and (half is None or t.get("half") == half)]
+    main = [t["size_px"] for t in ts if t.get("level") == 0 and not t.get("reread") for _ in t["lines"]]
+    if not main:
+        main = [t["size_px"] for t in ts if len(t["lines"]) >= 3]
+    return float(np.median(main)) if main else body
+
+
+def _text_style(items: list[dict], ink: np.ndarray, body: float, W: int, H: int, halves, schema: int = 1) -> None:
     texts = [it for it in items if it["type"] == "text"]
     if not texts:
         return
@@ -541,12 +580,9 @@ def _text_style(items: list[dict], ink: np.ndarray, body: float, W: int, H: int,
     bases = {}
     for h in range(len(halves)):
         ts = [it for it in texts if it["half"] == h] or texts
-        strokes = [it["stroke"] for it in ts if it["role"] not in ("head", "foot") and len(it["lines"]) >= 2]
+        strokes = [it["stroke"] for it in ts if it["role"] not in ("head", "foot", "pageno") and len(it["lines"]) >= 2]
         bases[h] = float(np.median(strokes)) if strokes else float(np.median([it["stroke"] for it in ts]))
-    mains = {}
-    for h in range(len(halves)):
-        sz = [it["size_px"] for it in texts if it["half"] == h and len(it["lines"]) >= 3]
-        mains[h] = float(np.median(sz)) if sz else body
+    mains = {h: _main_size(texts, body, h) for h in range(len(halves))}
     drop = []
     body_top = min((t["bbox"][1] for t in texts if not t.get("reread") and len(t["lines"]) >= 2), default=0)
     for it in texts:
@@ -572,7 +608,18 @@ def _text_style(items: list[dict], ink: np.ndarray, body: float, W: int, H: int,
         base = bases[it["half"]]
         it["bold"] = bool(it["stroke"] > 1.25 * base)
         it["weight"] = 900 if it["stroke"] > 1.75 * base else (700 if it["bold"] else 400)
-        it["role"] = _role(it, texts, items, body, H)
+        it["role"] = _role(it, texts, items, body, H, schema)
+    # the OCR named no page number and several pieces of the head row read
+    # as numerals (the ב of "סימן ב"): the page number is the outermost one
+    for h, (a, b) in enumerate(halves):
+        nums = [it for it in texts if it["half"] == h and it["role"] == "pageno" and it.get("ocr_role") != "pageno"
+                and not it.get("in_frame")]
+        if len(nums) > 1:
+            mid = (a + b) / 2
+            keep = max(nums, key=lambda it: abs((it["bbox"][0] + it["bbox"][2]) / 2 - mid))
+            for it in nums:
+                if it is not keep and it.get("ocr_role") == "head":
+                    it["role"] = "head"
 
 
 def _lead_bold(ink: np.ndarray, line: dict, rtl: bool) -> int:
@@ -597,32 +644,38 @@ def _lead_bold(ink: np.ndarray, line: dict, rtl: bool) -> int:
     return n
 
 
-def _role(it: dict, texts: list[dict], items: list[dict], body: float, H: int) -> str:
-    """body, heading, title, head (running head), pageno, footnote, caption."""
+def _role(it: dict, texts: list[dict], items: list[dict], body: float, H: int, schema: int = 1) -> str:
+    """body, heading, title, head (running head), pageno, footnote, caption.
+    A role the OCR layout gives (schema 2) is taken as it is; the guesses
+    below are for layouts without one and for text the OCR left plain."""
     role = it["role"]
     txt = " ".join(l["text"] for l in it["lines"]).strip()
+    if schema >= 2 and role == "pageno":
+        return role   # also one in a cartouche
     if it.get("in_frame"):
         return "title"
+    if schema >= 2 and role in OCR_ROLES:
+        return role
+    named = schema >= 2 and any(t.get("ocr_role") == "pageno" for t in texts if t.get("half") == it.get("half"))
     if it.get("reread") and not role:
         # a line read again from the artwork: where on the page is it?
         y0, y1 = it["bbox"][1], it["bbox"][3]
-        body_top = min((t["bbox"][1] for t in texts if not t.get("reread") and t["role"] not in ("head", "foot")),
+        body_top = min((t["bbox"][1] for t in texts if not t.get("reread") and t["role"] not in ("head", "foot", "pageno")),
                        default=0.1 * H)
-        body_bot = max((t["bbox"][3] for t in texts if not t.get("reread") and t["role"] not in ("head", "foot")),
+        body_bot = max((t["bbox"][3] for t in texts if not t.get("reread") and t["role"] not in ("head", "foot", "pageno")),
                        default=0.9 * H)
         if y1 <= body_top:
             role = "foot" if y0 > 0.5 * H else "head"
         elif y0 >= body_bot:
             role = "foot"
-    if role == "foot" and HEB_NUM.match(txt):
+    if role == "foot" and page_number(txt) and not named:
         return "pageno"
     if role == "head":
-        if HEB_NUM.match(txt):
+        if page_number(txt) and not named:
             return "pageno"
         return "head"
     size = it["size_px"]
-    main = [t["size_px"] for t in texts if len(t["lines"]) >= 3 and t["role"] not in ("head", "foot")]
-    main_size = float(np.median(main)) if main else body
+    main_size = _main_size(texts, body)
     if it.get("in_frame"):
         return "title"
     # under a rule or an ornament in the lower part of the page, smaller: a footnote
