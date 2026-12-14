@@ -74,6 +74,10 @@ def test_table_cells():
          "where": {"image": 4, "key": "p004", "file": "004.jpg", "printed": "p. 20"}}
     assert jobs.row_cells(r) == ("p. 20", "4 (004.jpg)", "Retake: blurred (out of focus or moved).")
     assert jobs.row_expects(e) == (12.5, 13.5) and jobs.row_expects(r) == (20, 20)
+    # a page that is most likely the blank back of a section title page
+    b = dict(e, blank={"image": 3, "key": "p003", "file": "003.jpg", "printed": ""})
+    page, image, reason = jobs.row_cells(b)
+    assert page == "p. 13" and reason.startswith("Probably blank") and "3 (003.jpg)" in reason
 
 
 @needs_tesseract

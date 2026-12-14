@@ -297,6 +297,8 @@ def _extract(book: Book, dpi: int | None, langs: str, english_ocr: str | None) -
     if new and src == "Hebrew":
         from sefer_ocr import adapt
         adapt.fix_square(new)  # Rashi-script letters read into square-type words
+        if hasattr(adapt, "fix_display"):
+            adapt.fix_display(new)  # headings and titles in display type (ר read as ד, ח as ת)
     links = ex.write_links(book.work)
     print(f"{len(links)} paragraphs run on to the next page", flush=True)
     check_pages(book, quiet=True)
@@ -646,6 +648,10 @@ def row_cells(entry: dict) -> tuple[str, str, str]:
         w = entry["where"]
         return (_row_page(entry), _image_name(w), "No page number read (the photo may be fine): "
                 "check the page, type its number, or drop a new photo")
+    if act == "add" and entry.get("blank"):
+        return (_row_page(entry), f"between {_image_name(entry['after'])} and {_image_name(entry['before'])}",
+                f"Probably blank (the back of the section title on {_image_name(entry['blank'])}): "
+                "add a photo only if it has print")
     if act == "add":
         return (_row_page(entry), f"between {_image_name(entry['after'])} and {_image_name(entry['before'])}",
                 "Missing: photograph and add" + (f" ({entry['text'].split(':')[0].replace('Missing ', '')})"
