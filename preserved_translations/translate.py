@@ -29,7 +29,9 @@ segment the same way, each segment counting as a paragraph.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import unicodedata
 from pathlib import Path
@@ -407,6 +409,57 @@ def _apply_changes(got: dict, changes) -> int:
     return n
 
 
+# ---------------------------------------------------------------- answers on disk
+
+def request_hash(system: str, items: list[dict]) -> str:
+    """Names what a request asks for: the instructions and the paragraphs
+    (ids and text) to translate. Context, glossary and profile are left out:
+    they may grow without making an answer wrong."""
+    blob = json.dumps([system, [[i["id"], i["text"]] for i in items]], ensure_ascii=False)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
+def _hash_file(work: Path, name: str) -> Path:
+    return work / "requests" / f"{name}.hash"
+
+
+def stored_answer(work: Path, name: str, want: str) -> str | None:
+    """The text of work/answers/<name>.json when it answers the request with
+    hash `want`. An answer says which request it is for in "request_hash",
+    or, written by hand, is for the request that was waiting when it came
+    (work/requests/<name>.hash). An answer for another request (the page was
+    read again, or its paragraphs changed) is not used: it is moved to
+    work/answers/stale/ and the request is asked again."""
+    a = work / "answers" / f"{name}.json"
+    hf = _hash_file(work, name)
+    try:
+        text = a.read_text(encoding="utf-8")
+    except OSError:
+        hf.parent.mkdir(parents=True, exist_ok=True)
+        hf.write_text(want, encoding="utf-8")  # the request now waiting for an answer
+        return None
+    known = None
+    try:
+        obj = json.loads(text)
+        known = obj.get("request_hash") if isinstance(obj, dict) else None
+    except ValueError:
+        pass
+    if not known and hf.exists():
+        known = hf.read_text(encoding="utf-8").strip()
+    if known and known != want:
+        stale = a.parent / "stale"
+        stale.mkdir(exist_ok=True)
+        os.replace(a, stale / a.name)
+        hf.write_text(want, encoding="utf-8")
+        print(f"  {name}: the stored answer was written for other text; not used (moved to work/answers/stale)",
+              flush=True)
+        return None
+    if not known:  # an answer from before requests were named: taken, and tied to this request from now on
+        hf.parent.mkdir(parents=True, exist_ok=True)
+        hf.write_text(want, encoding="utf-8")
+    return text
+
+
 # ---------------------------------------------------------------- main loop
 
 def translate(work: Path, provider: str = "anthropic", src: str | None = None, tgt: str = "Hebrew",
@@ -656,7 +709,8 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                 n += len(it["text"])
             after = after if n > AFTER_CHARS else after + next_after
             if manual:
-                reply = p.complete(sys_prompt, request_text(payload(chunk, after)), name=name)
+                p.complete(sys_prompt, request_text(payload(chunk, after)), name=name)  # writes the request
+                reply = stored_answer(work, name, request_hash(sys_prompt, chunk))
                 if reply is None:
                     print(f"waiting for work/answers/{name}.json (request: work/requests/{name}.txt)")
                     nxt_marker.write_text(json.dumps({"request": name, "page": stem}), encoding="utf-8")
