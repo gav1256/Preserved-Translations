@@ -82,6 +82,15 @@ def test_convention_slips():
     assert check(HE, EN.replace("Moshe", "Moses") + " God spoke.", conventions=eng) == []
     assert any("Moshe" in w for w in check(HE, EN, conventions=eng))
     assert check(HE, EN + " God spoke.", conventions={"divine_name": "always write the Name as HaShem"}) == []
+    # places have a choice of their own: Moshe went down to Egypt
+    split = {"names": "hebrew", "places": "english"}
+    assert check(HE, EN + " He went down to Egypt.", conventions=split) == []
+    assert any("places: english" in w and "Mitzrayim" in w
+               for w in check(HE, EN + " He went down to Mitzrayim.", conventions=split))
+    assert any("places: hebrew" in w for w in check(HE, EN + " He left Egypt.", conventions={"places": "hebrew"}))
+    # a book.json from before the split: places go the way of the names
+    assert any("places: hebrew" in w for w in check(HE, EN + " He left Egypt.", conventions={"names": "hebrew"}))
+    assert check(HE, EN + " He left Egypt.", conventions={"names": "my own sentence"}) == []
 
 
 def test_hebrew_left_in_english_output():
@@ -170,10 +179,11 @@ def test_new_book_gets_conventions_and_every_request_carries_them(tmp_path, monk
     fake = Fake(words={"פסקה 2": "and God spoke to Moses"})
     work = run(tmp_path, monkeypatch, fake)
     book = json.loads((work / "book.json").read_text(encoding="utf-8"))
-    assert book["conventions"] == {"divine_name": "hashem", "names": "hebrew", "terms": "hebrew",
-                                   "pronunciation": "sephardi", "references": "as_source"}
+    assert book["conventions"] == {"divine_name": "hashem", "names": "hebrew", "places": "english",
+                                   "terms": "hebrew", "pronunciation": "sephardi", "references": "as_source"}
     sent = fake.calls[0][1]["book"]["conventions"]
-    assert len(sent) == 5 and "'Hashem'" in sent[0] and "Moshe" in sent[1]
+    assert len(sent) == 6 and "'Hashem'" in sent[0] and "Moshe" in sent[1]
+    assert "people" in sent[1] and "places" not in sent[1] and "Egypt" in sent[2]  # people and places apart
     assert '"book.conventions"' in fake.calls[0][0]
     # 'God' and 'Moses' against them: asked again once with the reason, then listed
     assert [[p["id"] for p in req["paragraphs"]] for _, req in fake.calls] == [["p1", "p2", "p3"], ["p2"]]
@@ -189,8 +199,10 @@ def test_the_books_own_choices_win_and_a_book_under_way_is_left_alone(tmp_path, 
     monkeypatch.setattr(T, "get_provider", lambda name, **k: fake)
     assert T.translate(work, "openai", src="Hebrew", tgt="English") == []
     sent = fake.calls[0][1]["book"]["conventions"]
-    assert len(fake.calls) == 1 and len(sent) == 3 and "'the Lord'" in sent[0] and "Moses" in sent[1]
-    assert sent[2] == "house: write Rebbe, never Rabbi"          # the user's own sentence, as written
+    assert len(fake.calls) == 1 and len(sent) == 4 and "'the Lord'" in sent[0] and "Moses" in sent[1]
+    # a book.json from before places had their own choice: they go the way of the names, as then
+    assert sent[2].startswith("Names of places are in their usual English form")
+    assert sent[3] == "house: write Rebbe, never Rabbi"          # the user's own sentence, as written
     # a book with translated pages and no conventions keeps going as it was
     work = make_work(tmp_path / "b", [[para(1, 300)], [para(2, 300)]])
     (work / "translations").mkdir()

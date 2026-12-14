@@ -19,7 +19,8 @@ file) against synthetic pages whose truth is exact. Use it before and after a ch
 
    `--books a,b` or `--books all` chooses the books (default: one of each family), `--pages N` the pages of
    each (default 3), `--fresh` reads the pages again. `--translation` also sets a made-up English
-   translation 1.8 times as long and reports the type size it came out at. The table has one column per
+   translation 1.8 times as long and reports the type size it came out at, and scores the flowing edition
+   (`rebuild --flow`). The table has one column per
    book; `OUT/summary.json` and `OUT/<book>.json` hold everything.
 
 3. One work folder that is already rebuilt:
@@ -43,6 +44,11 @@ What the main numbers mean (1.0 is best unless said):
 | docx `para_order_lis`, `sect_bidi`, `page_start`, `page_fmt`, `rashi_face` | the Word file: order, direction, page numbering, Rashi face |
 | pdf `title`, `lang`, `r2l`, `page_labels` | the PDF's catalog |
 | translation `dominant_pt`, `under_8pt` | size most of the translated text is set in; share under 8 pt |
+| flow `body_pt`, `min_pt`, `under_8pt`, `flow_pages` | the flowing edition of the translation: its sizes and page count |
+| flow `text_cer`, `paragraphs_found`, `order_lis` | its PDF text against the translation it was given (0 / 1 / 1 is best): all there, in order |
+| flow `spans_outside_block`, `lines_set_smaller` | text outside the text block; lines that had to be set smaller (0 is best) |
+| flow `source_marks`, `search_hit` | printed-page notes in the margin (one per printed page); a three-word phrase is found |
+| flow `docx_word_f1`, `docx_headings` | the flowing Word file: its words against the translation; paragraphs in Title/Heading styles |
 
 Known limits: `baseline_err_em` is biased (truth boxes include descenders); a running head in pieces
 comes back from the PDF as one line, which costs `pdf_line_recall`; the synthetic pages have no frames,

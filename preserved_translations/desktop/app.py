@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
+import threading
+import time
 import traceback
 from pathlib import Path
 
@@ -17,7 +19,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QTabWidget, QVBoxLayout, QWidget)
 
 from .. import jobs, vflat
+from ..errors import STOPPED, Stopped
 from ..library import Library, PackageError
+from ..prompt import CONVENTION_LABELS
 from ..providers import models
 from ..providers.llm import BACKENDS, LLM
 from ..scripts import SCRIPTS
@@ -62,10 +66,20 @@ def fetch_models(backend: str, key: str | None, base_url: str | None, then=None,
 class Worker(QObject):
     line = Signal(str)
     done = Signal(object, str)  # result, error
+    progress = Signal(int, int, str)  # pages done, pages in all, note
 
     def __init__(self, fn, *a, **kw):
         super().__init__()
         self.fn, self.a, self.kw = fn, a, kw
+        self.stop = threading.Event()  # set by the Stop button and by closing the window
+        self.stopped = False
+
+    def report(self, done, total, note=""):
+        """The job's progress callback (jobs.extract_book, translate): shows
+        how far it is, and stops the job here when Stop was pressed."""
+        if self.stop.is_set():
+            raise Stopped()
+        self.progress.emit(int(done), int(total), str(note or ""))
 
     def run(self):
         class Stream:
@@ -81,6 +95,9 @@ class Worker(QObject):
             with contextlib.redirect_stdout(Stream()):
                 r = self.fn(*self.a, **self.kw)
             self.done.emit(r, "")
+        except Stopped:
+            self.stopped = True
+            self.done.emit(None, "")
         except Exception as e:  # shown to the user in plain words; the technical text goes to the log
             from ..errors import explain, scrub
             self.line.emit(scrub(traceback.format_exc(limit=3)))
@@ -571,6 +588,51 @@ class VflatDialog(QDialog):
         return out
 
 
+class ConventionsDialog(QDialog):
+    """"Names and terms": how this book's translation writes the Divine
+    name, names of people and of places, Torah terms, which pronunciation,
+    and references (work/book.json "conventions", sent with every request)."""
+
+    def __init__(self, title: str, conv: dict, parent=None):
+        super().__init__(parent)
+        self.conv = dict(conv)
+        self.setWindowTitle(f"Names and terms: {title}")
+        f = QFormLayout(self)
+        intro = QLabel("How the translation of this book writes names and terms. The translator is told these "
+                       "with every page, so the whole book is written one way.")
+        intro.setWordWrap(True)
+        f.addRow(intro)
+        self.boxes: dict[str, QComboBox] = {}
+        for key, (label, choices) in CONVENTION_LABELS.items():
+            box = QComboBox()
+            for val, text in choices.items():
+                box.addItem(text, val)
+            cur = str(self.conv.get(key) or "").strip()
+            if cur and cur.lower() not in choices:  # a sentence of the person's own, written into book.json
+                box.addItem("Your own wording: " + (cur if len(cur) <= 50 else cur[:50] + "…"), cur)
+            box.addItem("No rule (the translator decides)", "")
+            i = box.findData(cur.lower() if cur.lower() in choices else cur)
+            box.setCurrentIndex(i if i >= 0 else box.count() - 1)
+            self.boxes[key] = box
+            f.addRow(label, box)
+        note = QLabel("Pages already translated stay as they are. A paragraph that breaks one of these "
+                      "(“God” in a book that writes Hashem) is asked for once more, and if it still does, it "
+                      "is listed under “Paragraphs to look at”.")
+        note.setWordWrap(True)
+        f.addRow(note)
+        bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        f.addRow(bb)
+
+    def chosen(self) -> dict:
+        """The book's choices with the window's picks (other keys of the book's own are kept)."""
+        out = dict(self.conv)
+        for key, box in self.boxes.items():
+            out[key] = box.currentData() or ""
+        return out
+
+
 class Main(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -664,6 +726,9 @@ class Main(QMainWindow):
         self.script.currentIndexChanged.connect(self.set_script)
         trow.addWidget(QLabel("Written in:"))
         trow.addWidget(self.script)
+        self.b_conv = QPushButton("Names and terms…")
+        self.b_conv.clicked.connect(self.open_conventions)
+        trow.addWidget(self.b_conv)
         trow.addStretch(1)
         sett = QPushButton("Settings…")
         sett.clicked.connect(self.open_settings)
@@ -694,9 +759,65 @@ class Main(QMainWindow):
                       (self.b_del, self.delete_book)):
             b.clicked.connect(fn)
             btns.addWidget(b)
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 0)
+        # a long job: how far it is, and Stop
+        self.progress = QWidget()
+        pr = QHBoxLayout(self.progress)
+        pr.setContentsMargins(0, 0, 0, 0)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 0)
+        self.bar.setTextVisible(False)
+        self.progress_lbl = QLabel()
+        self.b_stop = QPushButton("Stop")
+        self.b_stop.setToolTip("Stops after the page being worked on. What is finished is saved; press the "
+                               "same button again later to go on from there.")
+        self.b_stop.clicked.connect(self.stop_job)
+        pr.addWidget(self.bar, 1)
+        pr.addWidget(self.progress_lbl)
+        pr.addWidget(self.b_stop)
         self.progress.hide()
+        self._closing = False
+        # paragraphs the free check still doubts (work/audit/flags.json), after translating
+        self.flags_box = QWidget()
+        fb = QVBoxLayout(self.flags_box)
+        fb.setContentsMargins(0, 0, 0, 0)
+        self.flags_lbl = QLabel()
+        self.flags_lbl.setWordWrap(True)
+        self.flags_table = QTableWidget(0, 3)
+        self.flags_table.setHorizontalHeaderLabels(["Page", "Paragraph", "What to look at"])
+        self.flags_table.verticalHeader().hide()
+        self.flags_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.flags_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.flags_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.flags_table.setWordWrap(True)
+        fh = self.flags_table.horizontalHeader()
+        fh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        fh.setSectionResizeMode(1, QHeaderView.Interactive)
+        fh.setStretchLastSection(True)
+        self.flags_table.setColumnWidth(1, 260)
+        self.flags_table.itemSelectionChanged.connect(self.flag_selected)
+        self.flags_table.itemDoubleClicked.connect(lambda *_: self.flag_open())
+        self.flag_text = QPlainTextEdit()
+        self.flag_text.setReadOnly(True)
+        self.flag_text.setMaximumHeight(96)
+        self._flags: list[dict] = []
+        frow = QHBoxLayout()
+        self.b_flag_open = QPushButton("Open the page")
+        self.b_flag_open.setToolTip("Opens the page in Learn, to read the original beside its translation.")
+        self.b_flag_again = QPushButton("Translate this page again")
+        self.b_flag_again.setToolTip("Asks the translator for this one page again (the other pages are left as "
+                                     "they are). The translation it has now is kept in the book's work folder "
+                                     "(audit/earlier) and put back if the new one cannot be had.")
+        self.b_flag_ok = QPushButton("It is fine: take off the list")
+        for b_, fn in ((self.b_flag_open, self.flag_open), (self.b_flag_again, self.flag_again),
+                       (self.b_flag_ok, self.flag_dismiss)):
+            b_.clicked.connect(fn)
+            frow.addWidget(b_)
+        frow.addStretch(1)
+        fb.addWidget(self.flags_lbl)
+        fb.addWidget(self.flags_table, 1)
+        fb.addWidget(self.flag_text)
+        fb.addLayout(frow)
+        self.flags_box.hide()
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         # pages to photograph again (sefer_ocr.rescan), after reading
@@ -772,6 +893,7 @@ class Main(QMainWindow):
         rv.addWidget(self.progress)
         rv.addWidget(self.vflat_row)
         rv.addWidget(self.rescan_box, 1)
+        rv.addWidget(self.flags_box, 1)
         rv.addWidget(self.log, 1)
 
         split = QSplitter()
@@ -907,6 +1029,8 @@ class Main(QMainWindow):
                   self.b_web, self.b_folder, self.b_del, self.target, self.style, self.packs):
             w.setEnabled(has and self.thread is None)
         if not has:
+            self.b_conv.setEnabled(False)
+            self.flags_box.hide()
             self.title.setText("No books yet")
             self.stat.setText("Import a package from Sefer Scanner (AirDrop/Files the .zip to this computer), "
                               "a PDF, page images, or a folder of book folders. You can drop them on this window.")
@@ -932,7 +1056,15 @@ class Main(QMainWindow):
         self.b_open.setEnabled(bool(st["pdf"]) and self.thread is None)
         self.b_learn.setEnabled(st["extracted"] > 0)
         self.find.setEnabled(st["extracted"] > 0)
+        fits = jobs.conventions_apply(b)
+        self.b_conv.setEnabled(fits and self.thread is None)
+        self.b_conv.setToolTip("How this book's translation writes the Divine name (Hashem, G-d, God), names of "
+                               "people (Moshe or Moses) and places (Egypt or Mitzrayim), Torah terms, which "
+                               "pronunciation, and references." if fits else
+                               "For a book in Hebrew letters translated into English with the General type. "
+                               "(The Shiurim type has its own fixed way of writing names and terms.)")
         self.show_rescan(b)
+        self.show_flags(b)
         self.show_vflat()
 
     # --- photos sent from vFlat later --------------------------------------------
@@ -1299,34 +1431,175 @@ class Main(QMainWindow):
         if b and t.strip():
             b.save_info(target=t.strip())
 
-    def start(self, label: str, fn, *a, then=None, **kw):
+    def start(self, label: str, fn, *a, then=None, progress: str = "", **kw):
+        """Run fn in the background. progress: for a job that reports its
+        pages and can be stopped (it takes a progress callback), the word
+        for the bar: "Reading", "Translating"."""
         if self.thread:
             return
         self.say(f"— {label}")
+        self.bar.setRange(0, 0)
+        self.progress_lbl.setText(progress + "…" if progress else "")
+        self.b_stop.setVisible(bool(progress))
+        self.b_stop.setEnabled(True)
+        self.b_stop.setText("Stop")
         self.progress.show()
         self.thread = QThread()
         self.worker = Worker(fn, *a, **kw)
+        if progress:
+            self.worker.kw["progress"] = self.worker.report
+            self.worker.progress.connect(self._progress)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.line.connect(self.say)
 
         self._job = (label, then)
+        self._pace = [progress, None, 0, 0.0]  # word, pages done at the first report, pages done, time of the first
         self.worker.done.connect(self._finished)  # bound method of the window: runs in the UI thread
         self.thread.start()
         self.show_book()
 
+    def _progress(self, done: int, total: int, note: str):
+        pace = self._pace
+        if pace[1] is None or done < pace[2]:  # the first report, or the count began again (a second reading)
+            pace[1], pace[3] = done, time.monotonic()
+        pace[2] = done
+        if total > 0:
+            self.bar.setRange(0, total)
+            self.bar.setValue(done)
+        if not self.worker.stop.is_set():
+            self.progress_lbl.setText(jobs.progress_text(pace[0], done, total, time.monotonic() - pace[3], pace[1])
+                                      + (f" ({note})" if note.startswith("waiting") else ""))
+
+    def stop_job(self):
+        """Stop: the job ends at its next page or request; what is finished is kept."""
+        if self.thread is None or not self._pace[0]:
+            return
+        self.worker.stop.set()
+        self.b_stop.setEnabled(False)
+        self.b_stop.setText("Stopping…")
+        self.progress_lbl.setText("Stopping after this page. What is finished is saved.")
+
+    def closeEvent(self, e):
+        """Closing during a job: ask, stop the job safely, then close."""
+        if self.thread is None:
+            e.accept()
+            return
+        e.ignore()
+        if self._closing:
+            return  # already asked: the window closes when the job has stopped
+        label = self._job[0]
+        can_stop = bool(self._pace[0])
+        if QMessageBox.question(self, "DafLingo is still working", (
+                f"“{label}” is still running.\n\nStop it and close? The pages finished so far are saved, and "
+                "the same button goes on from there next time." if can_stop else
+                f"“{label}” is still running and cannot be stopped half way.\n\nClose the window as soon as "
+                "it has finished?")) != QMessageBox.Yes:
+            return
+        self._closing = True
+        if can_stop:
+            self.stop_job()
+        else:
+            self.progress_lbl.setText("The window closes when this has finished.")
+
     def _finished(self, result, err):
         label, then = self._job
+        stopped = self.worker.stopped
         self.thread.quit()
         self.thread.wait()
         self.thread = None
         self.progress.hide()
+        if self._closing:
+            self.close()
+            return
+        if stopped:
+            self.say("■ " + STOPPED)
         if err:
             self.say("✗ " + err)
             QMessageBox.warning(self, label, err)
         self.refresh()
-        if not err and then:
+        if not err and not stopped and then:
             then(result)
+
+    # --- names and terms ----------------------------------------------------------
+    def open_conventions(self):
+        b = self.book()
+        if not b:
+            return
+        dlg = ConventionsDialog(b.title, jobs.book_conventions(b), self)
+        if dlg.exec() == QDialog.Accepted:
+            conv = jobs.set_conventions(b, dlg.chosen())
+            self.say("Names and terms saved for this book"
+                     + (" (pages already translated stay as they are)." if b.status()["translated"] else "."))
+            return conv
+
+    # --- paragraphs to look at ------------------------------------------------------
+    def show_flags(self, b):
+        rows = jobs.flag_rows(b) if b and b.status()["translated"] else []
+        self._flags = rows
+        self.flags_table.setRowCount(0)
+        if not rows:
+            self.flags_box.hide()
+            return
+        self.flags_lbl.setText(f"<b>Paragraphs to look at ({len(rows)})</b>. Each translated paragraph is "
+                               "checked against its original (length, numbers, references, this book's names "
+                               "and terms). These still looked wrong after asking for them a second time.")
+        self.flags_table.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            for c, t in enumerate(jobs.flag_cells(r)):
+                it = QTableWidgetItem(t)
+                it.setToolTip(t)
+                self.flags_table.setItem(i, c, it)
+        self.flags_table.resizeRowsToContents()
+        self.flags_box.show()
+        self.flags_table.selectRow(0)
+
+    def _flag(self) -> dict | None:
+        i = self.flags_table.currentRow()
+        return self._flags[i] if 0 <= i < len(self._flags) else None
+
+    def flag_selected(self, *_):
+        r = self._flag()
+        busy = self.thread is not None
+        self.b_flag_open.setEnabled(bool(r))
+        self.b_flag_ok.setEnabled(bool(r) and not busy)
+        self.b_flag_again.setEnabled(bool(r) and not busy)
+        self.flag_text.setPlainText(f"Original: {r['source']}\n\nTranslation: {r['translation'] or '(none)'}"
+                                    if r else "")
+
+    def flag_open(self):
+        r = self._flag()
+        if r:
+            self.open_learn(page=r["page"])
+
+    def flag_dismiss(self):
+        r, b = self._flag(), self.book()
+        if r and b:
+            jobs.dismiss_flag(b, r)
+            self.show_flags(b)
+
+    def flag_again(self):
+        r, b = self._flag(), self.book()
+        if not r or not b:
+            return
+        name = self.translator(b)
+        if name in ("mcp", "manual"):
+            QMessageBox.information(self, "Translate this page again", "This book is translated from the Claude "
+                                    "or ChatGPT desktop app, or by hand, so a page cannot be asked for again "
+                                    "from here. Open the page and correct it there, or choose an API translator "
+                                    "for this book.")
+            return
+        try:
+            kw = self.st.provider_kwargs(name)
+        except Exception as e:
+            QMessageBox.warning(self, "Translate", str(e))
+            return
+
+        def after(missing):
+            self.say(f"Page {r['page']} was not translated again: its earlier translation is kept."
+                     if r["page"] in missing else f"✓ Page {r['page']} translated again.")
+        self.start(f"Translate page {r['page']} again", jobs.retranslate_page, b, r["page"], name,
+                   then=after, progress="Translating", **kw)
 
     # --- actions --------------------------------------------------------------
     def import_dialog(self):
@@ -1383,7 +1656,7 @@ class Main(QMainWindow):
                 self._resolve_spots(b, then=lambda: then and then(result))
             elif then:
                 then(result)
-        self.start("Read pages", jobs.extract_book, self.book(), then=after)
+        self.start("Read pages", jobs.extract_book, self.book(), then=after, progress="Reading")
 
     def do_translate(self, *_, then=None):
         b = self.book()
@@ -1409,8 +1682,8 @@ class Main(QMainWindow):
                 self.say(f"{len(missing)} pages still have no translation.")
             if then:
                 then(missing)
-        self.start(f"Translate into {b.info.get('target', 'Hebrew')}", jobs.translate_book, b, name,
-                   then=after, **kw)
+        self.start(f"Translate into {jobs.languages(b)[1]}", jobs.translate_book, b, name,
+                   then=after, progress="" if name == "manual" else "Translating", **kw)
 
     def do_render(self, *_):
         self.start("Make translated PDF", jobs.render_book, self.book(),
@@ -1436,10 +1709,11 @@ class Main(QMainWindow):
         if q:
             self.open_learn(find=q)
 
-    def open_learn(self, *_, find: str = ""):
+    def open_learn(self, *_, find: str = "", page: str = ""):
         """Learning mode: the original page, with the translation of a tapped
         word or selected phrase in a side panel (text-only model look-ups).
-        find: a word or phrase to look for in the book's OCR text."""
+        find: a word or phrase to look for in the book's OCR text; page: the
+        page to open at (a paragraph to look at)."""
         old = getattr(self, "_learn", None)
         b = self.book()
         if old is not None and old.isVisible() and old.book.work == b.work:
@@ -1447,6 +1721,8 @@ class Main(QMainWindow):
             old.activateWindow()
             if find:
                 old.find_text(find)
+            if page:
+                old.pages.setCurrentIndex(max(0, old.pages.findData(page)))
             return
         from .learn_view import LearnWindow
         name = self.translator(b)
@@ -1460,6 +1736,8 @@ class Main(QMainWindow):
             return get_provider(name, **kw)
         factory = None if name in ("manual", "mcp") else make_provider
         self._learn = LearnWindow(b.work, b.title, src, tgt, factory, name, self, find=find)
+        if page:
+            self._learn.pages.setCurrentIndex(max(0, self._learn.pages.findData(page)))
         self._learn.show()
 
     def make_website(self, *_):

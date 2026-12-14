@@ -91,7 +91,7 @@ EXTRA = {
    the style the glossary uses (default: modern Sephardi pronunciation, e.g.
    Shabbat, mitzvah, Gemara, unless "book.conventions" says otherwise), with a
    short English gloss the first time when helpful. Divine names and the
-   names of people follow "book.conventions"; when the book has none, write
+   names of people and places follow "book.conventions"; when the book has none, write
    them the way the "before" paragraphs and the glossary do. Biblical and
    Talmudic quotations are translated; source references as Genesis 1:1,
    Sukkah 2b (book names in the form "book.conventions" gives for names).""",
@@ -116,12 +116,19 @@ CONVENTIONS = {
                "הקדוש ברוך הוא is 'the Holy One, blessed be He'; never 'G-d' or 'Hashem'.",
     },
     "names": {
-        "hebrew": "Names of people, places and books of Tanach are in their Hebrew form, transliterated: Moshe, "
-                  "Yitzchak, Yaakov, Shlomo, Yerushalayim, Bereishit / Bereishis; never Moses, Isaac, Jacob, "
-                  "Solomon. Source references use the same book names.",
-        "english": "Names of people, places and books of Tanach are in their usual English form: Moses, Isaac, "
-                   "Jacob, Solomon, Jerusalem, Genesis; never Moshe, Yitzchak, Yaakov. The title is 'Rabbi' or "
-                   "'Rav' as the person is known.",
+        "hebrew": "Names of people and of the books of Tanach are in their Hebrew form, transliterated: Moshe, "
+                  "Yitzchak, Yaakov, Shlomo, Bereishit / Bereishis; never Moses, Isaac, Jacob, Solomon. Source "
+                  "references use the same book names.",
+        "english": "Names of people and of the books of Tanach are in their usual English form: Moses, Isaac, "
+                   "Jacob, Solomon, Genesis; never Moshe, Yitzchak, Yaakov. The title is 'Rabbi' or 'Rav' as "
+                   "the person is known.",
+    },
+    "places": {
+        "english": "Names of places are in their usual English form: Israel / the Land of Israel, Egypt, "
+                   "Jerusalem, Babylon; never Mitzrayim, Yerushalayim, Bavel. A place inside a kept Hebrew "
+                   "term or a book's title stays as it is there.",
+        "hebrew": "Names of places are in their Hebrew form, transliterated: Eretz Yisrael, Mitzrayim, "
+                  "Yerushalayim, Bavel; never Egypt, Jerusalem, Babylon.",
     },
     "terms": {
         "hebrew": "Torah terms an English-speaking Torah reader knows stay in transliterated Hebrew, every time: "
@@ -145,8 +152,33 @@ CONVENTIONS = {
                            "in their own (round) brackets.",
     },
 }
-DEFAULT_CONVENTIONS = {"divine_name": "hashem", "names": "hebrew", "terms": "hebrew",
+DEFAULT_CONVENTIONS = {"divine_name": "hashem", "names": "hebrew", "places": "english", "terms": "hebrew",
                        "pronunciation": "sephardi", "references": "as_source"}
+
+# For the app's "Names and terms" window: each key's question and its choices in plain words.
+CONVENTION_LABELS = {
+    "divine_name": ("The Divine name", {"hashem": "Hashem (and G-d)", "g-d": "G-d", "god": "God / the Lord"}),
+    "names": ("Names of people", {"hebrew": "Hebrew: Moshe, Yitzchak, Shlomo",
+                                  "english": "English: Moses, Isaac, Solomon"}),
+    "places": ("Names of places", {"english": "English: Israel, Egypt, Jerusalem",
+                                   "hebrew": "Hebrew: Eretz Yisrael, Mitzrayim, Yerushalayim"}),
+    "terms": ("Torah terms", {"hebrew": "Hebrew: mitzvah, teshuvah, kohen",
+                              "english": "English: commandment, repentance, priest"}),
+    "pronunciation": ("Pronunciation", {"sephardi": "Sephardi / Israeli: Shabbat, mitzvot",
+                                        "ashkenazi": "Ashkenazi: Shabbos, mitzvos"}),
+    "references": ("References", {"as_source": "Only those the book prints",
+                                  "add_in_brackets": "Add missing ones in [square brackets]"}),
+}
+
+
+def with_places(conv):
+    """The book's choices with "places" filled in for a book.json written
+    before places had a choice of their own: they follow "names", as they
+    did then, so a book under way does not change its ways."""
+    if isinstance(conv, dict) and "places" not in conv \
+            and str(conv.get("names") or "").strip().lower() in CONVENTIONS["places"]:
+        conv = dict(conv, places=str(conv["names"]).strip().lower())
+    return conv
 
 
 def conventions_text(conv) -> list[str]:
@@ -155,6 +187,7 @@ def conventions_text(conv) -> list[str]:
     user's own wording and is sent as written."""
     if not isinstance(conv, dict):
         return [str(conv)] if conv else []
+    conv = with_places(conv)
     out = []
     for k in [*CONVENTIONS, *(k for k in conv if k not in CONVENTIONS)]:
         v = conv.get(k)

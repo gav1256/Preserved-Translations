@@ -15,6 +15,9 @@ Four layers are scored apart, so a loss is blamed on the right stage:
   model    page model (analyze.py): roles, columns, alignment
   pdf      the PDF's own text layer and its rendered pixels vs ground truth
   docx     paragraphs, order, fonts, page numbers and direction of the Word file
+With --translation, also the translated rebuild: the size its page-for-page
+layout comes out at, and the flowing edition (flow_eval: all the text there,
+in order, at a reading size).
 
 No network, no model: PyMuPDF, numpy, OpenCV only. Nothing from the books
 is kept in this repository: the pages and the truth stay in SYN_DIR.
@@ -344,6 +347,98 @@ def body_pt(pdf: Path) -> dict:
     return {"dominant_pt": max(sizes, key=sizes.get), "under_8pt": sum(v for k, v in sizes.items() if k < 8) / tot}
 
 
+def flow_eval(work: Path) -> dict:
+    """The flowing edition of a translated rebuild (clean/translation/flow.pdf,
+    flow.docx) against the translation it was given: is every word there, in
+    reading order, at what size, on how many pages, with anything cut off.
+
+    The text expected: per printed page, the main stream's paragraphs, then
+    each other stream's (the rule flow.py documents), from the layout and the
+    translations alone. The PDF's text: its dark spans (the running head, the
+    page numbers, the margin notes and the notes' labels are grey)."""
+    out = work / "clean" / "translation"
+    rep = json.loads((out / "flow-report.json").read_text(encoding="utf-8"))
+    paras: list[str] = []
+    for lp in sorted((work / "layout").glob("*.json")):
+        lay = json.loads(lp.read_text(encoding="utf-8"))
+        tr = json.loads((work / "translations" / lp.name).read_text(encoding="utf-8"))
+        segs = {sg["id"]: sg for sg in lay["segments"]}
+        by_id = {p_["id"]: p_ for p_ in lay["paragraphs"]}
+        streams = [st for st in lay["streams"] if st.get("level", 0) != -1]
+        for st in sorted(streams, key=lambda st: st.get("level", 0) != 0):   # main text first (stable)
+            for pid in st["paragraphs"]:
+                for sid in by_id[pid]["segs"]:
+                    sg = segs.get(sid)
+                    if sg is None or sg.get("role") in ("head", "pageno", "foot") or sg.get("kind") == "skip":
+                        continue
+                    t = norm(str(tr.get(sid) or sg.get("text") or "").replace("**", ""))
+                    if t:
+                        paras.append(t)
+    doc = pymupdf.open(out / "flow.pdf")
+    x0, y0, x1, y1 = rep["text_block"]
+    got, sizes, outside, marks = [], {}, 0, []
+    for page in doc:
+        for b in page.get_text("dict")["blocks"]:
+            for l in b.get("lines", []):
+                for sp in l["spans"]:
+                    t = sp["text"].strip()
+                    if not t:
+                        continue
+                    if sp["color"] != 0x141414:
+                        if re.fullmatch(r"\[(p\. \w+|scan \d+)\]", t):
+                            marks.append((page.number + 1, t))
+                        continue
+                    got.append(t)
+                    sizes[round(sp["size"], 1)] = sizes.get(round(sp["size"], 1), 0) + len(t)
+                    bb = sp["bbox"]
+                    outside += bb[0] < x0 - 1.5 or bb[2] > x1 + 1.5 or bb[1] < y0 - 12 or bb[3] > y1 + 6
+    text, want = norm(" ".join(got)), " ".join(paras)
+    tot = sum(sizes.values()) or 1
+    try:
+        from rapidfuzz.distance import Levenshtein
+        cer = Levenshtein.distance(text, want) / max(1, len(want))
+    except ImportError:      # word by word: slower, and a wrong word counts whole
+        cer = lev(" ".join(text.split()), want) / max(1, len(want)) if len(want) < 4000 else None
+    # reading order: where each expected paragraph starts in the PDF's text
+    pos = []
+    for t in paras:
+        i = text.find(t[:40])
+        pos.append(i)
+    found = [i for i in pos if i >= 0]
+    res = {"flow_pages": doc.page_count, "source_pages": rep["source_pages"],
+           "body_pt": max(sizes, key=sizes.get) if sizes else None, "min_pt": min(sizes) if sizes else None,
+           "under_8pt": sum(v for k, v in sizes.items() if k < 8) / tot,
+           "text_cer": cer, "paragraphs_found": len(found) / max(1, len(paras)),
+           "order_lis": lis(found) / max(1, len(found)), "spans_outside_block": int(outside),
+           "lines_set_smaller": rep.get("lines_set_smaller"), "source_marks": len(marks),
+           "search_hit": None}
+    # a phrase of the translation is found by the viewer's own search
+    probes = [" ".join(t.split()[2:5]) for t in paras if len(t.split()) >= 6][:60]
+    if probes:
+        res["search_hit"] = sum(any(pg.search_for(q) for pg in doc) for q in probes) / len(probes)
+    dx = out / "flow.docx"
+    if dx.exists():
+        import zipfile
+        z = zipfile.ZipFile(dx)
+        xml = z.read("word/document.xml").decode("utf-8")
+        ps = re.findall(r"<w:p[ >].*?</w:p>", xml, flags=re.S)
+        style = lambda p_: (re.search(r'<w:pStyle w:val="([^"]+)"', p_) or [None, ""])[1]  # noqa: E731
+        body = [p_ for p_ in ps if style(p_) not in ("PTFlowNoteLabel",)]
+        dtext = norm(" ".join("".join(re.findall(r"<w:t[^>]*>([^<]*)</w:t>", re.sub(
+            r'<w:r>(?:(?!</w:r>).)*?<w:rStyle w:val="PTSourcePage"/>.*?</w:r>', "", p_, flags=re.S))) for p_ in body))
+        import html as _html
+        dtext = norm(_html.unescape(dtext))
+        a, b_ = dtext.split(), want.split()
+        from collections import Counter
+        common = sum((Counter(a) & Counter(b_)).values())
+        res.update({"docx_word_f1": 2 * common / max(1, len(a) + len(b_)),
+                    "docx_headings": sum(style(p_).startswith(("Heading", "Title")) for p_ in ps),
+                    "docx_paragraphs": len(ps), "docx_source_marks": xml.count('w:val="PTSourcePage"'),
+                    "docx_footnotes_part": "word/footnotes.xml" in z.namelist()
+                    and "<w:footnoteReference" in xml})
+    return res
+
+
 def score(work: Path, gt_dir: Path, text: str = "original", json_out: Path | None = None, quiet: bool = False) -> dict:
     a = argparse.Namespace(work=work, gt=gt_dir, text=text, json=json_out)
     pdf = a.work / "clean" / a.text / "book.pdf"
@@ -449,6 +544,10 @@ def run(syn: Path, out: Path, books: list[str], pages: int, translation: bool, f
             fit = work / "clean" / "translation" / "fit.json"
             if fit.exists():
                 r["translation"]["fit"] = json.loads(fit.read_text(encoding="utf-8")).get("summary")
+            # the flowing edition (written by itself too: the default writes it only when the pages are tight)
+            r["translation"]["auto_flow"] = bool(tr.get("flow"))
+            rebuild(work, "translation", flow=True, progress=lambda *_: None)
+            r["translation"]["flow"] = flow_eval(work)
         res[b] = r
     if not res:
         return res
@@ -466,6 +565,11 @@ def run(syn: Path, out: Path, books: list[str], pages: int, translation: bool, f
         for k in ("dominant_pt", "under_8pt", "docx_sect_bidi", "docx_page_fmt", "tight_pages"):
             vs = [res[n]["translation"].get(k, (res[n]["translation"].get("fit") or {}).get(k)) for n in names]
             print(f"translation {k:12s} " + " ".join(f"{str(round(v, 3) if isinstance(v, float) else v):>14s}" for v in vs))
+        for k in ("auto_flow", "flow_pages", "body_pt", "min_pt", "under_8pt", "text_cer", "paragraphs_found", "order_lis",
+                  "spans_outside_block", "lines_set_smaller", "source_marks", "search_hit", "docx_word_f1",
+                  "docx_headings"):
+            vs = [(res[n]["translation"].get("flow") or {}).get(k, res[n]["translation"].get(k)) for n in names]
+            print(f"flow {k:19s} " + " ".join(f"{str(round(v, 4) if isinstance(v, float) else v):>14s}" for v in vs))
     (out / "summary.json").write_text(json.dumps(
         {n: {"mean": r["mean"], "pdf": r["pdf"], "docx": r.get("docx"), "translation": r.get("translation")}
          for n, r in res.items()}, ensure_ascii=False, indent=1), encoding="utf-8")

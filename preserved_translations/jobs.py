@@ -596,6 +596,161 @@ def translate_book(book: Book, provider: str, **kw) -> list[str]:
     return translate(book.work, provider, src=src, tgt=tgt, notes=book.info.get("notes", ""), **opts)
 
 
+# ---------------------------------------------------------------- names and terms (book.json "conventions")
+
+def conventions_apply(book: Book) -> bool:
+    """The listed choices are written for a book in Hebrew letters going
+    into English, under a translation type that leaves them open (shiurim
+    has its own house style for them)."""
+    from . import styles
+    from .check import script_of_language
+    src, tgt = languages(book)
+    if styles.get(book.info.get("style")).conventions is None:
+        return False
+    return tgt == "English" and (is_hebrew_letters(book) or script_of_language(src) == "hebrew")
+
+
+def book_conventions(book: Book) -> dict:
+    """The book's choices for the app's "Names and terms" window."""
+    from . import styles
+    from .translate import book_conventions as read
+    src, tgt = languages(book)
+    src = "Hebrew" if is_hebrew_letters(book) else src
+    return read(book.work, styles.get(book.info.get("style")), src, tgt)
+
+
+def set_conventions(book: Book, conv: dict) -> dict:
+    from .translate import save_conventions
+    return save_conventions(book.work, conv)
+
+
+# ---------------------------------------------------------------- paragraphs to look at (work/audit/flags.json)
+
+def plain_reason(why: str) -> str:
+    """One reason from the free check (check.py), as a sentence for a
+    person who is not a programmer."""
+    import re
+    from .prompt import CONVENTION_LABELS
+    m = re.match(r"(part \d+ of \d+: )?(.*)", why, re.S)
+    part, text = (m.group(1) or ""), m.group(2)
+    c = re.match(r"against the book's conventions \((.+?): (.+?)\): (.*)", text, re.S)
+    if c:
+        label, choices = CONVENTION_LABELS.get(c.group(1).replace(" ", "_"), (c.group(1), {}))
+        text = f"Writes {c.group(3)}, but this book's Names and terms say: {label}: " \
+               f"{choices.get(c.group(2), c.group(2))}"
+    elif text.startswith("not translated:"):
+        left_out = "left it out" in text
+        text = "Not translated: " + ("the translator skipped this paragraph" if left_out else
+                                     "the translation service would not or could not translate this paragraph")
+    elif text.startswith("bold (**)"):
+        text = "Bold lettering is opened and not closed (a stray ** in the translation)"
+    text = text[:1].upper() + text[1:]
+    return (f"{part[:1].upper() + part[1:]}" if part else "") + text
+
+
+def flag_rows(book: Book) -> list[dict]:
+    """The paragraphs the free check still doubts after asking for them
+    again, in book order: one row per paragraph with its page, how the
+    paragraph opens, its translation and the reasons in plain words."""
+    from .check import load_flags
+    from .files import read_json
+    from .translate import para_text
+    flags = load_flags(book.work)
+    if not flags:
+        return []
+    rows = []
+    stems = sorted(p.stem for p in (book.work / "layout").glob("*.json"))
+    for n, stem in enumerate(stems, 1):
+        pf = flags.get(stem)
+        if not isinstance(pf, dict) or not pf:
+            continue
+        lay = read_json(book.work / "layout" / f"{stem}.json", {})  # only the listed pages are opened
+        paras = lay.get("paragraphs") if isinstance(lay, dict) else None
+        done = read_json(book.work / "translations" / f"{stem}.paras.json", {})
+        done = done if isinstance(done, dict) else {}
+        order = {para["id"]: (k, para) for k, para in enumerate(paras or [], 1)}
+        for pid in sorted(pf, key=lambda q: order.get(q, (len(order) + 1, None))[0]):
+            why = pf[pid]
+            if not why:
+                continue
+            k, para = order.get(pid, (0, None))
+            why = [why] if isinstance(why, str) else list(why)
+            rows.append({"page": stem, "number": n, "of": len(stems), "para": pid, "para_number": k,
+                         "source": para_text(lay, para) if para else "", "translation": done.get(pid) or "",
+                         "reasons": [plain_reason(str(w)) for w in why]})
+    return rows
+
+
+def flag_cells(row: dict) -> tuple[str, str, str]:
+    """(page, paragraph, what to look at) for one row of "Paragraphs to look at"."""
+    start = " ".join(row["source"].split())
+    start = start if len(start) <= 60 else start[:60].rsplit(" ", 1)[0] + "…"
+    return (f"{row['number']} of {row['of']} ({row['page']})",
+            f"{row['para_number']}: {start}" if row["para_number"] else row["para"],
+            "; ".join(row["reasons"]))
+
+
+def dismiss_flag(book: Book, row: dict) -> None:
+    """The person looked and the paragraph is fine: take it off the list."""
+    from .check import load_flags, set_page_flags
+    pf = dict(load_flags(book.work).get(row["page"]) or {})
+    if pf.pop(row["para"], None) is not None:
+        set_page_flags(book.work, row["page"], pf)
+
+
+def set_page_aside(book: Book, stem: str) -> Path | None:
+    """Before a page is translated again: its translation moves to
+    work/audit/earlier/ (not deleted), so the page counts as not translated."""
+    tr = book.work / "translations"
+    files = [f for f in (tr / f"{stem}.json", tr / f"{stem}.paras.json") if f.exists()]
+    if not files:
+        return None
+    dest = book.work / "audit" / "earlier"
+    dest.mkdir(parents=True, exist_ok=True)
+    for f in files:
+        os.replace(f, dest / f.name)
+    return dest
+
+
+def retranslate_page(book: Book, stem: str, provider: str, **kw) -> list[str]:
+    """Translate one page again (the page of a paragraph to look at); the
+    other pages are left as they are. The earlier translation is kept in
+    work/audit/earlier/ and put back if the new one cannot be had."""
+    dest = set_page_aside(book, stem)
+    from .translate import forget_page_answers
+    forget_page_answers(book.work, stem)   # a kept answer would give the same text again
+    ok = False
+    try:
+        missing = translate_book(book, provider, only={stem}, **kw)
+        ok = stem not in missing
+        return missing
+    finally:
+        if dest and not ok:
+            for f in dest.glob(f"{stem}*.json"):
+                if f.name in (f"{stem}.json", f"{stem}.paras.json"):
+                    os.replace(f, book.work / "translations" / f.name)
+
+
+# ---------------------------------------------------------------- progress of a long job
+
+def progress_text(what: str, done: int, total: int, seconds: float = 0.0, done_at_start: int = 0) -> str:
+    """The line beside the progress bar: "Reading: page 12 of 300, about
+    25 min left". The time left is worked out from this run's pages only."""
+    if total <= 0:
+        return what
+    text = f"{what}: page {min(done + 1, total)} of {total}" if done < total else f"{what}: all {total} pages done"
+    made = done - done_at_start
+    if made >= 2 and seconds > 0 and done < total:
+        left = seconds / made * (total - done)
+        if left >= 5400:
+            text += f", about {left / 3600:.0f} h left"
+        elif left >= 90:
+            text += f", about {left / 60:.0f} min left"
+        else:
+            text += ", about a minute left"
+    return text
+
+
 def translate_options(book: Book) -> dict:
     """The book's translation type and glossaries, and the app's request size
     and second passes (the passes need an API back-end)."""

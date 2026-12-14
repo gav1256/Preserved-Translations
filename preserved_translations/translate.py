@@ -43,7 +43,7 @@ from pathlib import Path
 from sefer_ocr import flow
 from . import check as chk
 from .files import read_json, write_json, write_text
-from .prompt import PROFILE_SYSTEM, conventions_text, request_text
+from .prompt import PROFILE_SYSTEM, conventions_text, request_text, with_places
 from .providers import get_provider, parse_json_object, reply_parts
 from .providers import retry
 
@@ -274,6 +274,34 @@ def default_conventions(style, src: str, tgt: str) -> dict:
     return dict(conv)
 
 
+def book_conventions(work: Path, style=None, src: str = "", tgt: str = "") -> dict:
+    """The book's choices as they stand (book.json "conventions"), or the
+    ones a new book of this type would start with."""
+    prof = read_json(work / "book.json", {})
+    conv = prof.get("conventions") if isinstance(prof, dict) else None
+    if isinstance(conv, dict):
+        return with_places(conv)
+    started = any((work / "translations").glob("*.json")) if (work / "translations").is_dir() else False
+    return {} if started or style is None else default_conventions(style, src, tgt)
+
+
+def save_conventions(work: Path, conv: dict) -> dict:
+    """Write the book's choices into book.json (the rest of it is kept; a
+    book with no book.json yet gets its profile at the first translation).
+    An empty choice takes the key out."""
+    bp = work / "book.json"
+    prof = read_json(bp, {})
+    prof = prof if isinstance(prof, dict) else {}
+    conv = {k: v for k, v in conv.items() if v not in (None, "")}
+    if conv:
+        prof["conventions"] = conv
+    else:
+        prof.pop("conventions", None)
+    work.mkdir(parents=True, exist_ok=True)
+    write_json(bp, prof)
+    return conv
+
+
 def book_profile(work: Path, p, pages, src: str, tgt: str, notes: str = "", complete=None, style=None) -> dict:
     """work/book.json, written once from the opening pages' text when missing.
     Edit it freely: it is sent with every request. "conventions" (how the
@@ -282,8 +310,12 @@ def book_profile(work: Path, p, pages, src: str, tgt: str, notes: str = "", comp
     translated page yet, so a book under way does not change its ways."""
     bp = work / "book.json"
     started = any((work / "translations").glob("*.json")) if (work / "translations").is_dir() else False
+    chosen = None
     if bp.exists():
         prof = json.loads(bp.read_text(encoding="utf-8"))
+        if set(prof) == {"conventions"} and not started:
+            chosen = prof["conventions"]  # chosen in the app before the first translation: the profile is still to make
+    if bp.exists() and chosen is None:
         conv = default_conventions(style, src, tgt) if style is not None and not started else {}
         if conv and "conventions" not in prof:
             prof["conventions"] = conv
@@ -307,6 +339,8 @@ def book_profile(work: Path, p, pages, src: str, tgt: str, notes: str = "", comp
                 print("book profile not made:", e)
         prof.setdefault("source_language", src)
         prof.setdefault("target_language", tgt)
+        if chosen is not None:
+            prof["conventions"] = chosen
         conv = default_conventions(style, src, tgt) if style is not None else {}
         if conv and not started:
             prof.setdefault("conventions", conv)
@@ -502,11 +536,34 @@ def forget_answer(work: Path, name: str) -> None:
     """Drop an answer save_answer kept (never one a person or a chat app wrote)."""
     a = work / "answers" / f"{name}.json"
     try:
-        if json.loads(a.read_text(encoding="utf-8")).get("kept_by") == "translate":
-            a.unlink()
-            _hash_file(work, name).unlink(missing_ok=True)
+        if json.loads(a.read_text(encoding="utf-8")).get("kept_by") != "translate":
+            return
     except (OSError, ValueError, AttributeError):
-        pass
+        return
+    # Windows: a file just written can be held for a moment (a virus scanner
+    # reading it); a kept answer left behind would be used again instead of
+    # asking, so try a few times
+    import time
+    for attempt in range(6):
+        try:
+            a.unlink(missing_ok=True)
+            _hash_file(work, name).unlink(missing_ok=True)
+            return
+        except PermissionError:
+            time.sleep(0.1 * (attempt + 1))
+        except OSError:
+            return
+
+
+def forget_page_answers(work: Path, stem: str) -> None:
+    """Drop every answer save_answer kept for one page (its requests are
+    named <stem> and <stem>~N), so translating the page again asks again."""
+    d = work / "answers"
+    if not d.is_dir():
+        return
+    for a in d.glob(f"{stem}*.json"):
+        if a.stem == stem or a.stem.startswith(stem + "~"):
+            forget_answer(work, a.stem)
 
 
 _sleep = None  # tests put a fake here; None: time.sleep
@@ -516,7 +573,7 @@ _sleep = None  # tests put a fake here; None: time.sleep
 
 def translate(work: Path, provider: str = "anthropic", src: str | None = None, tgt: str = "Hebrew",
               notes: str = "", style: str | None = None, glossaries=(), chunk_chars: int | None = None,
-              edit_pass: bool = False, audit_pass: bool = False, **kw) -> list[str]:
+              edit_pass: bool = False, audit_pass: bool = False, progress=None, only=None, **kw) -> list[str]:
     """Translate every page that has no finished translation yet, in book
     order. Returns the pages still missing (e.g. with the manual provider,
     the page whose answer is awaited and everything after it).
@@ -532,7 +589,15 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
     Every translated paragraph is checked for free (length against the
     source, numbers, references, note markers, text left untranslated). One
     that looks wrong is asked for once more; what still looks wrong is
-    listed in work/audit/flags.json."""
+    listed in work/audit/flags.json.
+
+    progress(pages done, pages in the book, note): called before each page
+    and each request, and every second while waiting for a busy service. If
+    it raises (errors.Stopped: the person pressed Stop), translating stops
+    there: finished pages are written, and the finished requests of the
+    page under way are kept on disk and used when translating goes on.
+    only: page names; other pages without a translation are left for later
+    (a page translated again from the app's "Paragraphs to look at")."""
     from . import styles
     from .styles import packs
     sty = styles.get(style)
@@ -561,7 +626,21 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
     def call(system, user) -> str:
         """One request to an API back-end; waits and asks again while the
         service is busy or the network is down (providers/retry.py)."""
-        return retry.with_retries(lambda: p.complete(system, user), sleep=_sleep)
+        return retry.with_retries(lambda: p.complete(system, user), sleep=_sleep or (wait if progress else None))
+
+    at = [0]  # pages done so far, for progress
+
+    def tick(note: str = "") -> None:
+        if progress:
+            progress(at[0], len(pages), note)
+
+    def wait(seconds: float) -> None:
+        """A wait for a busy service that Stop can end."""
+        import time
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            tick("waiting for the translation service")
+            time.sleep(min(1.0, left))
 
     profile = book_profile(work, p, pages, src, tgt, notes, complete=call, style=sty)
     pack_terms, rules = packs.load(glossaries)
@@ -722,9 +801,15 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                     if para["id"] in done and done[para["id"]]:
                         before.add(stream_key(lay, para), role_of(lay, para), para_text(lay, para), done[para["id"]])
             continue
-        if missing:  # translate in order: a later page needs the earlier ones as context
+        if missing and (only is None or stem not in only):
+            # translate in order: a later page needs the earlier ones as context
             missing.append(stem)
             continue
+        if only is not None and stem not in only:
+            missing.append(stem)
+            continue
+        at[0] = k
+        tick(stem)
         units, items = [], []
         for para in lay["paragraphs"]:
             if f"{stem}/{para['id']}" in continued:
@@ -775,6 +860,8 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
         api_answers = []
         for ci, chunk in enumerate(chunks):
             name = stem if ci == 0 else f"{stem}~{ci + 1}"
+            if ci:
+                tick(f"{stem}, request {ci + 1} of {len(chunks)}")
             rest = [it for c in chunks[ci + 1:] for it in c]
             after, n = [], 0
             for it in rest:
@@ -873,4 +960,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             print(f"  {stem}: {len(page_flags)} paragraphs to look at (work/audit/flags.json)", flush=True)
         many = f" in {len(chunks)} requests" if len(chunks) > 1 else ""
         print(f"translated {stem}: {len(units)} paragraphs{many}", flush=True)
+    if not missing:
+        at[0] = len(pages)
+        tick()
     return missing
