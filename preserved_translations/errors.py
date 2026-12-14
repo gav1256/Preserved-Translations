@@ -16,6 +16,15 @@ _KEY = re.compile(r"\b(sk-[A-Za-z0-9_\-]{8,}|xai-[A-Za-z0-9_\-]{8,}|AIza[A-Za-z0
                   r"gsk_[A-Za-z0-9_\-]{8,}|Bearer\s+[A-Za-z0-9._\-]{12,})")
 
 
+class Stopped(BaseException):
+    """The person pressed Stop (or closed the window) during a long job.
+    Raised from a job's progress callback; not an Exception, so the places
+    that carry on after an error do not carry on after this."""
+
+
+STOPPED = "Stopped. What was finished is saved: press the same button again to go on from here."
+
+
 def scrub(text: str) -> str:
     """The text with anything that looks like an API key replaced."""
     return _KEY.sub("[key hidden]", text or "")

@@ -69,12 +69,15 @@ right-to-left translation.
      starts with the defaults (first choice of each), and you can change any
      of them before translating, or write a sentence of your own instead:
      `"divine_name"`: `hashem` (Hashem, G-d for אלהים, never God / the Lord),
-     `g-d`, `god`; `"names"`: `hebrew` (Moshe, Yitzchak) or `english` (Moses,
-     Isaac); `"terms"`: `hebrew` (mitzvah, Shabbat, teshuvah) or `english`
+     `g-d`, `god`; `"names"` (people): `hebrew` (Moshe, Yitzchak) or `english`
+     (Moses, Isaac); `"places"`: `english` (Israel, Egypt) or `hebrew` (Eretz
+     Yisrael, Mitzrayim), and when a book has no `"places"` they go the way
+     of its `"names"`; `"terms"`: `hebrew` (mitzvah, Shabbat, teshuvah) or `english`
      (commandment, Sabbath, repentance); `"pronunciation"`: `sephardi`
      (Shabbat) or `ashkenazi` (Shabbos); `"references"`: `as_source` (only
      the references the book prints) or `add_in_brackets` (a reference the
-     translator supplies goes in [square brackets]). The `shiurim` type has
+     translator supplies goes in [square brackets]). In the app these are
+     the book's **Names and terms…** button. The `shiurim` type has
      its own house style for these (Hashem, Ashkenazi forms). A paragraph
      that breaks a listed choice ("God", "Moses") is asked for once more and
      then listed in `work/audit/flags.json`, like the other free checks.

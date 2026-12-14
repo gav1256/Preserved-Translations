@@ -86,6 +86,8 @@ _SLIPS = {
     ("divine_name", "god"): r"\bG-d\b|\bHashem\b",
     ("names", "hebrew"): r"\b(?:Moses|Isaac|Jacob|Solomon|Rebecca|Rebekah|Joshua|Isaiah|Jeremiah|Ezekiel)\b",
     ("names", "english"): r"\b(?:Moshe|Yitzchak|Yitzhak|Yaakov|Ya'akov|Shlomo|Rivkah|Yehoshua|Yeshayahu)\b",
+    ("places", "english"): r"\b(?:Mitzrayim|Yerushalayim|Bavel)\b",
+    ("places", "hebrew"): r"\b(?:Egypt|Jerusalem|Babylon)\b",
     ("terms", "hebrew"): r"(?<!Ten )\b[Cc]ommandments?\b|\bSabbath\b",
     ("terms", "english"): r"\b[Mm]itzv(?:ah|ot|os)\b|\bShabb[ao][ts]\b",
     ("pronunciation", "sephardi"): r"\b(?:Shabbos|mitzvos|Bereishis|Shemos|Dovid|Beis HaMikdash)\b",
@@ -100,6 +102,8 @@ def convention_slips(translation: str, conventions) -> list[str]:
     the user's own is not."""
     if not isinstance(conventions, dict) or not translation:
         return []
+    from .prompt import with_places
+    conventions = with_places(conventions)
     out = []
     for (key, choice), pat in _SLIPS.items():
         if str(conventions.get(key) or "").strip().lower() != choice:
