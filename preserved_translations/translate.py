@@ -35,7 +35,7 @@ from pathlib import Path
 
 from sefer_ocr import flow
 from .prompt import PROFILE_SYSTEM, request_text
-from .providers import get_provider, parse_json_object
+from .providers import get_provider, parse_json_object, reply_parts
 
 BEFORE_N = 4          # translated paragraphs given as context before
 BEFORE_CHARS = 700    # of each
@@ -444,9 +444,9 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                       + after, stem, retry)
             got.update(ask(items[h:], after, stem, retry))
             return got
-        got = ans.get("translations", ans) if isinstance(ans, dict) else {}
-        got = {k: v if isinstance(v, str) else str(v) for k, v in got.items()} if isinstance(got, dict) else {}
-        if isinstance(ans, dict) and merge_terms(terms, ans.get("terms", []), stem.split("~")[0], fixed):
+        got, new_terms = reply_parts(ans)
+        got = {k: v for k, v in got.items() if k in {i["id"] for i in items}}
+        if merge_terms(terms, new_terms, stem.split("~")[0], fixed):
             save_glossary(work, terms)
         lost = [i for i in items if not i.get("keep") and i["id"] not in got]
         if lost and retry:
@@ -567,9 +567,8 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                     waiting = True
                     break
                 ans = parse_json_object(reply)
-                got = ans.get("translations", ans) if isinstance(ans, dict) else {}
-                got = {k2: v if isinstance(v, str) else str(v) for k2, v in got.items()}
-                if isinstance(ans, dict) and merge_terms(terms, ans.get("terms", []), stem, fixed):
+                got, new_terms = reply_parts(ans)
+                if merge_terms(terms, new_terms, stem, fixed):
                     save_glossary(work, terms)
             else:
                 got = ask(chunk, after, name)
