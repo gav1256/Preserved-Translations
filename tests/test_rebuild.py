@@ -339,3 +339,63 @@ def test_decimal_page_labels_run_on():
         doc.new_page()
     RB._pdf_housekeeping(doc, [None, "17", "18", None], rtl=False, title=None, hebrew=False)
     assert [doc[i].get_label() for i in range(4)] == ["16", "17", "18", "19"]
+
+
+def _one_line(words, x0, x1, align="justify", size=14.0, fam="Frank Ruhl Libre"):
+    import pymupdf
+    from preserved_translations.rebuild import pdf as P
+    doc = pymupdf.open()
+    page = doc.new_page()
+    line = P.Line([(w, 500) for w in words], fam, size, True)
+    how = P.draw_line(page, line, x0, x1, 100, align)
+    spans = [sp for b in page.get_text("dict")["blocks"] for l in b.get("lines", []) for sp in l["spans"]
+             if sp["text"].strip()]
+    return page, line, how, spans
+
+
+def test_justified_line_fills_its_box_with_plain_spaces():
+    words = "אבגד הוזח טיכל מנסע פצקר שתאב".split()
+    page, line, how, spans = _one_line(words, 100, 400)
+    assert how["justified"] and how["size"] == 14.0
+    text = page.get_text("text")
+    assert " " not in text and " " not in text
+    assert " ".join(text.split()) == " ".join(words)          # logical order, one space between words
+    assert page.search_for("הוזח טיכל") and page.search_for("פצקר שתאב")
+    assert min(sp["bbox"][0] for sp in spans) < 102 and max(sp["bbox"][2] for sp in spans) > 398
+    assert all(abs(sp["size"] - 14.0) < 0.01 for sp in spans)
+
+
+def test_line_too_wide_closes_its_spaces_before_it_is_set_smaller():
+    from preserved_translations.rebuild import pdf as P
+    words = "אבגד הוזח טיכל מנסע פצקר שתאב".split()
+    nat = P.Line([(w, 500) for w in words], "Frank Ruhl Libre", 14.0, True).natural()
+    page, line, how, spans = _one_line(words, 100, 100 + nat * 0.98)
+    assert how["size"] == 14.0 and P.MIN_SPACE <= how["space"] < 1.0
+    assert max(sp["bbox"][2] for sp in spans) - min(sp["bbox"][0] for sp in spans) <= nat * 0.98 + 1
+    assert page.search_for("הוזח טיכל")
+    # far too wide: smaller type is the last resort
+    page, line, how, spans = _one_line(words, 100, 100 + nat * 0.8)
+    assert how["size"] < 14.0 and how["space"] == P.MIN_SPACE
+
+
+def test_one_size_for_the_lines_of_a_paragraph():
+    from preserved_translations.rebuild import pdf as P
+    mk = lambda n: P.Line([("אבגדה", 500)] * n, "Frank Ruhl Libre", 12.0, True)
+    lines = [mk(8) for _ in range(5)]
+    room = lines[0].natural()
+    assert P.fit_factor([(l, room * 1.01) for l in lines]) == 1.0
+    # one line a little long: its spaces close, the size stays
+    assert P.fit_factor([(l, room) for l in lines[:4]] + [(lines[4], room * 0.99)]) == 1.0
+    # all of them long: one smaller size for all
+    f = P.fit_factor([(l, room * 0.9) for l in lines])
+    assert 0.88 < f < 0.95
+
+
+def test_running_text_of_a_stream_has_one_size():
+    its = [{"role": "body", "stream": "0:0", "script": "square", "half": 0, "size_px": v, "lines": [{}] * n}
+           for v, n in ((19.0, 1), (20.0, 3), (22.0, 1), (20.0, 2))]
+    note = {"role": "footnote", "stream": "0:n", "script": "rashi", "half": 0, "size_px": 14.0, "lines": [{}]}
+    head = {"role": "heading", "stream": "0:0", "half": 0, "size_px": 30.0, "lines": [{}]}
+    sizes = RB._group_sizes(its + [note, head])
+    assert {sizes[RB._group(it)] for it in its} == {20.0}
+    assert sizes[RB._group(note)] == 14.0 and sizes[RB._group(head)] == 30.0
