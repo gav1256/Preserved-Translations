@@ -180,6 +180,22 @@ def _checked(zp: Path, staging: Path) -> tuple[dict, Path]:
         info = None
     if not isinstance(info, dict):
         raise PackageError(f"{zp.name}: the backup's book.json cannot be read")
+    # the file names a book's own files give must stay inside the book
+    names = [*(info.get("page_files") or []), *(info.get("pdfs") or []), *([info["pdf"]] if info.get("pdf") else [])]
+    lay_dir = root / "book" / "work" / "layout"
+    for lp in sorted(lay_dir.glob("*.json")) if lay_dir.is_dir() else []:
+        try:
+            lay = json.loads(lp.read_text(encoding="utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if isinstance(lay, dict) and lay.get("image") is not None:
+            names.append(lay["image"])
+            if not isinstance(lay["image"], str) or "/" in lay["image"]:
+                raise PackageError(f"{zp.name}: a page names a picture outside the book ({lp.name})")
+    for n in names:
+        parts = str(n).replace("\\", "/").split("/")
+        if not isinstance(n, str) or not n or n.startswith(("/", "~")) or ".." in parts or ":" in n:
+            raise PackageError(f"{zp.name}: the book names a file outside itself ({n})")
     return m, root / "book"
 
 

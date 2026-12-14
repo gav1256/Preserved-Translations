@@ -157,7 +157,22 @@ def test_unsafe_or_damaged_backups_are_refused(tmp_path, package):
         m["format_version"] = 99
         items["backup.json"] = json.dumps(m).encode()
 
-    for i, change in enumerate((traversal, elsewhere, unlisted, damaged, missing, newer)):
+    def relist(items, name, data):
+        m = json.loads(items["backup.json"])
+        items[name] = data
+        m["files"][name] = hashlib.sha256(data).hexdigest()
+        items["backup.json"] = json.dumps(m).encode()
+
+    def pages_outside(items):                   # book.json sends the reader to a file outside the book
+        info = json.loads(items["book/book.json"])
+        info["page_files"] = ["../../../secret.png"]
+        relist(items, "book/book.json", json.dumps(info).encode())
+
+    def picture_outside(items):                 # a layout names a picture outside the book
+        relist(items, "book/work/layout/p001.json", json.dumps({"image": "../../../secret.png", "segments": []}).encode())
+
+    for i, change in enumerate((traversal, elsewhere, unlisted, damaged, missing, newer, pages_outside,
+                                picture_outside)):
         bad = _rezip(zp, tmp_path / f"bad{i}.zip", change)
         with pytest.raises(PackageError):
             backup.restore(lib, bad)
