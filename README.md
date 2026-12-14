@@ -164,6 +164,24 @@ words. Anything else it reads is a suggestion for you to pick or correct. The
 prompt tells it to copy the print as it is, spelling, abbreviations, geresh
 and gershayim included.
 
+**Single unclear words.** A paragraph that reads well can still hold one
+doubtful word. These are listed after the unclear spots (the least sure 200
+of the book at a time): the stretch of the line is shown with the word boxed;
+type the word as printed, or press *It is right*. Only that word changes
+(`word_fixes` on the line; noted in `work/rescan/history.jsonl` and put back
+if the page is read again). A word that is right as read keeps the page's
+translation.
+
+**The language, from the pages themselves.** Once a book is read, the reader
+says what it is written in from all its text (`work/language.json`) and what
+each paragraph is in (`lang`). A paragraph in another language than the book
+(a stretch of Aramaic or Yiddish in a Hebrew book) goes to the translator
+with `"lang"`, so its words are read in that language. When the whole book
+reads as something else than it is set to, a book left on *Auto* follows its
+pages if that needs no other OCR models (Hebrew / Aramaic and Hebrew);
+otherwise the window offers it (*Use Yiddish* / *Keep Hebrew*), and says when
+that means reading the pages again.
+
 **One answer for every copy of a misreading.** When you type or pick the text
 of an unclear spot and OCR read other spots letter for letter the same way, in
 type of the same size (a section title or a line printed on many pages), the
@@ -278,6 +296,15 @@ model, which is downloaded once (3 MB) into the user cache folder and runs on
 the CPU. It is licensed CC BY-NC 4.0: free for non-commercial use, and Dicta
 gives free commercial licences to small businesses on request. `--rashi all`
 reads every Hebrew line with it, `--rashi off` turns it off.
+
+**From flow pages.** `rebuild -o work --facing book-facing.pdf` (in the app:
+Book → *Make facing edition*; in a chat app: `make_outputs` kind
+`facing_flow`) makes the facing edition the other way round: the original
+stays as photographed and the translation beside it is set as running text
+at a reading size (11 pt, the flowing edition's type, footnotes at the foot
+of the page). The run starts anew at each printed page. A translation longer
+than its page goes on over further pages; the original is repeated beside
+each one, with a thin line in the margin at the lines that page translates.
 
 ### Clean rebuild, and the flowing edition of a translation
 

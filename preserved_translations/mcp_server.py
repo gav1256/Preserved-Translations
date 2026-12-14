@@ -39,7 +39,8 @@ and printed page; they may not be able to rescan, so carry on translating.
 read_pages reads a batch at a time: call it again until none is left, and say
 how far it is. Before translating a Hebrew book into English, show the person
 names_and_terms and ask if they want a change. After translating, show
-paragraphs_to_look_at. Other editions (clean rebuilt pages, the flowing
+paragraphs_to_look_at. book_overview says where a book stands in one
+call. Other editions (clean rebuilt pages, the flowing
 edition, facing pages, the website) come from make_outputs; backup_book saves
 the whole book as one file."""
 
@@ -66,6 +67,14 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         """Books in the Preserved Translations library with their progress
         (pages, how many are read by OCR, translated, and rendered)."""
         return json.dumps([b.status() for b in lib.books()], ensure_ascii=False, indent=1)
+
+    @server.tool()
+    def book_overview(book_id: str) -> str:
+        """Where one book stands, in one call (what the app's window shows):
+        pages read and translated, languages and type, photos to take again,
+        unclear spots and words, paragraphs to look at, files made, and the
+        next step."""
+        return json.dumps(quiet(jobs.book_overview, lib.get(book_id)), ensure_ascii=False, indent=1)
 
     def import_book(path: str, title: str = "") -> str:
         """Add a book to the library from a file on this computer: a Sefer Scanner
@@ -292,18 +301,48 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
 
     @server.tool()
     def unclear_spots(book_id: str) -> str:
-        """Places the OCR could not read with confidence: page key, spot id,
-        what OCR read, and other readers' suggestions. Text only. Ask the
-        person what is printed there, then call set_spot_text."""
+        """Places the OCR could not read with confidence. "spots": whole
+        boxes (page key, spot id, what OCR read, other readers' suggestions).
+        "words": single words (page key, spot, line, word, what OCR read, and
+        the line around it with the word in [[ ]]). Text only. Ask the person
+        what is printed there, then call set_spot_text or fix_unclear_word."""
         from . import spots
         b = lib.get(book_id)
-        found = [e for e in jobs.rescan_report(b).get("rescan", []) if e.get("action") == "unclear"]
-        if not found:
+        rep = jobs.rescan_report(b)
+        found = [e for e in rep.get("rescan", []) if e.get("action") == "unclear"]
+        words = jobs.unclear_words(b, rep, limit=60)
+        if not found and not words:
             return "No unclear spots."
         out = [{"page_key": e["where"]["key"], "spot": e["seg"], "printed_page": e["where"].get("printed"),
                 "file": e["where"].get("file"), "ocr_read": e.get("ocr", ""),
                 "suggestions": spots.suggestions_for(b, e)} for e in found[:80]]
-        return json.dumps(out, ensure_ascii=False, indent=1) + (f"\n({len(found) - 80} more)" if len(found) > 80 else "")
+        more = f"\n({len(found) - 80} more)" if len(found) > 80 else ""
+        if not words:                               # as before: a plain list of spots
+            return json.dumps(out, ensure_ascii=False, indent=1) + more
+        n = jobs.word_count(b, rep)
+        ws = [{"page_key": e["where"]["key"], "spot": e["seg"], "line": e["line"], "word": e["word"],
+               "printed_page": e["where"].get("printed"), "file": e["where"].get("file"),
+               "ocr_read": e["ocr"], "in_line": jobs.word_context(b, e)} for e in words]
+        return json.dumps({"spots": out, "words": ws}, ensure_ascii=False, indent=1) + more + \
+            (f"\n({n - len(ws)} more words; the least sure are listed)" if n > len(ws) else "")
+
+    @server.tool()
+    def fix_unclear_word(book_id: str, page_key: str, spot: str, line: int, word: int, text: str) -> str:
+        """Set ONE unclear word (from unclear_spots "words") to what the
+        person says is printed (never your own guess). The same text as
+        ocr_read means "it is right as read". Only that word changes."""
+        b = lib.get(book_id)
+        e = next((e for e in jobs.unclear_words(b, limit=None) if e["where"]["key"] == page_key
+                  and e["seg"] == spot and e["line"] == line and e["word"] == word), None)
+        if e is None:
+            return "No such unclear word: see unclear_spots."
+        text = " ".join(text.split())
+        if not text or len(text) > 60:
+            return "Not saved: give the one word printed there."
+        same = text == e["ocr"]
+        if not quiet(jobs.fix_word, b, e, text, "right as read (chat)" if same else "typed (chat)"):
+            return "Not saved: the page was read again since. See unclear_spots."
+        return "Kept as read." if same else "Saved. The page will be translated again."
 
     @server.tool()
     def set_spot_text(book_id: str, page_key: str, spot: str, text: str) -> str:
@@ -325,7 +364,9 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         """Change a book's settings; leave a field empty to keep it. target:
         language to translate into. style: translation type id. script: what
         the book is printed in. notes: what the book is, in the person's words
-        (sent with every page). Call with only book_id to see the choices."""
+        (sent with every page). Call with only book_id to see the choices;
+        "pages_read_as" is the script the read pages point to, when it is
+        not the book's: ask the person before setting it."""
         from .scripts import SCRIPTS
         from .styles import STYLES
         b = lib.get(book_id)
@@ -344,6 +385,9 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         info = b.info
         out = {"from": src, "into": tgt, "style": info.get("style") or "general", "script": info.get("script") or "auto",
                "notes": info.get("notes", ""), "styles": list(STYLES), "scripts": ["auto", *SCRIPTS]}
+        sg = jobs.script_suggestion(b)
+        if sg:      # the person decides: tell them, and set script only if they say so
+            out["pages_read_as"] = {"script": sg["script"], "label": sg["label"], "needs_reading_again": sg["reread"]}
         if changes and jobs.ocr_options(b) != old and b.status()["extracted"]:
             out["note"] = ("The pages were read with the models for another script. Reading them again is done "
                            "in the desktop app (pick the script there).")
@@ -353,13 +397,15 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
     def make_outputs(book_id: str, kinds: list[str]) -> str:
         """Make editions of a book and return their paths on this computer.
         kinds, any of: "pdf" (translation over the scans, as render_book),
-        "facing" (original facing translation), "rebuild" (the original set on
+        "facing" (original facing translation, set in place), "facing_flow"
+        (each scanned page facing its translation at a reading size; long
+        pages run over, a margin line shows the lines), "rebuild" (the original set on
         clean new pages, PDF + Word), "rebuild_translation" (the translation
         on clean pages), "flow" (the translation as running text at a reading
         size, PDF + Word), "website" (the reading website of the library)."""
         from .library import slugify
         b = lib.get(book_id)
-        known = ("pdf", "facing", "rebuild", "rebuild_translation", "flow", "website")
+        known = ("pdf", "facing", "facing_flow", "rebuild", "rebuild_translation", "flow", "website")
         bad = [k for k in kinds if k not in known]
         if bad or not kinds:
             return f"Unknown kind {bad[0]!r}. " * bool(bad) + "Kinds: " + ", ".join(known)
@@ -382,6 +428,8 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
                     pdf = b.root / f"{slugify(b.title)}-facing.pdf"
                     quiet(to_facing_pdf, pages, pdf, rtl)
                     out[k] = [str(pdf)]
+                elif k == "facing_flow":
+                    out[k] = [str(quiet(jobs.facing_book, b))]
                 elif k in ("rebuild", "rebuild_translation"):
                     if k == "rebuild_translation" and not b.status()["translated"]:
                         raise RuntimeError("no translated pages yet")

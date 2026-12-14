@@ -103,6 +103,55 @@ def detect_script(book: Book, force: bool = False) -> dict:
     return res
 
 
+SCRIPT_WORDS = 300   # words read before the pages' own language is taken as the book's
+
+
+def script_suggestion(book: Book) -> dict | None:
+    """After the pages are read the page reader tells the book's language
+    from all its text (work/language.json), which is surer than the few
+    sample pages the first guess was made from. When that is not what the
+    book is set to: {"script", "label", "now" (the label it is set to, or
+    ""), "why", "reread": the OCR models differ, so the pages would have to
+    be read again}. None when they agree, too little was read, or the
+    person already said no to this one."""
+    from .scripts import SCRIPTS, chosen
+    try:
+        lj = json.loads((book.work / "language.json").read_text(encoding="utf-8"))
+        sid = lj.get("script") or ""
+        words = sum(int(v) for v in (lj.get("words") or {}).values())
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    info = book.info
+    cur = chosen(info)
+    if sid not in SCRIPTS or (cur and cur.id == sid) or words < SCRIPT_WORDS or info.get("script_declined") == sid:
+        return None
+    new = SCRIPTS[sid]
+    opts = {"hebrew_model": new.hebrew_model, "rashi_mode": new.rashi, "adapt": new.adapt}
+    return {"script": sid, "label": new.label, "now": cur.label if cur else "", "why": lj.get("why", ""),
+            "reread": bool(ocr_options(book)) and ocr_options(book) != opts}
+
+
+def decline_script(book: Book, sid: str) -> None:
+    """The person keeps the book's script: this one is not suggested again."""
+    book.save_info(script_declined=sid)
+
+
+def use_read_language(book: Book) -> dict | None:
+    """A book left on "Auto" follows what its pages read as, when that needs
+    no other OCR models (Hebrew that turns out to be Aramaic and Hebrew, or
+    the other way): only the translator is told another language. Anything
+    else (the person picked the script, or the pages would have to be read
+    again) stays a suggestion for the person. Returns the suggestion taken."""
+    sg = script_suggestion(book)
+    info = book.info
+    if not sg or sg["reread"] or (info.get("script") or "auto") != "auto" or not info.get("script_detected"):
+        return None
+    book.save_info(script_detected=sg["script"], script_why=sg["why"])
+    print(f"the pages read as {sg['label']} (first taken for {sg['now']}); the translator is told so. "
+          "Change it next to the book's title if it is not.", flush=True)
+    return sg
+
+
 def set_aside_reading(book: Book) -> Path | None:
     """Before reading a book again with other models: move what was read
     and translated (layout, flow, translations, rendered pages, requests and
@@ -172,6 +221,7 @@ def extract_book(book: Book, dpi: int | None = None, langs: str = "eng+heb",
     if order_pages(book):
         out = sorted((book.work / "layout").glob("*.json"))
     check_pages(book)
+    use_read_language(book)
     return out
 
 
@@ -321,6 +371,8 @@ def check_pages(book: Book, quiet: bool = False) -> dict:
 def item_id(entry: dict) -> str:
     """A name for one rescan request that stays the same when the book is
     checked again (the page keys, not the image numbers, which shift)."""
+    if entry.get("action") == "word":
+        return f"word:{entry['where']['key']}:{entry['seg']}:{entry['line']}:{entry['word']}"
     refs = [entry.get(k) for k in ("where", "after", "before") if entry.get(k)]
     return entry["action"] + ":" + ",".join(r["key"] + (r.get("side") or "") for r in refs)
 
@@ -479,11 +531,15 @@ def restore_fixes(book: Book) -> int:
     except OSError:
         return 0
     last: dict[tuple, dict] = {}
+    words: list[dict] = []
     for ln in lines:
         try:
             h = json.loads(ln)
+            if h.get("kind") == "word":
+                words.append(h)
+                continue
             last[(h["key"], tuple(h["bbox"]))] = h
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, AttributeError):
             continue
     n = 0
     for h in last.values():
@@ -502,8 +558,200 @@ def restore_fixes(book: Book) -> int:
             continue                                  # still there
         rescan.set_text(book.work, h["key"], best["id"], h["new"], h["how"])
         n += 1
+    n += _restore_words(book, words)
     if n:
         print(f"{n} spots settled before were put back after the pages were read again", flush=True)
+    return n
+
+
+# --- single unclear words (the engine's "unclear_words") ---------------------------
+WORD_ROWS = 200     # unclear words shown at a time (the least sure of the book)
+
+
+def unclear_words(book: Book, report: dict | None = None, limit: int | None = WORD_ROWS) -> list[dict]:
+    """Single words OCR was not sure of, in boxes that read well otherwise
+    (sefer_ocr.rescan "unclear_words"), as rows like the unclear spots:
+    {"action": "word", "where", "seg", "line", "word", "ocr", "crop",
+    "bbox", "line_bbox", "conf", "text"}. The least sure LIMIT of the book,
+    in page order; words the person settled or skipped are left out."""
+    from sefer_ocr import rescan
+    rep = report if report is not None else rescan_report(book)
+    skip = set(book.info.get("rescan_skipped") or [])
+    out = []
+    for u in rep.get("unclear_words") or []:
+        try:
+            e = {"action": "word", "where": u["where"], "seg": u["seg"], "line": int(u["line"]),
+                 "word": int(u["word"]), "ocr": u.get("text", ""), "crop": u.get("crop", ""),
+                 "bbox": u.get("bbox"), "line_bbox": u.get("line_bbox"), "conf": u.get("conf")}
+            e["text"] = f"Unclear word on {rescan.describe(u['where'])}: OCR read “{e['ocr']}”."
+        except (KeyError, TypeError, ValueError):
+            continue
+        if item_id(e) not in skip:
+            out.append(e)
+    if limit is not None and len(out) > limit:
+        keep = {id(e) for e in sorted(out, key=lambda e: e["conf"] if e["conf"] is not None else 100)[:limit]}
+        out = [e for e in out if id(e) in keep]
+    return out
+
+
+def word_count(book: Book, report: dict | None = None) -> int:
+    return len(unclear_words(book, report, limit=None))
+
+
+def word_picture(book: Book, entry: dict, pad: float = 6.0):
+    """A PIL image of an unclear word in its place: the stretch of its line
+    around it (PAD line heights each side), the word boxed. Cut from the
+    page's picture; when that is not at hand, the crop the check saved (the
+    word with its neighbours, not boxed); None when there is neither."""
+    from PIL import Image, ImageDraw
+    bb, lb = entry.get("bbox"), entry.get("line_bbox")
+    try:
+        lay = json.loads((book.work / "layout" / f"{entry['where']['key']}.json").read_text(encoding="utf-8"))
+        page = book.work / "pages" / lay.get("image", "")
+        if bb and lb and page.is_file():
+            with Image.open(page) as im:
+                im = im.convert("RGB")
+                h = max(8, lb[3] - lb[1])
+                x0, x1 = max(0, int(bb[0] - pad * h)), min(im.width, int(bb[2] + pad * h))
+                y0, y1 = max(0, lb[1] - h // 2), min(im.height, lb[3] + h // 2)
+                if x1 - x0 > 4 and y1 - y0 > 4:
+                    cut = im.crop((x0, y0, x1, y1))
+                    m = max(2, h // 10)
+                    ImageDraw.Draw(cut).rectangle((bb[0] - x0 - m, bb[1] - y0 - m, bb[2] - x0 + m, bb[3] - y0 + m),
+                                                  outline=(200, 30, 30), width=max(2, h // 14))
+                    return cut
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        crop = book.work / (entry.get("crop") or "")
+        if entry.get("crop") and crop.is_file():
+            with Image.open(crop) as im:
+                return im.convert("RGB")
+    except OSError:
+        pass
+    return None
+
+
+def word_context(book: Book, entry: dict, around: int = 4) -> str:
+    """The words of the line around an unclear word, the word itself in
+    [[ ]], as the line reads now: "... כל [[במתולות]] היה ..."."""
+    try:
+        lay = json.loads((book.work / "layout" / f"{entry['where']['key']}.json").read_text(encoding="utf-8"))
+        sg = next(x for x in lay["segments"] if x.get("id") == entry["seg"])
+        toks = (sg["lines"][entry["line"]].get("text") or "").split()
+    except (OSError, ValueError, KeyError, IndexError, StopIteration):
+        return ""
+    i = entry["word"]
+    if not 0 <= i < len(toks):
+        return ""
+    return " ".join(toks[max(0, i - around):i] + [f"[[{toks[i]}]]"] + toks[i + 1:i + 1 + around])
+
+
+def _word_now(book: Book, entry: dict) -> str | None:
+    """The word of the entry as the layout has it now (None: no such word)."""
+    from sefer_ocr import layout as L
+    try:
+        lay = json.loads((book.work / "layout" / f"{entry['where']['key']}.json").read_text(encoding="utf-8"))
+        sg = next(x for x in lay["segments"] if x.get("id") == entry["seg"])
+        ws = L.line_words(sg["lines"][entry["line"]]) or []
+        return ws[entry["word"]]["text"]
+    except (OSError, ValueError, KeyError, IndexError, StopIteration, TypeError):
+        return None
+
+
+def fix_word(book: Book, entry: dict, text: str, how: str = "typed") -> bool:
+    """The person typed ONE unclear word as printed (how='typed'), or said it
+    is right as read (text = what OCR read, how='right as read'). Only that
+    word of the line changes (sefer_ocr.rescan.set_word); the page is
+    translated again. Noted in work/rescan/history.jsonl, so restore_fixes
+    puts it back when the page is read again. False when the page was read
+    again since and the word is no longer there (the list is then made anew)."""
+    from sefer_ocr import rescan
+    key = entry["where"]["key"]
+    text = " ".join((text or "").split())
+    if not text:
+        return False
+    if _word_now(book, entry) != entry.get("ocr"):
+        check_pages(book, quiet=True)
+        return False
+    # a word that is right as read changes no text: the page keeps its translation
+    keep = [(f, f.read_bytes()) for f in (book.work / "translations" / f"{key}.json", book.work / "out" / f"{key}.jpg")
+            if text == entry.get("ocr") and f.exists()]
+    try:
+        rescan.set_word(book.work, key, entry["seg"], entry["line"], entry["word"], text, how)
+    except KeyError:
+        check_pages(book, quiet=True)
+        return False
+    for f, data in keep:
+        f.write_bytes(data)
+    bb, lb = entry.get("bbox") or [0, 0, 0, 0], entry.get("line_bbox")
+    note = {"when": time.strftime("%Y-%m-%dT%H:%M:%S"), "kind": "word", "key": key, "seg": entry["seg"],
+            "line_bbox": lb, "x0": bb[0], "x1": bb[2], "old": entry.get("ocr", ""), "new": text, "how": how,
+            "page": _page_stamp(book, key)}
+    hp = history_path(book.work)
+    hp.parent.mkdir(parents=True, exist_ok=True)
+    with hp.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(note, ensure_ascii=False) + "\n")
+    if len(text.split()) != 1:
+        check_pages(book, quiet=True)      # the line has more words now: the other words' places moved
+        return True
+    # one word for one word: take it off the list without checking the whole book again
+    rp = book.work / "rescan.json"
+    try:
+        rep = json.loads(rp.read_text(encoding="utf-8"))
+        me = (key, entry["seg"], entry["line"], entry["word"])
+        rep["unclear_words"] = [u for u in rep.get("unclear_words") or []
+                                if (u["where"]["key"], u["seg"], u["line"], u["word"]) != me]
+        rp.write_text(json.dumps(rep, ensure_ascii=False), encoding="utf-8")
+    except (OSError, ValueError, KeyError):
+        check_pages(book, quiet=True)
+    return True
+
+
+def _restore_words(book: Book, notes: list[dict]) -> int:
+    """restore_fixes for single words: the last fix noted for each word is
+    put back into the line that lies in the same place, on the same photo."""
+    from sefer_ocr import layout as L, rescan
+    last: dict[tuple, dict] = {}
+    for h in notes:
+        try:
+            last[(h["key"], tuple(h["line_bbox"]), h["x0"], h["x1"])] = h
+        except (KeyError, TypeError):
+            continue
+    n = 0
+    lays: dict[str, dict | None] = {}
+    for h in last.values():
+        key = h["key"]
+        if not h.get("page") or h["page"] != _page_stamp(book, key):
+            continue
+        if key not in lays:
+            try:
+                lays[key] = json.loads((book.work / "layout" / f"{key}.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                lays[key] = None
+        lay = lays[key]
+        if not lay:
+            continue
+        best = max(((sg, li, ln) for sg in lay.get("segments", []) if sg.get("id") and not sg.get("fixed_by")
+                    for li, ln in enumerate(sg.get("lines", [])) if ln.get("bbox")),
+                   key=lambda t: _overlap(t[2]["bbox"], h["line_bbox"]), default=None)
+        if best is None or _overlap(best[2]["bbox"], h["line_bbox"]) < 0.5:
+            continue
+        sg, li, ln = best
+        w = h["x1"] - h["x0"]
+        if any(min(f["x1"], h["x1"]) - max(f["x0"], h["x0"]) > 0.5 * w for f in ln.get("word_fixes", [])):
+            continue                                  # still there
+        ws = L.line_words(ln) or []
+        wi = next((i for i, x in enumerate(ws) if x["x0"] is not None and
+                   min(x["x1"], h["x1"]) - max(x["x0"], h["x0"]) > 0.5 * w), None)
+        if wi is None:
+            continue
+        try:
+            rescan.set_word(book.work, key, sg["id"], li, wi, h["new"], h["how"])
+        except KeyError:
+            continue
+        lays.pop(key, None)                           # read it again for the next word of the page
+        n += 1
     return n
 
 
@@ -805,6 +1053,68 @@ def rebuild_book(book: Book, which: str = "both") -> list[Path]:
     return out
 
 
+def facing_book(book: Book) -> Path:
+    """The facing edition from flow pages (rebuild/flow.py facing_edition):
+    each page of the book as photographed, facing its translation as
+    running text at a reading size; a translation longer than a page goes
+    on over further pages, the original repeated beside each with a line in
+    the margin at the lines it covers. Written next to the book."""
+    import shutil
+
+    from .library import slugify
+    from .rebuild import facing_flow
+    if not book.status()["translated"]:
+        raise RuntimeError("no translated pages yet")
+    rep = facing_flow(book.work, title=book.title, progress=lambda m: print(m, flush=True))
+    dst = book.root / f"{slugify(book.title)}-facing-reading.pdf"
+    shutil.copyfile(rep["pdf"], dst)
+    return dst
+
+
+def book_overview(book: Book) -> dict:
+    """Where a book stands, as the app's window shows it: progress, the
+    languages and type, photos to take again, unclear spots and words,
+    paragraphs to look at, the files made, and the next step."""
+    from .scripts import chosen
+    st = book.status()
+    info = book.info
+    src, tgt = languages(book)
+    sc = chosen(info)
+    out = {"id": st["id"], "title": st["title"], "pages": st["pages"], "read": st["extracted"],
+           "translated": st["translated"], "rendered": st["rendered"], "from": src, "into": tgt,
+           "type": info.get("style") or "general", "written_in": sc.label if sc else "",
+           "translator": info.get("backend") or "app default"}
+    if st["extracted"]:
+        rep = rescan_report(book)
+        acts: dict[str, int] = {}
+        for e in rep.get("rescan") or []:
+            n = len(e.get("pages") or []) if e["action"] == "assumed" else len(e.get("pairs") or [1]) \
+                if e["action"] == "order" else 1
+            acts[e["action"]] = acts.get(e["action"], 0) + n
+        names = {"add": "missing", "retake": "to_retake", "check": "to_check", "move": "out_of_place",
+                 "remove": "sent_twice", "assumed": "page_number_assumed", "order": "pairs_put_in_order"}
+        out["photos"] = {names[k]: v for k, v in acts.items() if k in names}
+        out["unclear_spots"] = acts.get("unclear", 0)
+        out["unclear_words"] = word_count(book, rep)
+        sg = script_suggestion(book)
+        if sg:
+            out["pages_read_as"] = sg["label"]
+    if st["translated"]:
+        out["paragraphs_to_look_at"] = len(flag_rows(book))
+    made = sorted(p.name for p in book.root.iterdir() if p.is_file() and p.suffix.lower() in (".pdf", ".docx")
+                  and p.name not in set(info.get("page_files") or []) and p != book.root / (info.get("pdf") or ""))
+    out["made"] = made
+    if st["extracted"] < st["pages"] or not st["extracted"]:
+        out["next"] = "read the pages"
+    elif st["translated"] < st["extracted"]:
+        out["next"] = "translate"
+    elif out.get("paragraphs_to_look_at") or out.get("unclear_spots") or out.get("unclear_words"):
+        out["next"] = "look at what is listed, then make the editions"
+    else:
+        out["next"] = "make the editions" if not made else "done"
+    return out
+
+
 def website_dir(lib) -> Path:
     """Where the app writes the reading website: beside the books."""
     return lib.root / "_website"
@@ -971,6 +1281,8 @@ def row_cells(entry: dict) -> tuple[str, str, str]:
     elif act == "unclear":
         reason = f"Unclear spot: OCR read “{entry.get('ocr', '')[:50]}”" + \
                  (" (clear photo, unusual type: type it)" if entry.get("clear") else "")
+    elif act == "word":
+        reason = f"Unclear word: OCR read “{entry.get('ocr', '')[:40]}”"
     elif act == "move":
         reason = "Out of place: " + text.split(": it ", 1)[-1]
     elif act == "remove":
@@ -1000,7 +1312,7 @@ def place_on_row(book: Book, entry: dict, photos: list[Path], number_check: bool
     number_check, a photo whose printed page number is read and does not fit
     the row is not placed: {"ok": False, "number": n, "expected": "p. 12"}."""
     act = entry["action"]
-    if act in ("move", "remove", "order", "assumed") or entry.get("done"):
+    if act in ("move", "remove", "order", "assumed", "word") or entry.get("done"):
         return {"ok": False, "reason": "this row takes no photo"}
     copies = [p for p in photos if book.copy_of(p)]
     photos = [p for p in photos if p not in copies]
@@ -1120,4 +1432,4 @@ def table_rows(book: Book, report: dict | None = None) -> list[dict]:
                                      f"counted as {r.get('printed')} from the pages around it."})
         else:
             rows.append(e)
-    return rows
+    return rows + unclear_words(book, rep)

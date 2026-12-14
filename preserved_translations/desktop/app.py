@@ -850,6 +850,8 @@ class Main(BookMenu, QMainWindow):
         self.b_type = QPushButton("Type the text…")
         self.b_close = QPushButton("Close-up photo…")
         self.b_ai = QPushButton("Try other readers")
+        self.b_word_ok = QPushButton("It is right")
+        self.b_word_ok.setToolTip("The word is printed as OCR read it. It is taken off the list.")
         self.crop = QLabel()
         self.crop.setAlignment(Qt.AlignCenter)
         self.crop.hide()
@@ -857,7 +859,8 @@ class Main(BookMenu, QMainWindow):
                       (self.b_move, self.rescan_move), (self.b_remove, self.rescan_remove), (self.b_skip, self.rescan_skip)):
             b.clicked.connect(fn)
             rrow.addWidget(b)
-        for b, fn in ((self.b_type, self.spot_type), (self.b_close, self.spot_photo), (self.b_ai, self.spot_ai)):
+        for b, fn in ((self.b_type, self.spot_type), (self.b_word_ok, self.word_ok),
+                      (self.b_close, self.spot_photo), (self.b_ai, self.spot_ai)):
             b.clicked.connect(fn)
             rrow.insertWidget(rrow.count() - 1, b)
         self.b_skip.setToolTip("Keep the page as it is and stop asking (e.g. the book is no longer at hand).")
@@ -883,6 +886,20 @@ class Main(BookMenu, QMainWindow):
         vr.addWidget(self.vflat_lbl, 1)
         vr.addWidget(self.b_vflat)
         self.vflat_row.hide()
+        # the pages read as another language than the book is set to (work/language.json)
+        self.lang_row = QWidget()
+        lr = QHBoxLayout(self.lang_row)
+        lr.setContentsMargins(0, 0, 0, 0)
+        self.lang_lbl = QLabel()
+        self.lang_lbl.setWordWrap(True)
+        self.b_lang_use = QPushButton()
+        self.b_lang_keep = QPushButton()
+        self.b_lang_use.clicked.connect(self.lang_use)
+        self.b_lang_keep.clicked.connect(self.lang_keep)
+        lr.addWidget(self.lang_lbl, 1)
+        lr.addWidget(self.b_lang_use)
+        lr.addWidget(self.b_lang_keep)
+        self.lang_row.hide()
         self.vflat_timer = QTimer(self)
         self.vflat_timer.timeout.connect(self.show_vflat)
         self.vflat_timer.start(20000)
@@ -893,6 +910,7 @@ class Main(BookMenu, QMainWindow):
         rv.addLayout(btns)
         rv.addWidget(self.progress)
         rv.addWidget(self.vflat_row)
+        rv.addWidget(self.lang_row)
         rv.addWidget(self.rescan_box, 1)
         rv.addWidget(self.flags_box, 1)
         rv.addWidget(self.log, 1)
@@ -1068,6 +1086,38 @@ class Main(BookMenu, QMainWindow):
         self.show_rescan(b)
         self.show_flags(b)
         self.show_vflat()
+        self.show_language(b)
+
+    # --- the language the pages read as --------------------------------------------
+    def show_language(self, b):
+        sg = jobs.script_suggestion(b) if b else None
+        self._lang = sg
+        if not sg:
+            self.lang_row.hide()
+            return
+        short = lambda label: label.split(" (")[0]  # noqa: E731
+        self.lang_lbl.setText(f"The pages read as <b>{sg['label']}</b>. This book is set to "
+                              f"{sg['now'] or 'another language'}."
+                              + (" Using it means reading the pages again." if sg["reread"] else ""))
+        self.b_lang_use.setText(f"Use {short(sg['label'])}")
+        self.b_lang_keep.setText(f"Keep {short(sg['now'])}" if sg["now"] else "Keep as it is")
+        for w in (self.b_lang_use, self.b_lang_keep):
+            w.setEnabled(self.thread is None)
+        self.lang_row.show()
+
+    def lang_use(self):
+        sg = getattr(self, "_lang", None)
+        i = self.script.findData(sg["script"]) if sg else -1
+        if i >= 0:
+            self.script.setCurrentIndex(i)      # as if picked by hand: asks about reading again when needed
+            self.say(f"This book is now set to {sg['label']}.")
+            self.show_language(self.book())
+
+    def lang_keep(self):
+        sg, b = getattr(self, "_lang", None), self.book()
+        if sg and b:
+            jobs.decline_script(b, sg["script"])
+            self.show_language(b)
 
     # --- photos sent from vFlat later --------------------------------------------
     def show_vflat(self):
@@ -1132,17 +1182,24 @@ class Main(BookMenu, QMainWindow):
         rows = jobs.table_rows(b, rep) if b and b.status()["extracted"] else []
         self.rescan_table.setRowCount(0)
         self._rows = rows
-        todo = [r for r in rows if not r.get("done")]
+        words = [r for r in rows if r["action"] == "word"]
+        todo = [r for r in rows if not r.get("done") and r["action"] != "word"]
         if not rows:
             self.rescan_box.hide()
             return
         n = rep.get("numbering") or {}
         nums = f" Printed page numbers found from {n['first']} to {n['last']}." if n.get("found") else ""
         notes = [r["text"] for r in rep.get("rescan", []) if r["action"] in ("order",)]
-        self.rescan_lbl.setText(f"<b>{b.title}</b>: pages to rescan ({len(todo)}). Photograph these again and "
-                                f"drop the photos here; the rest of the book is kept.{nums}"
+        n_words = jobs.word_count(b, rep) if words else 0
+        head = (f"pages to rescan ({len(todo)}). Photograph these again and drop the photos here; the rest "
+                "of the book is kept." if todo or not words else "no pages to rescan.")
+        if words:
+            head += (f" Unclear words ({n_words}): single words OCR was not sure of. Look at each one, type it "
+                     "as printed or say it is right."
+                     + (f" The {len(words)} least sure are shown." if n_words > len(words) else ""))
+        self.rescan_lbl.setText(f"<b>{b.title}</b>: {head}{nums}"
                                 + ("<br>" + "<br>".join(notes) if notes else ""))
-        icons = {"add": "➕", "retake": "📷", "move": "↕", "remove": "✂", "unclear": "✎", "check": "🔍",
+        icons = {"add": "➕", "retake": "📷", "move": "↕", "remove": "✂", "unclear": "✎", "word": "✎", "check": "🔍",
                  "number": "#", "order": "⇄", "done": "✓"}
         self.rescan_table.setRowCount(len(rows))
         from .. import spots
@@ -1176,15 +1233,35 @@ class Main(BookMenu, QMainWindow):
         self.b_number.setVisible(act == "number")
         self.b_number.setEnabled(not busy)
         spot = act == "unclear"
+        word = act == "word"
         for w in (self.b_type, self.b_close, self.b_ai):
             w.setVisible(spot)
             w.setEnabled(not busy)
-        self.b_ai.setVisible(spot)
+        self.b_type.setVisible(spot or word)
+        self.b_type.setText("Type the word…" if word else "Type the text…")
+        self.b_word_ok.setVisible(word)
+        self.b_word_ok.setEnabled(not busy)
+        self.b_skip.setVisible(not word)
         for w in (self.b_replace, self.b_add, self.b_move, self.b_remove):
-            w.setVisible(not spot)
+            w.setVisible(not spot and not word)
         self.crop.hide()
         b = self.book()
         pic = None
+        if word and b:
+            im = jobs.word_picture(b, e)
+            if im is not None:
+                import io
+                buf = io.BytesIO()
+                im.save(buf, "PNG")
+                pm = QPixmap()
+                pm.loadFromData(buf.getvalue())
+                if pm.height() < 56:                  # small print: show it larger
+                    pm = pm.scaledToHeight(56, Qt.SmoothTransformation)
+                if pm.width() > 900:
+                    pm = pm.scaledToWidth(900, Qt.SmoothTransformation)
+                self.crop.setPixmap(pm)
+                self.crop.show()
+            return
         if spot and b and e.get("crop") and (b.work / e["crop"]).exists():
             pic, width = b.work / e["crop"], 900
         elif act == "number" and b:
@@ -1365,9 +1442,38 @@ class Main(BookMenu, QMainWindow):
                      "translated again.")
             self.show_rescan(self.book())
 
+    def _word_done(self, e, ok: bool, said: str):
+        b = self.book()
+        row = self.rescan_table.currentRow()
+        self.say(said if ok else "That page was read again since; the list was made anew.")
+        self.show_rescan(b)
+        if 0 <= row < len(self._rows):                # stay at the same place: the next word
+            self.rescan_table.selectRow(row)
+
+    def word_type(self, e):
+        text, ok = QInputDialog.getText(
+            self, "Unclear word", f"Image {e['where']['image']}"
+            + (f", {e['where']['printed']}" if e['where'].get('printed') else "")
+            + ": type the boxed word as printed.", text=e.get("ocr", ""))
+        if ok and text.strip():
+            same = " ".join(text.split()) == e.get("ocr")
+            done = jobs.fix_word(self.book(), e, text, "right as read" if same else "typed")
+            self._word_done(e, done, f"“{e.get('ocr', '')}” is right as read." if same else
+                            f"Saved “{' '.join(text.split())}” for “{e.get('ocr', '')}” on image "
+                            f"{e['where']['image']}; that page will be translated again.")
+
+    def word_ok(self):
+        e = self._entry()
+        if e and e["action"] == "word":
+            done = jobs.fix_word(self.book(), e, e.get("ocr", ""), "right as read")
+            self._word_done(e, done, f"“{e.get('ocr', '')}” is right as read.")
+
     def spot_type(self):
         e = self._entry()
         if not e:
+            return
+        if e["action"] == "word":
+            self.word_type(e)
             return
         from .. import spots
         sugg = spots.suggestions_for(self.book(), e)

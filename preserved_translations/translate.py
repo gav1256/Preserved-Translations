@@ -85,7 +85,60 @@ def load_links(work: Path, pages) -> dict[str, str]:
         links = write_links(work)
     else:
         links = []
-    return {a: b for a, b in links}
+    return one_link_each(links, pages)
+
+
+def links_of(work: Path, pages=None) -> dict[str, str]:
+    """load_links from work/flow.json as it stands (nothing is written)."""
+    fl = read_json(Path(work) / "flow.json", {})
+    links = fl.get("links") if isinstance(fl, dict) else None
+    if not isinstance(links, list) or not links:
+        return {}
+    return one_link_each(links, load_pages(Path(work)) if pages is None else pages)
+
+
+def one_link_each(links, pages) -> dict[str, str]:
+    """The links as {from: to}, each paragraph continued by one paragraph and
+    continuing one. flow.json can name two paragraphs of a page that both
+    run on into the same paragraph of the next (the last line of the main
+    text and the last note, say). Only one of them does: taking both sent
+    that paragraph to the model twice and wrote the second answer's share
+    over the first's. Kept: the one in the same run of text as the
+    continuation (main text into main text, notes into notes); then one
+    whose end is open; then the later one on the page. The other is a
+    paragraph of its own again."""
+    lays = dict(pages)
+    order: dict[str, int] = {}
+    paras: dict[str, tuple] = {}
+    for stem, lay in pages:
+        for i, para in enumerate(lay.get("paragraphs") or []):
+            order[f"{stem}/{para['id']}"] = i
+            paras[f"{stem}/{para['id']}"] = (lay, para)
+    into: dict[str, list[str]] = {}
+    for pair in links or []:
+        try:
+            a, b = pair
+        except (TypeError, ValueError):
+            continue
+        if isinstance(a, str) and isinstance(b, str) and a != b and a not in into.get(b, []):
+            into.setdefault(b, []).append(a)
+
+    def rank(a: str, b: str) -> tuple:
+        if a not in paras or b not in paras:
+            return (0, 0, order.get(a, -1))
+        (la, pa), (lb, pb) = paras[a], paras[b]
+        return (stream_key(la, pa) == stream_key(lb, pb), bool(pa.get("open_end")), order[a])
+
+    out: dict[str, str] = {}
+    for b, froms in into.items():
+        a = froms[0] if len(froms) == 1 else max(froms, key=lambda a: rank(a, b))
+        if len(froms) > 1:
+            print(f"  {b} continues {a} (not {', '.join(x for x in froms if x != a)}: two paragraphs were "
+                  "linked to it)", flush=True)
+        if a in out:                # one paragraph into two: the first named stands
+            continue
+        out[a] = b
+    return out
 
 
 def _seg_index(lay):
@@ -111,6 +164,18 @@ def role_of(lay, para) -> str:
     if para.get("heading"):
         return f"heading ({label})"
     return label
+
+
+LANGS = ("Hebrew", "Aramaic", "Yiddish", "English")
+
+
+def para_lang(para: dict, src: str) -> str:
+    """The paragraph's own language (the page reader's "lang", found from
+    its words) when it is not the language the translator is told the book
+    is in: "Aramaic" in a Hebrew book, "Hebrew" in a Yiddish one. "" when
+    it is the book's (also for "Aramaic and Hebrew": both are), or not known."""
+    lang = para.get("lang")
+    return lang if lang in LANGS and lang.lower() not in (src or "").lower() else ""
 
 
 MAIN = ""  # stream_key of the main text
@@ -847,6 +912,9 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             base = {"role": role_of(lay, para), "_stream": stream_key(lay, para)}
             if len(ch) > 1:
                 base["runs_onto_next_page"] = True
+            lang = para_lang(para, src)
+            if lang and kind != "keep":
+                base["lang"] = lang         # a stretch of Aramaic or Yiddish in a Hebrew book: the model is told
             if kind == "keep":
                 items.append({"id": para["id"], **base, "text": text, "keep": True, "_pid": para["id"]})
                 continue

@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFi
                                QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem,
                                QVBoxLayout)
 
-from .. import backup, terms
+from .. import backup, jobs, terms
 from ..library import PackageError
 
 
@@ -122,6 +122,12 @@ class BookMenu:
         self.a_conv.triggered.connect(lambda: self.open_conventions())
         self.a_words = m.addAction("Word list…")
         self.a_words.triggered.connect(lambda: self.open_word_list())
+        m.addSeparator()
+        self.a_facing = m.addAction("Make facing edition")
+        self.a_facing.setToolTip("A PDF with each page of the book beside its translation at a reading size. A "
+                                 "long translation goes on over more pages; a line in the margin shows which "
+                                 "lines each one covers.")
+        self.a_facing.triggered.connect(lambda: self.make_facing())
         m.setToolTipsVisible(True)
         m.aboutToShow.connect(self._menu_state)
 
@@ -132,6 +138,12 @@ class BookMenu:
         self.a_copies.setEnabled(bool(b))
         self.a_conv.setEnabled(bool(b) and self.b_conv.isEnabled())
         self.a_words.setEnabled(bool(b) and idle)
+        self.a_facing.setEnabled(bool(b) and idle and b.status()["translated"] > 0)
+
+    def make_facing(self):
+        b = self.book()
+        if b:
+            self.start("Make facing edition", jobs.facing_book, b, then=lambda pdf: self.say(f"✓ Wrote {pdf}"))
 
     # --- backup -------------------------------------------------------------------
     def backup_dialog(self):

@@ -92,6 +92,10 @@ def main(argv=None):
     g.add_argument("--keep-layout", action="store_true",
                    help="translation: only the printed page's layout, however small the text comes out "
                         "(default: both when the layout comes out under 8 pt, and the flowing edition is the result)")
+    s.add_argument("--facing", type=Path, default=None, metavar="PDF",
+                   help="write the facing edition from flow pages to this PDF instead: each scanned page faces "
+                        "its translation at a reading size; a long translation runs over further pages, with a "
+                        "margin line on the original beside the lines each one covers")
     s = sub.add_parser("app", help="open the desktop app")
     s = sub.add_parser("mcp", help="run the MCP server for the Claude or ChatGPT desktop app")
     s.add_argument("--http", type=int, default=None, metavar="PORT",
@@ -164,6 +168,10 @@ def main(argv=None):
                             edit_pass=a.edit_pass, audit_pass=a.audit_pass, **kw)
         if missing:
             print(f"{len(missing)} pages have no translation yet in {a.work/'translations'}")
+    if a.cmd == "rebuild" and a.facing:
+        from .rebuild import facing_flow
+        print("wrote", facing_flow(a.work, a.facing, font_set=a.fonts)["pdf"])
+        return
     if a.cmd == "rebuild":
         from .rebuild import rebuild
         res = rebuild(a.work, a.text, docx=not a.no_docx, font_set=a.fonts, trim=a.trim,

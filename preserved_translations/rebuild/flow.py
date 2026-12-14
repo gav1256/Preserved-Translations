@@ -142,7 +142,7 @@ def shown_words(b: dict) -> list:
     return out
 
 
-def blocks(work: Path, models: list, title: str | None = None) -> tuple[list, dict]:
+def blocks(work: Path, models: list, title: str | None = None, per_page: bool = False) -> tuple[list, dict]:
     """The translated book as blocks in reading order, and what is known
     about it. A block: {"kind": title | heading | para | rule | label |
     note | art, "words": [(word, weight)], "marks": {word index: printed
@@ -150,7 +150,14 @@ def blocks(work: Path, models: list, title: str | None = None) -> tuple[list, di
     A paragraph with note markers has "refs": {word index: [{"label",
     "note": the note's block, or None when no note answers it}]}; a note
     that is called is not in the list: it hangs on its markers ("num":
-    its number, "more": its further paragraphs)."""
+    its number, "more": its further paragraphs).
+
+    per_page (the facing edition): each printed page is a run of its own.
+    A {"kind": "break"} stands between two printed pages, a paragraph is
+    not joined to its start on the page before, a note hangs only on a
+    marker of its own page, and there are no printed-page marks. Each
+    block has "src" (its printed page, an index into the sources) and
+    "lines" (the boxes of the source lines it translates)."""
     from . import _half_of, _translations
     from .. import notes as NT
     work = Path(work)
@@ -161,13 +168,11 @@ def blocks(work: Path, models: list, title: str | None = None) -> tuple[list, di
     foot: dict = {}             # (page, label) -> the note's block
     last_note: dict = {}        # page -> its last numbered note
     stems = [stem for stem, _ in models]
-    links = {}
-    fp = work / "flow.json"
-    if fp.exists():
-        try:
-            links = {b: a for a, b in json.loads(fp.read_text(encoding="utf-8")).get("links", [])}
-        except (ValueError, TypeError):
-            links = {}
+    try:        # the same choice translate made where two paragraphs were linked to one
+        from ..translate import links_of
+        links = {b: a for a, b in links_of(work).items()}
+    except (OSError, ValueError, TypeError, KeyError):
+        links = {}
     out: list = []
     by_para: dict = {}          # "stem/para" -> its block (to carry a paragraph over a page turn)
     heads: Counter = Counter()
@@ -190,6 +195,9 @@ def blocks(work: Path, models: list, title: str | None = None) -> tuple[list, di
             order.reverse()
         for h in order:
             n += 1
+            if per_page and sources:
+                out.append({"kind": "break", "words": [], "marks": {}})
+            page_start = len(out)
             items = [it for it in m["items"] if it["type"] in ("text", "art") and it.get("half", _half_of(m, it)) == h]
             texts = [it for it in items if it["type"] == "text"]
             label = page_label(texts, n)
@@ -198,9 +206,11 @@ def blocks(work: Path, models: list, title: str | None = None) -> tuple[list, di
                                                   key=lambda t: -t["size_px"]) if said(it)]
             for t in run_head[:1]:
                 heads[t] += 1
-            src = {"name": stem if len(halves) == 1 else f"{stem}_{'LR'[h]}", "label": label, "head": run_head}
+            src = {"name": stem if len(halves) == 1 else f"{stem}_{'LR'[h]}", "label": label, "head": run_head,
+                   "stem": stem, "image": m.get("image"), "x": list(halves[h]),
+                   "rtl": m.get("direction", "rtl") == "rtl"}
             sources.append(src)
-            pending = label        # the margin note goes on the first word set from this page
+            pending = None if per_page else label   # the margin note goes on the first word set from this page
             main = [it for it in texts if _is_main(it) and it.get("stream")]
             loose = [it for it in items if (it["type"] == "art" and it.get("kind") == "picture" and it.get("asset"))
                      or (it["type"] == "text" and _is_main(it) and not it.get("stream"))]
@@ -231,6 +241,13 @@ def blocks(work: Path, models: list, title: str | None = None) -> tuple[list, di
                     text = said(it)
                     if not text:
                         continue
+                    gave = [False]
+
+                    def give(blk, it=it, gave=gave):      # the source lines go with the first block set from them
+                        if not gave[0]:
+                            gave[0] = True
+                            blk.setdefault("lines", []).extend(list(l["bbox"]) for l in it.get("lines") or []
+                                                               if l.get("bbox"))
                     head = kind == "para" and it["role"] in ("heading", "title")
                     key = f"{stem}/{it.get('para')}"
                     pieces = []         # (text, the label of the note that opens here)
@@ -255,6 +272,7 @@ def blocks(work: Path, models: list, title: str | None = None) -> tuple[list, di
                                    "num": NT.shown(opens), "key": (stem, opens), "refs": refs}
                             foot.setdefault((stem, opens), blk)
                             last_note[stem] = cur_note[0] = blk
+                            give(blk)
                             out.append(blk)
                             by_para[key] = blk
                             after_head = False
@@ -266,7 +284,7 @@ def blocks(work: Path, models: list, title: str | None = None) -> tuple[list, di
                         if pi == 0 and not head:
                             if it.get("para") and it.get("para") == prev_para:
                                 blk = by_para.get(key)
-                            elif key in links and links[key] in by_para and prev_para is None:
+                            elif not per_page and key in links and links[key] in by_para and prev_para is None:
                                 blk = by_para[links[key]]
                         if blk is not None and blk["kind"] == kind:
                             if pending and kind == "para":
@@ -275,6 +293,7 @@ def blocks(work: Path, models: list, title: str | None = None) -> tuple[list, di
                             for i, rs in refs.items():
                                 blk.setdefault("refs", {}).setdefault(i + len(blk["words"]), []).extend(rs)
                             blk["words"] += ws
+                            give(blk)
                         else:
                             blk = {"kind": "heading" if head else kind, "words": ws, "marks": {}, "rtl": F.is_rtl(NT.strip(piece)),
                                    "first": after_head, "center": head or it.get("align") == "center"}
@@ -293,6 +312,7 @@ def blocks(work: Path, models: list, title: str | None = None) -> tuple[list, di
                             if pending and kind == "para":
                                 blk["marks"][0] = pending
                                 pending = None
+                            give(blk)
                             out.append(blk)
                         by_para[key] = blk
                         after_head = head
@@ -316,13 +336,15 @@ def blocks(work: Path, models: list, title: str | None = None) -> tuple[list, di
                 add(notes[sid], "note")
             if not first:
                 out.append({"kind": "rule", "words": [], "marks": {}, "end": True})
-    out = _hang_notes(out, foot, note_page, stems)
+            for blk in out[page_start:]:
+                blk.setdefault("src", len(sources) - 1)
+    out = _hang_notes(out, foot, note_page, stems, same_page=per_page)
     book_title = title or (heads.most_common(1)[0][0] if heads else "")
     sample = " ".join(w for b in out[:400] for w, _ in b["words"][:30])
     return out, {"title": book_title, "sources": sources, "rtl": F.is_rtl(sample) if sample.strip() else False}
 
 
-def _hang_notes(out: list, foot: dict, note_page: dict, stems: list) -> list:
+def _hang_notes(out: list, foot: dict, note_page: dict, stems: list, same_page: bool = False) -> list:
     """Give each marker its note (work/notes.json says which page the note
     is on; without it, the same page or the next), and take the notes that
     are called out of the run of blocks. A note nobody calls stays where
@@ -335,7 +357,7 @@ def _hang_notes(out: list, foot: dict, note_page: dict, stems: list) -> list:
                 nxt = stems[stems.index(pg) + 1] if pg in stems and stems.index(pg) + 1 < len(stems) else None
                 prev = stems[stems.index(pg) - 1] if pg in stems and stems.index(pg) > 0 else None
                 # (a note that runs over a page turn is shared out over both pages: its number may be on either)
-                for cand in (note_page.get((pg, r["label"])), pg, nxt, prev):
+                for cand in ((pg,) if same_page else (note_page.get((pg, r["label"])), pg, nxt, prev)):
                     n = foot.get((cand, r["label"])) if cand else None
                     if n is not None and n is not b and id(n) not in called:
                         r["note"] = n
@@ -357,13 +379,13 @@ def _hang_notes(out: list, foot: dict, note_page: dict, stems: list) -> list:
     res: list = []
     for i, b in enumerate(kept):
         nxt = kept[i + 1] if i + 1 < len(kept) else None
-        if b["kind"] == "label" and (nxt is None or nxt["kind"] in ("label", "rule")):
+        if b["kind"] == "label" and (nxt is None or nxt["kind"] in ("label", "rule", "break")):
             continue
         res.append(b)
     out = []
     for i, b in enumerate(res):
         nxt = res[i + 1] if i + 1 < len(res) else None
-        if b["kind"] == "rule" and not b.get("end") and (nxt is None or nxt["kind"] == "rule"):
+        if b["kind"] == "rule" and not b.get("end") and (nxt is None or nxt["kind"] in ("rule", "break")):
             continue
         if b["kind"] == "rule" and b.get("end") and (not out or out[-1]["kind"] not in ("note", "label")):
             continue
@@ -382,9 +404,16 @@ def _cut(text: str, family: str, size: float, room: float, weight: int = 400) ->
 
 
 def write_pdf(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = TRIM,
-              body_pt: float = BODY_PT) -> dict:
+              body_pt: float = BODY_PT, plain: bool = False, track: list | None = None, finish=None) -> dict:
     """Set the blocks on pages of their own. Returns the report: sizes,
-    page count, where each printed page starts, lines that did not fit."""
+    page count, where each printed page starts, lines that did not fit.
+
+    For the facing edition: a {"kind": "break"} block ends the page (its
+    footnotes with it) and starts the next run on a new one; plain: no
+    running head and no page number; track: gets (page, block index,
+    first word, end word, words of the block) for every line set;
+    finish(doc, runs): called before the file is written, runs[i] being
+    the run (0, 1, ... one more after each break) page i belongs to."""
     import pymupdf
 
     from .pdf import Line, break_lines, draw_line, width
@@ -396,7 +425,8 @@ def write_pdf(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = 
     x1 = x0 + measure
     top, bottom = 62.0, H - 58.0
     doc = pymupdf.open()
-    state = {"page": None, "y": top, "section": "", "n": 0, "fresh": True}
+    state = {"page": None, "y": top, "section": "", "n": 0, "fresh": True, "run": 0}
+    runs: list = []
     starts: dict = {}
     tight = 0
     title = meta.get("title") or ""
@@ -483,6 +513,7 @@ def write_pdf(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = 
             margin_notes()
             footnotes()
         state["page"] = doc.new_page(width=W, height=H)
+        runs.append(state["run"])
         if foot["carry"]:               # a footnote that did not end on the page before goes on here
             most = max(3, int(0.6 * (bottom - top) / f_lead))
             foot["lines"] = [(ws, fam, rtl, last, False) for ws, fam, rtl, last, _ in foot["carry"][:most]]
@@ -493,6 +524,8 @@ def write_pdf(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = 
         state["fresh"] = True
         pg, n = state["page"], state["n"]
         fam = lambda t: F.family_for(t, fonts)  # noqa: E731
+        if plain:
+            return
         if n > 1:
             sec = state["section"]
             if state.get("src"):     # the printed page this page goes on with
@@ -519,6 +552,15 @@ def write_pdf(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = 
     new_page()
     for bi, b in enumerate(blks):
         kind = b["kind"]
+        if kind == "break":
+            margin_notes()
+            footnotes()
+            while foot["carry"]:    # the end of a long footnote of this run
+                new_page()
+                footnotes()
+            state["run"] += 1
+            new_page()
+            continue
         if kind == "rule":
             if b.get("end"):
                 state["y"] += 0.7 * body_pt
@@ -603,6 +645,8 @@ def write_pdf(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = 
                 how = draw_line(state["page"], line, a, c, state["y"], align, GREY if kind == "label" else INK)
                 if how["size"] < size * 0.98:
                     tight += 1
+                if track is not None:
+                    track.append((state["n"], bi, wi, wi + len(ws), len(words)))
                 here = [marks.pop(j) for j in sorted(marks) if wi <= j < wi + len(ws)] + state.pop("carry", [])
                 for mi, lab in enumerate(here):
                     t = f"[p. {lab}]" if not lab.startswith("scan") else f"[{lab}]"
@@ -638,6 +682,8 @@ def write_pdf(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = 
     while foot["carry"]:        # the end of a long last footnote
         new_page()
         footnotes()
+    if finish is not None:
+        finish(doc, runs)
     try:
         doc.subset_fonts()
     except Exception:  # pragma: no cover  (older PyMuPDF)
@@ -926,3 +972,97 @@ def flow_edition(work: Path, models: list, lib, fonts: dict, out: Path, pdf: boo
     (out / "flow-report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
     res["report"] = rep
     return res
+
+
+# ------------------------------------------------------------------ facing edition
+FACING_PX = 1500        # height of the original's picture on its page
+
+
+def facing_edition(work: Path, models: list, lib, fonts: dict, path: Path, title: str | None = None,
+                   trim: str = TRIM, body_pt: float = BODY_PT, progress=print) -> dict:
+    """The facing edition from flow pages: each printed page of the book,
+    as photographed, faces its translation set as running text at a reading
+    size. The run starts anew at each printed page. Where the translation
+    needs more than one page, the original is repeated opposite each of
+    them with a thin line in the margin beside the lines that page
+    translates (as ArtScroll marks its Gemara pages). Pages go original,
+    translation, original, translation; the PDF asks for two-page openings.
+    Returns the report (also in <path>.json beside the PDF)."""
+    import pymupdf
+    from PIL import Image
+
+    from ..facing import _mark
+    from .pdf import Line, draw_line
+    work, path = Path(work), Path(path)
+    trim = trim if trim in D.TRIMS else TRIM
+    W, H = D.TRIMS[trim]
+    blks, meta = blocks(work, models, None, per_page=True)
+    meta["title"] = title or meta.get("title") or ""
+    sources = meta["sources"]
+    placed: list = []
+    rep: dict = {}
+
+    def finish(doc, runs):
+        # the source lines each translated page covers: by the share of its block's words set on it
+        cover: dict = {}
+        for n, bi, w0, w1, nw in placed:
+            lines = blks[bi].get("lines") or []
+            if not lines or w1 <= w0:
+                continue
+            k0 = min(len(lines) - 1, int(len(lines) * w0 / max(1, nw)))
+            k1 = max(k0 + 1, int(round(len(lines) * w1 / max(1, nw))))
+            for ln in lines[k0:k1]:
+                if ln not in cover.setdefault(n, []):
+                    cover[n].append(ln)
+        count = Counter(runs)
+        at: Counter = Counter()
+        nth = []
+        for r in runs:
+            at[r] += 1
+            nth.append(at[r])
+        opened: dict = {}
+        for i in range(len(runs) - 1, -1, -1):      # from the end: earlier page numbers stay as they are
+            r = runs[i]
+            src = sources[r] if r < len(sources) else None
+            page = doc[i]
+            if src is not None:
+                lab = src["label"]
+                ft = (f"p. {lab}" if not lab.startswith("scan") else lab) + \
+                    (f"  ({nth[i]} / {count[r]})" if count[r] > 1 else "")
+                draw_line(page, Line([(w, 400) for w in ft.split()], fonts["latin"], HEAD_PT + 0.5, False),
+                          MARGIN, W - MARGIN, H - 34, "center", GREY)
+            orig = doc.new_page(pno=i, width=W, height=H)
+            img = work / "pages" / str(src.get("image") or "") if src else None
+            if img is None or not img.is_file():
+                continue
+            if opened.get("path") != img:
+                opened.clear()
+                with Image.open(img) as im0:
+                    opened.update(path=img, im=im0.convert("RGB"))
+            im = opened["im"]
+            a, b = src["x"]
+            a, b = max(0, int(a)), min(im.width, int(b))
+            cut = im.crop((a, 0, b, im.height))
+            if count[r] > 1:
+                _mark(cut, [[x0 - a, y0, x1 - a, y1] for x0, y0, x1, y1 in cover.get(i + 1, [])], rtl=src["rtl"])
+            if cut.height > FACING_PX:
+                cut = cut.resize((max(1, round(cut.width * FACING_PX / cut.height)), FACING_PX), Image.LANCZOS)
+            buf = io.BytesIO()
+            cut.save(buf, "JPEG", quality=85)
+            k = min((W - 24) / cut.width, (H - 24) / cut.height)
+            w, h = cut.width * k, cut.height * k
+            orig.insert_image(pymupdf.Rect((W - w) / 2, (H - h) / 2, (W + w) / 2, (H + h) / 2), stream=buf.getvalue())
+        cat = doc.pdf_catalog()
+        doc.xref_set_key(cat, "PageLayout", "/TwoPageLeft")
+        if sources and sources[0]["rtl"]:
+            doc.xref_set_key(cat, "ViewerPreferences", "<</Direction/R2L>>")
+        rep.update(printed_pages=len(count), openings=len(runs), run_over=sum(1 for c in count.values() if c > 1),
+                   most_pages_for_one=max(count.values()) if count else 0)
+
+    wr = write_pdf(blks, meta, fonts, lib, path, trim, body_pt, plain=True, track=placed, finish=finish)
+    rep.update(pdf=str(path), trim=wr["trim"], body_pt=wr["body_pt"], footnotes=wr["footnotes"],
+               lines_set_smaller=wr["lines_set_smaller"])
+    path.with_suffix(".json").write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
+    progress(f"facing edition: {rep['printed_pages']} printed pages on {rep['openings']} openings at "
+             f"{rep['body_pt']:g} pt; {rep['run_over']} run over more than one")
+    return rep

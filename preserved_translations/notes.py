@@ -537,6 +537,5 @@ def of_work(work: Path) -> Book:
     from .translate import load_pages
     work = Path(work)
     pages = load_pages(work)
-    fl = read_json(work / "flow.json", {})
-    links = {a: b for a, b in (fl.get("links") or [])} if isinstance(fl, dict) else {}
-    return Book(pages, links)
+    from .translate import links_of
+    return Book(pages, links_of(work, pages))

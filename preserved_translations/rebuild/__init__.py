@@ -729,6 +729,22 @@ def _pdf_housekeeping(doc, numbers: list, rtl: bool, title: str | None, hebrew: 
         pass
 
 
+def facing_flow(work: Path, path: Path | None = None, font_set: str = "seforim", title: str | None = None,
+                progress=print) -> dict:
+    """The facing edition from flow pages (flow.facing_edition): each
+    printed page as photographed, facing its translation as running text;
+    work/clean/translation/facing.pdf unless a path is given."""
+    from .flow import facing_edition
+    work = Path(work)
+    models = page_models(work, progress)
+    if not models:
+        raise RuntimeError("nothing to set: read the pages first")
+    out = work / "clean" / "translation"
+    out.mkdir(parents=True, exist_ok=True)
+    return facing_edition(work, models, _art(work, models), F.FONT_SETS.get(font_set, F.FONT_SETS["seforim"]),
+                          Path(path) if path else out / "facing.pdf", title, progress=progress)
+
+
 def rebuild(work: Path, text: str = "original", pdf: bool = True, docx: bool = True,
             images: bool = True, font_set: str = "seforim", trim: str = "auto", progress=print,
             title: str | None = None, flow: bool | str = "auto") -> dict:
