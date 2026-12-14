@@ -534,6 +534,50 @@ def _limit_below(it, texts, m, s, oy, book) -> float:
     return oy + (lim - 0.3 * m["body_px"]) * s
 
 
+def _merge_heads(texts: list, tr: dict | None) -> list:
+    """The pieces of a running head that stand side by side (the OCR gives
+    "מסילת" and "ישרים" apart) as one item, set as one line with a real
+    space, in one weight and size. Pieces far apart (the chapter at one
+    edge, the tractate in the middle) and the page number stay apart."""
+    heads = sorted((t for t in texts if t["role"] == "head" and len(t["lines"]) == 1 and not t.get("in_frame")),
+                   key=lambda t: t["bbox"][0])
+    rows: list[list] = []
+    for t in heads:
+        prev = rows[-1][-1] if rows else None
+        if prev is not None and prev.get("half") == t.get("half"):
+            a, b = prev["bbox"], t["bbox"]
+            both = min(a[3], b[3]) - max(a[1], b[1])
+            size = max(prev["size_px"], t["size_px"])
+            if both > 0.5 * min(a[3] - a[1], b[3] - b[1]) and b[0] - a[2] < 2.5 * size \
+                    and min(prev["size_px"], t["size_px"]) > 0.7 * size:
+                rows[-1].append(t)
+                continue
+        rows.append([t])
+    out, gone = [], set()
+    for row in rows:
+        if len(row) < 2:
+            continue
+        rtl = sum(t["dir"] == "rtl" for t in row) * 2 >= len(row)
+        order = row[::-1] if rtl else row          # reading order
+        big = max(row, key=lambda t: t["size_px"])
+        box = [min(t["bbox"][0] for t in row), min(t["bbox"][1] for t in row),
+               max(t["bbox"][2] for t in row), max(t["bbox"][3] for t in row)]
+        l0 = big["lines"][0]
+        text = " ".join(t["lines"][0]["text"].strip() for t in order)
+        m = dict(big, bbox=box, text=text, column=[box[0], box[2]], weight=max(t.get("weight", 400) for t in row),
+                 lines=[dict(l0, bbox=[box[0], l0["bbox"][1], box[2], l0["bbox"][3]], text=text)])
+        if tr is not None:
+            parts = [(tr.get(t.get("seg") or "") or "").strip() for t in order]
+            # (a translation's own word order: the pieces in the order they are read)
+            m["_tr"] = " ".join(x for x in parts if x) if all(parts) else ""
+        gone |= {id(t) for t in row}
+        out.append((row[0], m))
+    if not out:
+        return texts
+    first = {id(a): m for a, m in out}
+    return [first.get(id(t), t) for t in texts if id(t) in first or id(t) not in gone]
+
+
 def set_page(page, m: dict, half: int, book: Book, lib: D.ArtLibrary, tr: dict | None) -> list:
     """Set one printed page. Returns the fit of each translated paragraph:
     [{seg, role, factor, pt, overflow, chars}] (empty for the book's own text)."""
@@ -558,7 +602,7 @@ def set_page(page, m: dict, half: int, book: Book, lib: D.ArtLibrary, tr: dict |
                 page.draw_line((ox + x0 * s, oy + y * s), (ox + x1 * s, oy + y * s), color=c, width=w)
         elif it["type"] == "box":
             page.draw_rect(R(it["bbox"]), color=COLOR, width=max(0.4, it["thick"] * s))
-    texts = [it for it in items if it["type"] == "text"]
+    texts = _merge_heads([it for it in items if it["type"] == "text"], tr)
     cols = _page_columns(texts)
     rtl_page = m.get("direction", "rtl") == "rtl"
     plan, fits, own = [], [], []
@@ -566,7 +610,7 @@ def set_page(page, m: dict, half: int, book: Book, lib: D.ArtLibrary, tr: dict |
     for it in texts:
         it["_w"] = _weight(it, texts)
         size_pt = D.snap(gsize[_group(it)] * s, book.sizes.get(it["role"], [])) * book.k
-        t = (tr or {}).get(it.get("seg") or "")
+        t = it["_tr"] if "_tr" in it else (tr or {}).get(it.get("seg") or "")
         if tr is None or not t or it["role"] == "pageno":
             # (a page number is never the translator's to reword: "seventeen" for יז)
             own.append((_group(it), _original_lines(it, book, s, ox, oy, size_pt)))

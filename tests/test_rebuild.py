@@ -399,3 +399,18 @@ def test_running_text_of_a_stream_has_one_size():
     sizes = RB._group_sizes(its + [note, head])
     assert {sizes[RB._group(it)] for it in its} == {20.0}
     assert sizes[RB._group(note)] == 14.0 and sizes[RB._group(head)] == 30.0
+
+
+def test_head_pieces_side_by_side_are_one_line():
+    def head(x0, x1, text, seg, size=17.0, weight=400, role="head"):
+        return {"type": "text", "role": role, "bbox": [x0, 50, x1, 70], "size_px": size, "weight": weight, "dir": "rtl",
+                "half": 0, "seg": seg, "text": text, "align": "start",
+                "lines": [{"bbox": [x0, 50, x1, 70], "text": text, "height": 20, "body": size}]}
+    a, b = head(400, 460, "אבגד", "s1", weight=700), head(470, 520, "הוזח", "s2")
+    far, num = head(60, 120, "טיכל", "s3"), head(900, 920, "17", "s4", role="pageno")
+    out = RB._merge_heads([a, b, far, num], {"s1": "Second", "s2": "First", "s3": "Far"})
+    assert len(out) == 3 and far in out and num in out
+    m = out[0]
+    assert m["text"] == "הוזח אבגד" and m["lines"][0]["text"] == "הוזח אבגד"      # read from the right
+    assert m["bbox"] == [400, 50, 520, 70] and m["weight"] == 700 and m["_tr"] == "First Second"
+    assert RB._merge_heads([a, far, num], None) == [a, far, num]
