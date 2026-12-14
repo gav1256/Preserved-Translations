@@ -27,6 +27,7 @@ from ..providers.llm import BACKENDS, LLM
 from ..scripts import SCRIPTS
 from ..styles import STYLES, packs
 from . import settings as S
+from .book_menu import BookMenu
 
 MCP_LABEL = "AI desktop app via MCP (Claude, ChatGPT…: uses your membership)"
 TARGETS = ["Hebrew", "English", "Yiddish", "French", "Spanish", "Russian"]
@@ -633,7 +634,7 @@ class ConventionsDialog(QDialog):
         return out
 
 
-class Main(QMainWindow):
+class Main(BookMenu, QMainWindow):
     def __init__(self):
         super().__init__()
         self.st = S.Settings()
@@ -901,6 +902,7 @@ class Main(QMainWindow):
         split.addWidget(right)
         split.setStretchFactor(1, 3)
         self.setCentralWidget(split)
+        self.make_menu()
         self.refresh()
         for name, info in BACKENDS.items():  # keep model lists current (once a day)
             if info.key_env and S.Settings.api_key(name):
@@ -1454,6 +1456,7 @@ class Main(QMainWindow):
         self.worker.line.connect(self.say)
 
         self._job = (label, then)
+        self._job_book = self.list.currentItem().data(Qt.UserRole) if self.list.currentItem() else None
         self._pace = [progress, None, 0, 0.0]  # word, pages done at the first report, pages done, time of the first
         self.worker.done.connect(self._finished)  # bound method of the window: runs in the UI thread
         self.thread.start()
@@ -1517,6 +1520,8 @@ class Main(QMainWindow):
         if err:
             self.say("✗ " + err)
             QMessageBox.warning(self, label, err)
+        else:
+            self.copy_after_job(label, getattr(self, "_job_book", None))
         self.refresh()
         if not err and not stopped and then:
             then(result)
