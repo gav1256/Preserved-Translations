@@ -34,6 +34,7 @@ import unicodedata
 from pathlib import Path
 
 from sefer_ocr import flow
+from . import check as chk
 from .prompt import PROFILE_SYSTEM, request_text
 from .providers import get_provider, parse_json_object, reply_parts
 
@@ -376,7 +377,14 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
     glossaries (styles.packs); chunk_chars: source characters per request
     (default: the type's size, smaller for local models); edit_pass /
     audit_pass: a second request per chunk that edits the draft against the
-    source / checks it and applies minimal corrections (API back-ends)."""
+    source / checks it and applies minimal corrections (API back-ends);
+    audit_pass="flagged": the checker reads only the paragraphs the free
+    check (check.py) still doubts after asking for them again.
+
+    Every translated paragraph is checked for free (length against the
+    source, numbers, references, note markers, text left untranslated). One
+    that looks wrong is asked for once more; what still looks wrong is
+    listed in work/audit/flags.json."""
     from . import styles
     from .styles import packs
     sty = styles.get(style)
@@ -420,21 +428,23 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             out.append((s, q))
         return out
 
-    def payload(items, after):
+    def payload(items, after, note=""):
         text = " ".join(i["text"] for i in items)
         pl = {"book": book_ctx, "glossary": relevant_terms(fixed + terms, text)}
         if sty.first_glosses:
             pl["already_glossed"] = list(state["glossed"])
         pl.update(before=before, paragraphs=[{k: v for k, v in i.items() if not k.startswith("_")} for i in items],
                   after=after)
+        if note:
+            pl["note"] = note
         return pl
 
-    def ask(items, after, stem, retry=True) -> dict:
+    def ask(items, after, stem, retry=True, note="") -> dict:
         """API back-ends: translations of these items by id. A reply that is
         cut off or not JSON is asked again in two halves; ids the model left
         out are asked again once on their own."""
         try:
-            ans = parse_json_object(p.complete(sys_prompt, request_text(payload(items, after))))
+            ans = parse_json_object(p.complete(sys_prompt, request_text(payload(items, after, note))))
         except (ValueError, RuntimeError) as e:
             if sum(not i.get("keep") for i in items) <= 1:
                 raise
@@ -453,6 +463,46 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             print(f"  {stem}: {len(lost)} paragraphs did not come back; asking for them again", flush=True)
             got.update(ask(lost, after, stem, retry=False))
         return got
+
+    def looks_wrong(items, got) -> dict[str, list[str]]:
+        """item id -> what the free check found (check.py); nothing: fine."""
+        out = {}
+        for i in items:
+            if not i.get("keep") and i["id"] in got:
+                why = chk.check(i["text"], got[i["id"]], tgt)
+                if why:
+                    out[i["id"]] = why
+        return out
+
+    def ask_again_flagged(items, after, got, name) -> None:
+        """A paragraph whose translation looks incomplete is asked for once
+        more, on its own, with what looked wrong; the new answer is taken
+        when the check finds less wrong with it."""
+        wrong = looks_wrong(items, got)
+        for i in items:
+            why = wrong.get(i["id"])
+            if not why:
+                continue
+            print(f"  {name}: {i['id']} looks incomplete ({why[0]}); asking for it again", flush=True)
+            note = ("A first translation of this paragraph was checked by a program and looked wrong: "
+                    + "; ".join(why) + ". Translate the whole paragraph again, leaving nothing out.")
+            try:
+                new = ask([i], after, name, retry=False, note=note).get(i["id"])
+            except (ValueError, RuntimeError) as e:
+                print(f"  {name}: {i['id']}: {e}", flush=True)
+                continue
+            if isinstance(new, str) and len(chk.check(i["text"], new, tgt)) < len(why):
+                got[i["id"]] = new
+
+    def note_flags(items, got) -> None:
+        """What still looks wrong goes to work/audit/flags.json, by paragraph."""
+        for i in items:
+            if i.get("keep"):
+                continue
+            why = chk.check(i["text"], got.get(i["id"], ""), tgt)
+            if why:
+                where = f"part {i['part']}: " if "part" in i else ""
+                page_flags.setdefault(i["_pid"], []).extend(where + w for w in why)
 
     def second_passes(items, after, got, name):
         todo = [i for i in items if not i.get("keep") and i["id"] in got]
@@ -473,7 +523,10 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                 print(f"  {name}: editor changed {n} of {len(todo)} paragraphs", flush=True)
             except Exception as e:  # noqa: BLE001 - the draft stands
                 print(f"  {name}: editor pass skipped ({e})", flush=True)
-        if audit_pass:
+        if audit_pass == "flagged":  # the checker reads only what the free check doubts
+            wrong = looks_wrong(todo, got)
+            todo = [i for i in todo if i["id"] in wrong]
+        if audit_pass and todo:
             pl = {"book": book_ctx, "glossary": relevant_terms(fixed + terms, " ".join(i["text"] for i in todo)),
                   "review": [{"id": i["id"], "source": i["text"], "english": got[i["id"]]} for i in todo],
                   "context_only": before[-2:]}
@@ -548,6 +601,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                     break
         chunks = make_chunks(items, budget)
         page_got: dict[str, str] = {}
+        page_flags: dict[str, list[str]] = {}
         waiting = False
         for ci, chunk in enumerate(chunks):
             name = stem if ci == 0 else f"{stem}~{ci + 1}"
@@ -572,7 +626,9 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                     save_glossary(work, terms)
             else:
                 got = ask(chunk, after, name)
+                ask_again_flagged(chunk, after, got, name)
                 second_passes(chunk, after, got, name)
+            note_flags(chunk, got)
             page_got.update(got)
             for it in chunk:
                 if not it.get("keep") and it["id"] in got:
@@ -625,6 +681,9 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             cur = json.loads(pj.read_text(encoding="utf-8")) if pj.exists() else {}
             cur.update(pp)
             pj.write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
+        chk.set_page_flags(work, stem, page_flags)
+        if page_flags:
+            print(f"  {stem}: {len(page_flags)} paragraphs to look at (work/audit/flags.json)", flush=True)
         many = f" in {len(chunks)} requests" if len(chunks) > 1 else ""
         print(f"translated {stem}: {len(units)} paragraphs{many}", flush=True)
     return missing

@@ -46,7 +46,8 @@ class Fake:
             if p["id"] in self.drop_once:
                 self.drop_once.discard(p["id"])
                 continue
-            text = "EN(" + p["text"][:20] + ")"
+            # about as long as a real translation, so the free check (check.py) passes it
+            text = "EN(" + p["text"][:20] + ")" + " word" * (len(p["text"]) // 5)
             for k, v in self.words.items():
                 if k in p["text"]:
                     text += " " + v
@@ -76,7 +77,7 @@ def test_page_is_sent_in_chunks_of_whole_paragraphs(tmp_path, fake):
     reqs = [r for _, r in fake["p"].calls]
     assert [len(r["paragraphs"]) for r in reqs] == [2, 2, 2]
     # the second request sees the first one's translations as context
-    assert reqs[1]["before"][-1]["translation"].startswith("EN(")
+    assert reqs[1]["before"][-1]["translation"].endswith(" word")
     assert reqs[0]["after"] and reqs[0]["after"][0]["text"].startswith("פסקה 2")
     tr = json.loads((work / "translations" / "page_001.json").read_text(encoding="utf-8"))
     assert set(tr) == {f"s{i}" for i in range(1, 7)}
