@@ -195,7 +195,7 @@ def test_paragraphs_to_look_at(window, tmp_path):
     w.b_flag_again.click()
     assert w.thread is not None and w.b_stop.isVisible()
     assert wait_for(w.qapp, lambda: w.thread is None)
-    assert len(w.fake.calls) == calls + 1 and load_flags(w.book().work) == {}
+    assert len(w.fake.calls) == calls + 1 and load_flags(w.book().work) == {}, w.log.toPlainText()[-3000:]
     assert not w.flags_box.isVisible() and "Page page_002 translated again" in w.log.toPlainText()
     assert w.book().status()["translated"] == 3
 
