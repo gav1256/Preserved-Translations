@@ -599,9 +599,14 @@ def translate_book(book: Book, provider: str, **kw) -> list[str]:
 # ---------------------------------------------------------------- names and terms (book.json "conventions")
 
 def conventions_apply(book: Book) -> bool:
-    """The listed choices are written for a book in Hebrew letters going into English."""
+    """The listed choices are written for a book in Hebrew letters going
+    into English, under a translation type that leaves them open (shiurim
+    has its own house style for them)."""
+    from . import styles
     from .check import script_of_language
     src, tgt = languages(book)
+    if styles.get(book.info.get("style")).conventions is None:
+        return False
     return tgt == "English" and (is_hebrew_letters(book) or script_of_language(src) == "hebrew")
 
 
@@ -649,25 +654,29 @@ def flag_rows(book: Book) -> list[dict]:
     paragraph opens, its translation and the reasons in plain words."""
     from .check import load_flags
     from .files import read_json
-    from .translate import load_pages, para_text
+    from .translate import para_text
     flags = load_flags(book.work)
     if not flags:
         return []
     rows = []
-    pages = load_pages(book.work)
-    for n, (stem, lay) in enumerate(pages, 1):
+    stems = sorted(p.stem for p in (book.work / "layout").glob("*.json"))
+    for n, stem in enumerate(stems, 1):
         pf = flags.get(stem)
-        if not isinstance(pf, dict):
+        if not isinstance(pf, dict) or not pf:
             continue
+        lay = read_json(book.work / "layout" / f"{stem}.json", {})  # only the listed pages are opened
+        paras = lay.get("paragraphs") if isinstance(lay, dict) else None
         done = read_json(book.work / "translations" / f"{stem}.paras.json", {})
         done = done if isinstance(done, dict) else {}
-        for k, para in enumerate(lay["paragraphs"], 1):
-            why = pf.get(para["id"])
+        order = {para["id"]: (k, para) for k, para in enumerate(paras or [], 1)}
+        for pid in sorted(pf, key=lambda q: order.get(q, (len(order) + 1, None))[0]):
+            why = pf[pid]
             if not why:
                 continue
+            k, para = order.get(pid, (0, None))
             why = [why] if isinstance(why, str) else list(why)
-            rows.append({"page": stem, "number": n, "of": len(pages), "para": para["id"], "para_number": k,
-                         "source": para_text(lay, para), "translation": done.get(para["id"]) or "",
+            rows.append({"page": stem, "number": n, "of": len(stems), "para": pid, "para_number": k,
+                         "source": para_text(lay, para) if para else "", "translation": done.get(pid) or "",
                          "reasons": [plain_reason(str(w)) for w in why]})
     return rows
 
@@ -676,7 +685,8 @@ def flag_cells(row: dict) -> tuple[str, str, str]:
     """(page, paragraph, what to look at) for one row of "Paragraphs to look at"."""
     start = " ".join(row["source"].split())
     start = start if len(start) <= 60 else start[:60].rsplit(" ", 1)[0] + "…"
-    return (f"{row['number']} of {row['of']} ({row['page']})", f"{row['para_number']}: {start}",
+    return (f"{row['number']} of {row['of']} ({row['page']})",
+            f"{row['para_number']}: {start}" if row["para_number"] else row["para"],
             "; ".join(row["reasons"]))
 
 

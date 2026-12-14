@@ -76,6 +76,8 @@ def test_changing_a_book_under_way_keeps_its_profile_and_own_sentences(tmp_path)
     # not a Hebrew-letter book into English: the listed choices do not fit
     b.save_info(language="en", target="Hebrew")
     assert not jobs.conventions_apply(b)
+    b.save_info(language="he", target="English", style="shiurim")   # its own house style
+    assert not jobs.conventions_apply(b)
 
 
 # ---------------------------------------------------------------- progress and Stop
