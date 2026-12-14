@@ -161,13 +161,11 @@ def blocks(work: Path, models: list, title: str | None = None) -> tuple[list, di
     foot: dict = {}             # (page, label) -> the note's block
     last_note: dict = {}        # page -> its last numbered note
     stems = [stem for stem, _ in models]
-    links = {}
-    fp = work / "flow.json"
-    if fp.exists():
-        try:
-            links = {b: a for a, b in json.loads(fp.read_text(encoding="utf-8")).get("links", [])}
-        except (ValueError, TypeError):
-            links = {}
+    try:        # the same choice translate made where two paragraphs were linked to one
+        from ..translate import links_of
+        links = {b: a for a, b in links_of(work).items()}
+    except (OSError, ValueError, TypeError, KeyError):
+        links = {}
     out: list = []
     by_para: dict = {}          # "stem/para" -> its block (to carry a paragraph over a page turn)
     heads: Counter = Counter()
