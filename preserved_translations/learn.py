@@ -442,7 +442,8 @@ class LearnBook:
         data = self._json(p, {})
         data[self.gloss_key(text, stem, pid)] = gloss
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        from .files import write_json
+        write_json(p, data)
 
     def gloss_request(self, text: str, stem: str, pid: str) -> tuple[str, str]:
         """(system, user) for the model: text only."""

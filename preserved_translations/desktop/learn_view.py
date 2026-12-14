@@ -485,7 +485,8 @@ class LearnWindow(QMainWindow):
                 g = self.book.ask(self.make_provider(), text, stem, pid)
                 self.sig.gloss.emit(key, g, "")
             except Exception as e:  # shown in the panel
-                self.sig.gloss.emit(key, None, f"{type(e).__name__}: {e}")
+                from ..errors import explain
+                self.sig.gloss.emit(key, None, explain(e))
         threading.Thread(target=work, daemon=True).start()
 
     def _got_gloss(self, key: str, gloss, err: str):

@@ -81,9 +81,10 @@ class Worker(QObject):
             with contextlib.redirect_stdout(Stream()):
                 r = self.fn(*self.a, **self.kw)
             self.done.emit(r, "")
-        except Exception as e:  # shown to the user
-            self.line.emit(traceback.format_exc(limit=3))
-            self.done.emit(None, f"{type(e).__name__}: {e}")
+        except Exception as e:  # shown to the user in plain words; the technical text goes to the log
+            from ..errors import explain, scrub
+            self.line.emit(scrub(traceback.format_exc(limit=3)))
+            self.done.emit(None, explain(e))
 
 
 class SettingsDialog(QDialog):

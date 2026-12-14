@@ -86,7 +86,7 @@ class _Fake(BaseHTTPRequestHandler):
         _Fake.requests.append(body)
         user = body["messages"][-1]["content"]
         assert isinstance(user, str), "the model must get text only, never an image"
-        req = json.loads(user[user.index("{"):])
+        req = json.loads(user[user.index("{"):]) if "{" in user else {}  # the profile request is plain text
         if "paragraphs" in req:
             reply = {"translations": {pp["id"]: "עזרת המקדש הייתה מוקפת חומה." for pp in req["paragraphs"]
                                       if not pp.get("keep")}, "terms": []}

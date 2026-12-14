@@ -184,7 +184,8 @@ class Book:
 
     def save_info(self, **changes) -> dict:
         info = {**self.info, **changes}
-        (self.root / "book.json").write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
+        from .files import write_json
+        write_json(self.root / "book.json", info)
         return info
 
     @property
@@ -287,9 +288,20 @@ class Book:
         """Drop everything made from one page (it will be read again)."""
         w = self.work
         for f in (w / "rescan.json", w / "layout" / f"{stem}.json", w / "translations" / f"{stem}.json", w / "out" / f"{stem}.jpg",
-                  w / "requests" / f"{stem}.txt", w / "answers" / f"{stem}.json"):
+                  w / "translations" / f"{stem}.paras.json"):
             if f.exists():
                 f.unlink()
+        # requests and answers: the page's own and those of its further
+        # requests (<stem>~2, ...), so an old answer cannot meet new text
+        for d in (w / "requests", w / "answers", w / "answers" / "stale", w / "audit"):
+            if not d.is_dir():
+                continue
+            for f in list(d.iterdir()):
+                if f.is_file() and (f.stem == stem or f.name.startswith(stem + "~")) \
+                        and f.suffix in (".txt", ".json", ".hash"):
+                    f.unlink()
+        from .check import set_page_flags
+        set_page_flags(w, stem, {})
 
     def _save_page(self, src: Path, name: str) -> None:
         from PIL import Image

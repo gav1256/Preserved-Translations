@@ -10,14 +10,19 @@ images; this module decides what it reads and puts the answer back:
   size, smaller for local models), whole paragraphs only; a paragraph longer
   than that goes in parts cut at sentence ends, and the parts are joined
   again. A cut-off or malformed answer is asked again in halves, and
-  paragraphs the model left out are asked again on their own.
+  paragraphs the model left out are asked again on their own. A busy service
+  or a dropped connection is waited out (providers/retry.py); a paragraph
+  that cannot be had at all is left out and listed (work/audit/flags.json)
+  and the book goes on. Finished answers of a page are kept in work/answers
+  until the page is written, so stopping in mid-page loses nothing.
 * type: the translation type (styles: instructions, fixed glossary) and the
   book's optional glossaries (styles/packs.py).
 * context: the book's profile (work/book.json: what the book is, so that a
   word with several meanings is read in this book's sense), the glossary
   (work/glossary.json: one rendering per term for the whole book, grown as
-  the translation goes), the paragraphs just before (already translated) and
-  the text just after.
+  the translation goes), the paragraphs just before (already translated; of
+  the same stream of the page, so main text goes on from main text and a
+  note from the note before it) and the text just after.
 * output: each paragraph's translation is shared out over the boxes it is
   printed in (columns, pages) by their room, and written per segment to
   work/translations/<page>.json for the renderer; the whole paragraphs per
@@ -28,16 +33,22 @@ segment the same way, each segment counting as a paragraph.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import unicodedata
 from pathlib import Path
 
 from sefer_ocr import flow
+from . import check as chk
+from .files import read_json, write_json, write_text
 from .prompt import PROFILE_SYSTEM, request_text
-from .providers import get_provider, parse_json_object
+from .providers import get_provider, parse_json_object, reply_parts
+from .providers import retry
 
-BEFORE_N = 4          # translated paragraphs given as context before
+BEFORE_N = 4          # translated paragraphs given as context before: of the same stream of text
+BEFORE_MAIN = 2       # and, for notes and commentaries, of the main text they belong to
 BEFORE_CHARS = 700    # of each
 AFTER_CHARS = 600
 GLOSSARY_MAX = 200
@@ -101,6 +112,47 @@ def role_of(lay, para) -> str:
     return label
 
 
+MAIN = ""  # stream_key of the main text
+
+
+def stream_key(lay, para) -> str:
+    """Which run of text a paragraph belongs to, the same from page to page:
+    MAIN for the main text, else the stream's label (footnotes, a
+    commentary); running heads and page numbers are a run of their own."""
+    if para.get("role") in ("head", "foot"):
+        return "running head"
+    st = {s["id"]: s for s in lay["streams"]}.get(para["stream"], {})
+    return MAIN if st.get("level", 0) == 0 else str(st.get("label") or st.get("level"))
+
+
+class Before:
+    """The paragraphs translated just before, as context for a request, kept
+    apart by stream: the main text goes on from the main text of the page
+    before and not from that page's footnotes, a footnote from the footnote
+    before it. Notes and commentaries also get the last main text, whose
+    wording they quote."""
+
+    def __init__(self):
+        self.by: dict[str, list] = {}
+        self.n = 0
+
+    def add(self, key: str, role: str, source: str, translation: str) -> None:
+        self.n += 1
+        run = self.by.setdefault(key, [])
+        run.append((self.n, {"role": role, "source": source[-BEFORE_CHARS:],
+                             "translation": translation[-BEFORE_CHARS:]}))
+        del run[:-BEFORE_N]
+
+    def of(self, keys) -> list[dict]:
+        """Context for a request with paragraphs of these streams, oldest first."""
+        keys = set(keys)
+        each = BEFORE_N if len(keys) <= 1 else BEFORE_N - 1
+        picked = [e for k in keys for e in self.by.get(k, [])[-each:]]
+        if keys - {MAIN} and MAIN not in keys:
+            picked += self.by.get(MAIN, [])[-BEFORE_MAIN:]
+        return [e for _, e in sorted(picked, key=lambda x: x[0])]
+
+
 # ---------------------------------------------------------------- profile & glossary
 
 def _norm(s: str) -> str:
@@ -112,28 +164,68 @@ def _norm(s: str) -> str:
 
 def load_glossary(work: Path) -> list[dict]:
     p = work / "glossary.json"
-    if not p.exists():
+    data = read_json(p)
+    if data is None:
+        if p.exists():
+            print("work/glossary.json could not be read (cut short?); going on without it", flush=True)
         return []
-    data = json.loads(p.read_text(encoding="utf-8"))
-    return data.get("terms", data if isinstance(data, list) else [])
+    return data.get("terms", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
 
 
 def save_glossary(work: Path, terms: list[dict]) -> None:
-    (work / "glossary.json").write_text(json.dumps({"terms": terms}, ensure_ascii=False, indent=1), encoding="utf-8")
+    write_json(work / "glossary.json", {"terms": terms})
+
+
+# Hebrew writes "and", "the", "in", "to", "from", "that", "as" as letters
+# joined to the front of the word: ו ה ב ל מ ש כ, and several together in a
+# fixed order (ובבית, שבספר, ומהתורה, וכשהמלך). A glossary term is looked for
+# under such a front as well, so "רמב״ם" is found in "להרמב״ם".
+_HEB = re.compile(r"[א-ת]")
+
+
+def _prefixes() -> tuple[str, ...]:
+    out = {a + b + c + d for a in ("", "ו") for b in ("", "ש", "כש", "לכש")
+           for c in ("", "ב", "כ", "ל", "מ") for d in ("", "ה")}
+    out.discard("")
+    return tuple(sorted(out, key=lambda x: (len(x), x)))
+
+
+PREFIXES = _prefixes()
+
+
+def strip_prefix(word: str, least: int = 2) -> list[str]:
+    """The word without each front it may carry (not the word itself): what
+    is left must be Hebrew and at least `least` letters long."""
+    if not word or not _HEB.match(word):
+        return []
+    out = []
+    for pre in PREFIXES:
+        rest = word[len(pre):]
+        if word.startswith(pre) and len(rest) >= least and _HEB.fullmatch(rest[0]) and rest not in out:
+            out.append(rest)
+    return out
+
+
+def _key_forms(key: str, least: int) -> list[str]:
+    """A normalised term with the front of its first word taken off."""
+    first, _, rest = key.partition(" ")
+    return [(f + " " + rest).strip() for f in strip_prefix(first, least)]
 
 
 def merge_terms(terms: list[dict], new: list, page: str, fixed: list[dict] = ()) -> int:
     """Add the model's new terms; a term already in the glossary (or in the
     fixed glossary of the translation type and the book's chosen glossaries)
     keeps its rendering, so the book stays consistent; edit glossary.json to
-    change one."""
+    change one. A term that is one already there with a prefix letter in
+    front (הרמב״ם when רמב״ם is there) is not new either."""
     have = {_norm(t["source"]) for t in [*fixed, *terms]}
     n = 0
     for t in new or []:
         if not isinstance(t, dict) or not t.get("source") or not t.get("target"):
             continue
         k = _norm(t["source"])
-        if not k or k in have:
+        # three letters must be left: "משה" is not "שה" with a prefix
+        if not k or k in have or any(f in have for f in _key_forms(k, 3)):
             continue
         terms.append({"source": t["source"], "target": t["target"], "note": t.get("note", ""), "first": page})
         have.add(k)
@@ -142,18 +234,37 @@ def merge_terms(terms: list[dict], new: list, page: str, fixed: list[dict] = ())
 
 
 def relevant_terms(terms: list[dict], text: str) -> list[dict]:
-    """Glossary entries whose term occurs in the text being translated."""
-    t = " " + _norm(text) + " "
-    hits, seen = [], set()
+    """Glossary entries whose term occurs in the text being translated: as
+    whole words, or with Hebrew prefix letters joined to its first word.
+    Terms found as written come first."""
+    toks = _norm(text).split()
+    exact: dict[str, list[int]] = {}
+    loose: dict[str, list[int]] = {}
+    for i, w in enumerate(toks):
+        exact.setdefault(w, []).append(i)
+        for f in strip_prefix(w):
+            loose.setdefault(f, []).append(i)
+
+    def found(words, index):
+        return any(toks[i + 1:i + len(words)] == words[1:] for i in index.get(words[0], ()))
+
+    hits, late, seen = [], [], set()
     for x in terms:
         k = _norm(x["source"])
-        if k and k not in seen and (" " + k + " ") in t:  # the first entry for a term wins
+        if not k or k in seen:  # the first entry for a term wins
+            continue
+        words = k.split()
+        if found(words, exact):
             seen.add(k)
             hits.append(x)
+        elif found(words, loose):
+            seen.add(k)
+            late.append(x)
+    hits += late
     return [{k: v for k, v in x.items() if k in ("source", "target", "note") and v} for x in hits[:GLOSSARY_MAX]]
 
 
-def book_profile(work: Path, p, pages, src: str, tgt: str, notes: str = "") -> dict:
+def book_profile(work: Path, p, pages, src: str, tgt: str, notes: str = "", complete=None) -> dict:
     """work/book.json, written once from the opening pages' text when missing.
     Edit it freely: it is sent with every request."""
     bp = work / "book.json"
@@ -172,16 +283,16 @@ def book_profile(work: Path, p, pages, src: str, tgt: str, notes: str = "") -> d
         prof = {}
         if sample and hasattr(p, "complete") and type(p).__name__ != "ManualProvider":
             try:
-                prof = parse_json_object(p.complete(PROFILE_SYSTEM.format(src=src, tgt=tgt),
-                                                    "\n\n".join(sample)[:12000]))
+                prof = parse_json_object((complete or p.complete)(PROFILE_SYSTEM.format(src=src, tgt=tgt),
+                                                                 "\n\n".join(sample)[:12000]))
             except Exception as e:  # the translation can go on without it
                 print("book profile not made:", e)
         prof.setdefault("source_language", src)
         prof.setdefault("target_language", tgt)
-        bp.write_text(json.dumps(prof, ensure_ascii=False, indent=1), encoding="utf-8")
+        write_json(bp, prof)
     if notes and notes not in prof.get("notes_from_user", ""):
         prof["notes_from_user"] = (prof.get("notes_from_user", "") + "\n" + notes).strip()
-        bp.write_text(json.dumps(prof, ensure_ascii=False, indent=1), encoding="utf-8")
+        write_json(bp, prof)
     return prof
 
 
@@ -197,13 +308,15 @@ def _tr_path(work: Path, stem: str) -> Path:
 
 
 def _load_tr(work: Path, stem: str) -> dict:
-    p = _tr_path(work, stem)
-    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    data = read_json(_tr_path(work, stem), {})
+    return data if isinstance(data, dict) else {}
 
 
 def is_done(work: Path, stem: str) -> bool:
-    p = _tr_path(work, stem)
-    return p.exists() and not json.loads(p.read_text(encoding="utf-8")).get("_partial")
+    """A page file that cannot be read (cut short by a crash) counts as not
+    translated yet: the page is simply translated again."""
+    data = read_json(_tr_path(work, stem))
+    return isinstance(data, dict) and not data.get("_partial")
 
 
 # ---------------------------------------------------------------- requests in chunks
@@ -306,6 +419,78 @@ def _apply_changes(got: dict, changes) -> int:
     return n
 
 
+# ---------------------------------------------------------------- answers on disk
+
+def request_hash(system: str, items: list[dict]) -> str:
+    """Names what a request asks for: the instructions and the paragraphs
+    (ids and text) to translate. Context, glossary and profile are left out:
+    they may grow without making an answer wrong."""
+    blob = json.dumps([system, [[i["id"], i["text"]] for i in items]], ensure_ascii=False)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
+def _hash_file(work: Path, name: str) -> Path:
+    return work / "requests" / f"{name}.hash"
+
+
+def stored_answer(work: Path, name: str, want: str) -> str | None:
+    """The text of work/answers/<name>.json when it answers the request with
+    hash `want`. An answer says which request it is for in "request_hash",
+    or, written by hand, is for the request that was waiting when it came
+    (work/requests/<name>.hash). An answer for another request (the page was
+    read again, or its paragraphs changed) is not used: it is moved to
+    work/answers/stale/ and the request is asked again."""
+    a = work / "answers" / f"{name}.json"
+    hf = _hash_file(work, name)
+    try:
+        text = a.read_text(encoding="utf-8")
+    except OSError:
+        hf.parent.mkdir(parents=True, exist_ok=True)
+        write_text(hf, want)  # the request now waiting for an answer
+        return None
+    known = None
+    try:
+        obj = json.loads(text)
+        known = obj.get("request_hash") if isinstance(obj, dict) else None
+    except ValueError:
+        pass
+    if not known and hf.exists():
+        known = hf.read_text(encoding="utf-8").strip()
+    if known and known != want:
+        stale = a.parent / "stale"
+        stale.mkdir(exist_ok=True)
+        os.replace(a, stale / a.name)
+        write_text(hf, want)
+        print(f"  {name}: the stored answer was written for other text; not used (moved to work/answers/stale)",
+              flush=True)
+        return None
+    if not known:  # an answer from before requests were named: taken, and tied to this request from now on
+        hf.parent.mkdir(parents=True, exist_ok=True)
+        write_text(hf, want)
+    return text
+
+
+def save_answer(work: Path, name: str, got: dict, h: str) -> None:
+    """An API back-end's finished answer for one request, with its request's hash."""
+    d = work / "answers"
+    d.mkdir(parents=True, exist_ok=True)
+    write_json(d / f"{name}.json", {"translations": got, "request_hash": h, "kept_by": "translate"})
+
+
+def forget_answer(work: Path, name: str) -> None:
+    """Drop an answer save_answer kept (never one a person or a chat app wrote)."""
+    a = work / "answers" / f"{name}.json"
+    try:
+        if json.loads(a.read_text(encoding="utf-8")).get("kept_by") == "translate":
+            a.unlink()
+            _hash_file(work, name).unlink(missing_ok=True)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+_sleep = None  # tests put a fake here; None: time.sleep
+
+
 # ---------------------------------------------------------------- main loop
 
 def translate(work: Path, provider: str = "anthropic", src: str | None = None, tgt: str = "Hebrew",
@@ -319,7 +504,14 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
     glossaries (styles.packs); chunk_chars: source characters per request
     (default: the type's size, smaller for local models); edit_pass /
     audit_pass: a second request per chunk that edits the draft against the
-    source / checks it and applies minimal corrections (API back-ends)."""
+    source / checks it and applies minimal corrections (API back-ends);
+    audit_pass="flagged": the checker reads only the paragraphs the free
+    check (check.py) still doubts after asking for them again.
+
+    Every translated paragraph is checked for free (length against the
+    source, numbers, references, note markers, text left untranslated). One
+    that looks wrong is asked for once more; what still looks wrong is
+    listed in work/audit/flags.json."""
     from . import styles
     from .styles import packs
     sty = styles.get(style)
@@ -344,7 +536,13 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
     byname = {stem: lay for stem, lay in pages}
     pmap = {(stem, para["id"]): para for stem, lay in pages for para in lay["paragraphs"]}
     continued = set(links.values())  # paragraphs that are the rest of one before
-    profile = book_profile(work, p, pages, src, tgt, notes)
+
+    def call(system, user) -> str:
+        """One request to an API back-end; waits and asks again while the
+        service is busy or the network is down (providers/retry.py)."""
+        return retry.with_retries(lambda: p.complete(system, user), sleep=_sleep)
+
+    profile = book_profile(work, p, pages, src, tgt, notes, complete=call)
     pack_terms, rules = packs.load(glossaries)
     book_ctx = dict(profile, house_rules=rules) if rules else profile
     fixed = list(pack_terms) + list(sty.glossary)  # a book's own glossary wins over the type's
@@ -352,8 +550,9 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
     budget = chunk_budget(sty, provider, chunk_chars)
     state = _state(work, sty.id)
     sys_prompt = sty.system(src, tgt)
-    before: list[dict] = []
+    before = Before()
     missing = []
+    failed: dict[str, str] = {}  # item id -> why no translation could be had (this page)
 
     def chain(stem, pid):
         """The paragraph and its continuations: [(stem, pid), ...]."""
@@ -363,39 +562,92 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             out.append((s, q))
         return out
 
-    def payload(items, after):
+    def payload(items, after, note=""):
         text = " ".join(i["text"] for i in items)
         pl = {"book": book_ctx, "glossary": relevant_terms(fixed + terms, text)}
         if sty.first_glosses:
             pl["already_glossed"] = list(state["glossed"])
-        pl.update(before=before, paragraphs=[{k: v for k, v in i.items() if not k.startswith("_")} for i in items],
+        pl.update(before=before.of(i["_stream"] for i in items if not i.get("keep")),
+                  paragraphs=[{k: v for k, v in i.items() if not k.startswith("_")} for i in items],
                   after=after)
+        if note:
+            pl["note"] = note
         return pl
 
-    def ask(items, after, stem, retry=True) -> dict:
+    def ask(items, after, stem, retry=True, note="") -> dict:
         """API back-ends: translations of these items by id. A reply that is
         cut off or not JSON is asked again in two halves; ids the model left
         out are asked again once on their own."""
         try:
-            ans = parse_json_object(p.complete(sys_prompt, request_text(payload(items, after))))
+            ans = parse_json_object(call(sys_prompt, request_text(payload(items, after, note))))
         except (ValueError, RuntimeError) as e:
-            if sum(not i.get("keep") for i in items) <= 1:
-                raise
+            todo = [i for i in items if not i.get("keep")]
+            if len(todo) <= 1:
+                # one paragraph that cannot be had (declined, blocked, cut off
+                # even alone) is left out and listed; the book goes on
+                for i in todo:
+                    failed[i["id"]] = str(e) or type(e).__name__
+                    print(f"  {stem}: {i['id']} could not be translated ({e}); left out and listed in "
+                          "work/audit/flags.json", flush=True)
+                return {}
             print(f"  {stem}: {e}; asking again in smaller pieces", flush=True)
             h = len(items) // 2
             got = ask(items[:h], [{"role": i["role"], "text": i["text"][:AFTER_CHARS]} for i in items[h:h + 2]]
                       + after, stem, retry)
             got.update(ask(items[h:], after, stem, retry))
             return got
-        got = ans.get("translations", ans) if isinstance(ans, dict) else {}
-        got = {k: v if isinstance(v, str) else str(v) for k, v in got.items()} if isinstance(got, dict) else {}
-        if isinstance(ans, dict) and merge_terms(terms, ans.get("terms", []), stem.split("~")[0], fixed):
+        got, new_terms = reply_parts(ans)
+        got = {k: v for k, v in got.items() if k in {i["id"] for i in items}}
+        if merge_terms(terms, new_terms, stem.split("~")[0], fixed):
             save_glossary(work, terms)
         lost = [i for i in items if not i.get("keep") and i["id"] not in got]
         if lost and retry:
             print(f"  {stem}: {len(lost)} paragraphs did not come back; asking for them again", flush=True)
             got.update(ask(lost, after, stem, retry=False))
         return got
+
+    def looks_wrong(items, got) -> dict[str, list[str]]:
+        """item id -> what the free check found (check.py); nothing: fine."""
+        out = {}
+        for i in items:
+            if not i.get("keep") and i["id"] in got:
+                why = chk.check(i["text"], got[i["id"]], tgt)
+                if why:
+                    out[i["id"]] = why
+        return out
+
+    def ask_again_flagged(items, after, got, name) -> None:
+        """A paragraph whose translation looks incomplete is asked for once
+        more, on its own, with what looked wrong; the new answer is taken
+        when the check finds less wrong with it."""
+        wrong = looks_wrong(items, got)
+        for i in items:
+            why = wrong.get(i["id"])
+            if not why:
+                continue
+            print(f"  {name}: {i['id']} looks incomplete ({why[0]}); asking for it again", flush=True)
+            note = ("A first translation of this paragraph was checked by a program and looked wrong: "
+                    + "; ".join(why) + ". Translate the whole paragraph again, leaving nothing out.")
+            try:
+                new = ask([i], after, name, retry=False, note=note).get(i["id"])
+            except (ValueError, RuntimeError) as e:
+                print(f"  {name}: {i['id']}: {e}", flush=True)
+                continue
+            if isinstance(new, str) and len(chk.check(i["text"], new, tgt)) < len(why):
+                got[i["id"]] = new
+
+    def note_flags(items, got) -> None:
+        """What still looks wrong goes to work/audit/flags.json, by paragraph."""
+        for i in items:
+            if i.get("keep"):
+                continue
+            if i["id"] not in got:
+                why = ["not translated: " + failed.get(i["id"], "the model left it out")]
+            else:
+                why = chk.check(i["text"], got[i["id"]], tgt)
+            if why:
+                where = f"part {i['part']}: " if "part" in i else ""
+                page_flags.setdefault(i["_pid"], []).extend(where + w for w in why)
 
     def second_passes(items, after, got, name):
         todo = [i for i in items if not i.get("keep") and i["id"] in got]
@@ -405,7 +657,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             pl = payload(items, after)
             pl["draft"] = {i["id"]: got[i["id"]] for i in todo}
             try:
-                ans = parse_json_object(p.complete(sty.editor_system(src, tgt), request_text(pl)))
+                ans = parse_json_object(call(sty.editor_system(src, tgt), request_text(pl)))
                 ed = ans.get("translations", {}) if isinstance(ans, dict) else {}
                 n = 0
                 for i in todo:
@@ -416,16 +668,19 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                 print(f"  {name}: editor changed {n} of {len(todo)} paragraphs", flush=True)
             except Exception as e:  # noqa: BLE001 - the draft stands
                 print(f"  {name}: editor pass skipped ({e})", flush=True)
-        if audit_pass:
+        if audit_pass == "flagged":  # the checker reads only what the free check doubts
+            wrong = looks_wrong(todo, got)
+            todo = [i for i in todo if i["id"] in wrong]
+        if audit_pass and todo:
             pl = {"book": book_ctx, "glossary": relevant_terms(fixed + terms, " ".join(i["text"] for i in todo)),
                   "review": [{"id": i["id"], "source": i["text"], "english": got[i["id"]]} for i in todo],
-                  "context_only": before[-2:]}
+                  "context_only": before.of(i["_stream"] for i in todo)[-2:]}
             try:
-                ans = parse_json_object(p.complete(sty.audit_system(src, tgt), request_text(pl)))
+                ans = parse_json_object(call(sty.audit_system(src, tgt), request_text(pl)))
                 n = _apply_changes(got, ans.get("changes"))
                 adir = work / "audit"
                 adir.mkdir(exist_ok=True)
-                (adir / f"{name}.json").write_text(json.dumps(ans, ensure_ascii=False, indent=1), encoding="utf-8")
+                write_json(adir / f"{name}.json", ans)
                 amb = len(ans.get("ambiguities") or [])
                 print(f"  {name}: checker made {n} corrections" + (f", noted {amb} doubts (work/audit)" if amb else ""),
                       flush=True)
@@ -436,13 +691,11 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
         if is_done(work, stem):
             # context for the next page: this page's last translated paragraphs
             pj = work / "translations" / f"{stem}.paras.json"
-            if pj.exists():
-                done = json.loads(pj.read_text(encoding="utf-8"))
+            done = read_json(pj)
+            if isinstance(done, dict):
                 for para in lay["paragraphs"]:
                     if para["id"] in done and done[para["id"]]:
-                        before.append({"role": role_of(lay, para), "source": para_text(lay, para)[-BEFORE_CHARS:],
-                                       "translation": done[para["id"]][-BEFORE_CHARS:]})
-                before = before[-BEFORE_N:]
+                        before.add(stream_key(lay, para), role_of(lay, para), para_text(lay, para), done[para["id"]])
             continue
         if missing:  # translate in order: a later page needs the earlier ones as context
             missing.append(stem)
@@ -458,7 +711,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             text = " ".join(para_text(byname[s], pmap[(s, q)]) for s, q in ch).strip()
             if not text:
                 continue
-            base = {"role": role_of(lay, para)}
+            base = {"role": role_of(lay, para), "_stream": stream_key(lay, para)}
             if len(ch) > 1:
                 base["runs_onto_next_page"] = True
             if kind == "keep":
@@ -474,7 +727,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             units.append((para["id"], ch))
         if not units:
             kept = {k2: v for k2, v in _load_tr(work, stem).items() if k2 != "_partial"}
-            _tr_path(work, stem).write_text(json.dumps(kept, ensure_ascii=False, indent=1), encoding="utf-8")
+            write_json(_tr_path(work, stem), kept)
             continue
         next_after = []
         if k + 1 < len(pages):
@@ -491,7 +744,10 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                     break
         chunks = make_chunks(items, budget)
         page_got: dict[str, str] = {}
+        page_flags: dict[str, list[str]] = {}
+        failed.clear()
         waiting = False
+        api_answers = []
         for ci, chunk in enumerate(chunks):
             name = stem if ci == 0 else f"{stem}~{ci + 1}"
             rest = [it for c in chunks[ci + 1:] for it in c]
@@ -503,29 +759,44 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                 n += len(it["text"])
             after = after if n > AFTER_CHARS else after + next_after
             if manual:
-                reply = p.complete(sys_prompt, request_text(payload(chunk, after)), name=name)
+                p.complete(sys_prompt, request_text(payload(chunk, after)), name=name)  # writes the request
+                reply = stored_answer(work, name, request_hash(sys_prompt, chunk))
                 if reply is None:
                     print(f"waiting for work/answers/{name}.json (request: work/requests/{name}.txt)")
-                    nxt_marker.write_text(json.dumps({"request": name, "page": stem}), encoding="utf-8")
+                    write_json(nxt_marker, {"request": name, "page": stem}, indent=None)
                     waiting = True
                     break
                 ans = parse_json_object(reply)
-                got = ans.get("translations", ans) if isinstance(ans, dict) else {}
-                got = {k2: v if isinstance(v, str) else str(v) for k2, v in got.items()}
-                if isinstance(ans, dict) and merge_terms(terms, ans.get("terms", []), stem, fixed):
+                got, new_terms = reply_parts(ans)
+                if merge_terms(terms, new_terms, stem, fixed):
                     save_glossary(work, terms)
             else:
-                got = ask(chunk, after, name)
-                second_passes(chunk, after, got, name)
+                # a finished request's answer is kept on disk until the page
+                # is written, so a failure later in the page (or the app
+                # closing) does not pay for it twice
+                h = request_hash(sys_prompt, chunk)
+                kept = stored_answer(work, name, h)
+                if kept is not None:
+                    try:
+                        got = reply_parts(parse_json_object(kept, salvage=False))[0]
+                    except ValueError:
+                        kept = None
+                if kept is not None:
+                    print(f"  {name}: answer from the earlier run is used", flush=True)
+                else:
+                    got = ask(chunk, after, name)
+                    ask_again_flagged(chunk, after, got, name)
+                    second_passes(chunk, after, got, name)
+                    save_answer(work, name, got, h)
+                api_answers.append(name)
+            note_flags(chunk, got)
             page_got.update(got)
             for it in chunk:
                 if not it.get("keep") and it["id"] in got:
-                    before.append({"role": it["role"], "source": it["text"][-BEFORE_CHARS:],
-                                   "translation": got[it["id"]][-BEFORE_CHARS:]})
-            before = before[-BEFORE_N:]
+                    before.add(it["_stream"], it["role"], it["text"], got[it["id"]])
             if sty.first_glosses:
                 _note_glosses(state, sty, got.values())
-                (work / "style_state.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+                write_json(work / "style_state.json", state, indent=None)
             if len(chunks) > 1:
                 print(f"  {stem}: request {ci + 1} of {len(chunks)} done", flush=True)
         if waiting:
@@ -559,16 +830,22 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                 cur.pop("_partial", None)
             elif not is_done(work, s):
                 cur["_partial"] = True
-            _tr_path(work, s).write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
+            write_json(_tr_path(work, s), cur)
         if stem not in per_page:
             cur = _load_tr(work, stem)
             cur.pop("_partial", None)
-            _tr_path(work, stem).write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
+            write_json(_tr_path(work, stem), cur)
         for s, pp in per_page_paras.items():
             pj = work / "translations" / f"{s}.paras.json"
-            cur = json.loads(pj.read_text(encoding="utf-8")) if pj.exists() else {}
+            cur = read_json(pj, {})
+            cur = cur if isinstance(cur, dict) else {}
             cur.update(pp)
-            pj.write_text(json.dumps(cur, ensure_ascii=False, indent=1), encoding="utf-8")
+            write_json(pj, cur)
+        for name in api_answers:  # the page is written: its answers are not needed again
+            forget_answer(work, name)
+        chk.set_page_flags(work, stem, page_flags)
+        if page_flags:
+            print(f"  {stem}: {len(page_flags)} paragraphs to look at (work/audit/flags.json)", flush=True)
         many = f" in {len(chunks)} requests" if len(chunks) > 1 else ""
         print(f"translated {stem}: {len(units)} paragraphs{many}", flush=True)
     return missing
