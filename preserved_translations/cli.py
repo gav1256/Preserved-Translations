@@ -85,6 +85,13 @@ def main(argv=None):
     s.add_argument("--fonts", default="seforim", help="font set: seforim (Frank Ruhl), david, modern")
     s.add_argument("--trim", default="auto", help="page size, e.g. '17x24 cm', A5, '6x9 in' (auto: from the scans)")
     s.add_argument("--no-docx", action="store_true")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--flow", action="store_true",
+                   help="translation: only the flowing edition (a readable size, its own page breaks, the printed "
+                        "page noted in the margin) instead of the printed page's layout")
+    g.add_argument("--keep-layout", action="store_true",
+                   help="translation: only the printed page's layout, however small the text comes out "
+                        "(default: both when the layout comes out under 8 pt, and the flowing edition is the result)")
     s = sub.add_parser("app", help="open the desktop app")
     s = sub.add_parser("mcp", help="run the MCP server for the Claude or ChatGPT desktop app")
     s.add_argument("--http", type=int, default=None, metavar="PORT",
@@ -143,8 +150,9 @@ def main(argv=None):
             print(f"{len(missing)} pages have no translation yet in {a.work/'translations'}")
     if a.cmd == "rebuild":
         from .rebuild import rebuild
-        res = rebuild(a.work, a.text, docx=not a.no_docx, font_set=a.fonts, trim=a.trim)
-        for k in ("pdf", "docx"):
+        res = rebuild(a.work, a.text, docx=not a.no_docx, font_set=a.fonts, trim=a.trim,
+                      flow=True if a.flow else False if a.keep_layout else "auto")
+        for k in ("layout_pdf", "layout_docx", "pdf", "docx"):
             if res.get(k):
                 print("wrote", res[k])
         return

@@ -270,6 +270,32 @@ the CPU. It is licensed CC BY-NC 4.0: free for non-commercial use, and Dicta
 gives free commercial licences to small businesses on request. `--rashi all`
 reads every Hebrew line with it, `--rashi off` turns it off.
 
+### Clean rebuild, and the flowing edition of a translation
+
+```bash
+python -m preserved_translations rebuild -o work/                      # the book's own text on clean pages
+python -m preserved_translations rebuild -o work/ --text translation   # the translation
+```
+
+`rebuild` sets the book again from its OCR (a vector PDF with the fonts inside, an editable Word file) in the
+printed page's layout. A translation is longer than its source (English runs about 1.8 times the Hebrew), so
+set in the same boxes it can come out at 4-8 pt; `work/clean/translation/fit.json` says how each page fared.
+When the usual page is under 8 pt, or more than a tenth of the pages are, `rebuild` also writes the **flowing
+edition** and gives that as its result (`flow.pdf`, `flow.docx`, `flow-report.json` beside `book.pdf`):
+
+- the translation at 11 pt (notes 9.5 pt) on 6x9 in pages with its own page breaks (`--trim` for another size);
+- headings, paragraph order, and a paragraph cut by a page turn joined again;
+- `[p. 17]` in the margin on the line where each printed page starts, the same in the running head, so a
+  reader can find the source page;
+- the notes and commentaries of a printed page after that page's main text, under a rule, each under its label
+  (a Talmud page: the central text, then each commentary). They are not at the foot of the page of their mark,
+  and not Word footnotes: the OCR does not link a note's mark to its note;
+- in Word: Title and Heading styles (the outline), `PT Flow ...` styles, a running head and a page number.
+
+`--flow` writes only the flowing edition, `--keep-layout` only the printed page's layout. The app's "Rebuild
+pages" follows the same rule (the translated files it puts beside the book are the flowing ones when the pages
+came out too tight).
+
 ## Accuracy
 
 The extract step (OCR, dewarping, reading order, columns, paragraphs, Rashi
