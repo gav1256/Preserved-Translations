@@ -21,8 +21,36 @@ from . import fonts as F
 
 ROLE_STYLE = {"body": "PT Body", "small": "PT Small", "heading": "PT Heading", "title": "PT Title",
               "footnote": "PT Footnote", "head": "PT Running Head", "pageno": "PT Page Number",
-              "caption": "PT Small"}
+              "caption": "PT Small", "commentary": "PT Commentary"}
 LEAD = "PT Lead Word"
+
+
+def style_key(it: dict, role: str) -> str:
+    """The style of an item: its role, but running text printed in Rashi
+    script (a commentary) has a style of its own, in the Rashi face."""
+    if it.get("script") == "rashi" and role in ("body", "small", "footnote"):
+        return "commentary"
+    return role
+
+
+def printed_number(text: str) -> tuple[int, str, bool] | None:
+    """A printed page number as (value, Word number format, literal).
+    Digits count in "decimal", a Hebrew numeral in "hebrew1" (א, ב ... יא).
+    literal: a daf number (ב. or ב:), which no page field can count."""
+    from .analyze import page_number
+    t = page_number(text)
+    if not t:
+        return None
+    if t.isdigit():
+        return int(t), "decimal", False
+    try:
+        from sefer_ocr import marks
+        v = marks.value(t)
+    except Exception:  # pragma: no cover - engine missing
+        v = None
+    if not v:
+        return None
+    return v, "hebrew1", text.strip().endswith((".", ":"))
 
 
 def word_font(family: str, weight: int) -> tuple[str, bool]:
@@ -175,10 +203,10 @@ def _cx(it) -> float:
     return (c[0] + c[-1]) / 2
 
 
-def _blocks(items: list[dict], body: float, text_w: float):
+def _blocks(items: list[dict], body: float, text_w: float, rtl: bool = True):
     """Items of one printed page in reading order, as blocks: ("full", item)
     or ("cols", [[items of column 1], [column 2], ...]) (right column first
-    for a right-to-left book)."""
+    for a page printed right to left)."""
     flow = [it for it in items if not (it["type"] == "text" and it["role"] in ("head", "pageno"))]
     flow.sort(key=lambda it: it["bbox"][1])
     out: list = []
@@ -201,7 +229,7 @@ def _blocks(items: list[dict], body: float, text_w: float):
             cols: dict = {}
             for it in zone:
                 cols.setdefault(round(_cx(it) / (0.25 * text_w)), []).append(it)
-            keys = sorted(cols, reverse=True)
+            keys = sorted(cols, reverse=rtl)
             out.append(("cols", [sorted(cols[k], key=lambda it: it["bbox"][1]) for k in keys]))
         zone.clear()
     for it in flow:
@@ -227,19 +255,38 @@ def write_docx(models, book, lib, path: Path, translations: dict | None = None) 
     fonts_used: set[str] = set()
     hebrew = book.fonts["hebrew"]
     latin = book.fonts["latin"]
-    rtl_book = True
     target_rtl = None
     if translations:
         sample = " ".join(v for d in translations.values() for v in list(d.values())[:5])[:4000]
         target_rtl = F.is_rtl(sample) if sample.strip() else None
+    # the file runs in the direction of the language it is in: the book's own
+    # for its own text, the translation's for a translation (English: left to right)
+    dirs = [m.get("direction", "rtl") for _, m in models]
+    src_rtl = dirs.count("rtl") * 2 >= len(dirs)
+    rtl_book = target_rtl if target_rtl is not None else src_rtl
 
-    # ---- styles: one per role, sizes from the book's own sizes
+    def body_pt(m, it):
+        """An item's size as the PDF sets it (letter body, points)."""
+        return D.snap(it["size_px"] * book.scale(m, it.get("half", 0)), book.sizes.get(it["role"], [])) * book.k
+
+    # ---- styles: one per role (and one for commentary in Rashi script); each
+    # at the size most of its text is set in, counted by letters
+    seen: dict = {}
+    for _, m in models:
+        for it in m["items"]:
+            if it["type"] == "text" and it.get("size_px"):
+                seen.setdefault(style_key(it, it["role"]), []).append((body_pt(m, it), max(1, len(it.get("text") or ""))))
+
     def role_size(role, default):
-        v = book.sizes.get(role) or []
+        v = sorted(seen.get(role) or [])
         if not v:
             return default
-        # the most common size of the role (sizes are letter bodies in pt)
-        return float(sorted(v)[len(v) // 2]) * book.k
+        half, run = sum(n for _, n in v) / 2, 0
+        for size, n in v:
+            run += n
+            if run >= half:
+                return float(size)
+        return float(v[-1][0])
 
     styles = doc.styles
 
@@ -249,20 +296,21 @@ def write_docx(models, book, lib, path: Path, translations: dict | None = None) 
         except KeyError:
             st = styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
         st.base_style = styles[based]
-        rtl = target_rtl if target_rtl is not None else rtl_book
-        fam = hebrew if rtl else latin
-        body_pt = role_size(role, 6.5) / F.LETTER_BODY.get(fam, 0.6)
+        rtl = rtl_book
+        fam = (book.fonts["rashi"] if role == "commentary" else hebrew) if rtl else latin
+        letter = role_size(role, role_size("body", 6.5))
+        size_pt = letter / F.LETTER_BODY.get(fam, 0.6) * (book.adj(fam) if hasattr(book, "adj") else 1.0)
         wname, bold = word_font(fam, weight)
         fonts_used.add(wname)
         rpr = st.element.get_or_add_rPr()
-        _set_run_fonts(rpr, wname, body_pt, bold, rtl)
+        _set_run_fonts(rpr, wname, size_pt, bold, rtl)
         ppr = st.element.get_or_add_pPr()
         _bidi(ppr, rtl)
         st.paragraph_format.alignment = align
         st.paragraph_format.space_after = Pt(space_after)
         st.paragraph_format.space_before = Pt(0)
         st.paragraph_format.line_spacing = 1.15
-        return st, wname, body_pt, bold, rtl
+        return st, wname, size_pt, bold, rtl, fam, letter
     J = WD_ALIGN_PARAGRAPH.JUSTIFY
     C = WD_ALIGN_PARAGRAPH.CENTER
     S = {}
@@ -271,6 +319,7 @@ def write_docx(models, book, lib, path: Path, translations: dict | None = None) 
     S["heading"] = make_style("PT Heading", "heading", 700, C, 6)
     S["title"] = make_style("PT Title", "title", 900, C, 10)
     S["footnote"] = make_style("PT Footnote", "footnote", 400, J, 2)
+    S["commentary"] = make_style("PT Commentary", "commentary", 400, J, 3)
     S["head"] = make_style("PT Running Head", "head", 700, WD_ALIGN_PARAGRAPH.RIGHT if rtl_book else WD_ALIGN_PARAGRAPH.LEFT, 0)
     S["pageno"] = make_style("PT Page Number", "pageno", 700, C, 0)
     S["caption"] = S["small"]
@@ -313,7 +362,7 @@ def write_docx(models, book, lib, path: Path, translations: dict | None = None) 
         _put(sec._sectPr, _el("bidi"), SECT_ORDER)
 
     def add_text(par_or_doc, text, it, role):
-        st, wname, size, bold, srtl = S.get(role, S["body"])
+        st, wname, size, bold, srtl, sfam, sletter = S.get(style_key(it, role), S["body"])
         p = par_or_doc.add_paragraph(style=st)
         rtl = F.is_rtl(text)
         _bidi(p._p.get_or_add_pPr(), rtl)
@@ -321,7 +370,14 @@ def write_docx(models, book, lib, path: Path, translations: dict | None = None) 
             p.alignment = C
         elif it.get("align") != "justify":
             p.alignment = WD_ALIGN_PARAGRAPH.RIGHT if rtl else WD_ALIGN_PARAGRAPH.LEFT
-        fam = F.family_for(text, book.fonts)
+        # the same face as the PDF (Rashi script where the page has it), and the
+        # item's own size where it is not its style's (a Gemara over its commentary)
+        fam = F.family_for(text, book.fonts, "rashi" if it.get("script") == "rashi" else "")
+        own = None
+        if it.get("size_px") and cur_model is not None:
+            letter = body_pt(cur_model, it)
+            if fam != sfam or abs(letter - sletter) > 0.08 * sletter:
+                own = letter / F.LETTER_BODY.get(fam, 0.6) * (book.adj(fam) if hasattr(book, "adj") else 1.0)
         words = text.split()
         n_lead = it.get("lead_bold", 0) if role in ("body", "small", "footnote") else 0
         for i, chunk in enumerate([" ".join(words[:n_lead]), " ".join(words[n_lead:])]):
@@ -329,12 +385,16 @@ def write_docx(models, book, lib, path: Path, translations: dict | None = None) 
                 continue
             r = p.add_run(chunk + (" " if i == 0 and n_lead and len(words) > n_lead else ""))
             rpr = r._r.get_or_add_rPr()
-            if fam != (hebrew if srtl else latin):
+            if fam != sfam:
                 wn, b = word_font(fam, 700 if bold else 400)
                 fonts_used.add(wn)
-                _set_run_fonts(rpr, wn, None, b, rtl)
-            elif rtl:
-                _put(rpr, _el("rtl"), RPR_ORDER)
+                _set_run_fonts(rpr, wn, own, b, rtl)
+            else:
+                if own:
+                    for tag in ("sz", "szCs"):
+                        _put(rpr, _el(tag, val=int(round(own * 2))), RPR_ORDER)
+                if rtl:
+                    _put(rpr, _el("rtl"), RPR_ORDER)
             if i == 0 and n_lead:
                 r.style = styles[LEAD]
         return p
@@ -360,8 +420,21 @@ def write_docx(models, book, lib, path: Path, translations: dict | None = None) 
         bot = [b for b in bands if b["bbox"][1] > 0.88 * H]
         return (top[0] if top else None), (bot[0] if bot else None)
 
+    # a first page without a printed number (a chapter opening) counts back
+    # from the first page that has one, so the whole file agrees with the book
+    printed = []
+    for _, m in models:
+        hs = list(range(len(D.page_halves(m))))
+        for h in (hs[::-1] if len(hs) == 2 and m.get("direction", "rtl") == "rtl" else hs):
+            ns = [it for it in m["items"] if it.get("half", 0) == h and it["type"] == "text" and it["role"] == "pageno"]
+            printed.append(printed_number(ns[0]["lines"][0]["text"]) if ns else None)
+    lead_in = None
+    j = next((i for i, n in enumerate(printed) if n), None)
+    if j and not printed[j][2] and printed[j][0] - j >= 1:
+        lead_in = (printed[j][0] - j, printed[j][1], False)
     first = True
     last_head = None
+    cur_model = None
     for stem, m in models:
         cur_model = m
         tr = (translations or {}).get(stem) if translations is not None else None
@@ -376,12 +449,21 @@ def write_docx(models, book, lib, path: Path, translations: dict | None = None) 
             first = False
             hb, fb = head_band(m, h)
             heads = [it for it in items if it["type"] == "text" and it["role"] == "head"]
-            head_txt = " ".join(" ".join(l["text"] for l in it["lines"]) for it in
-                                sorted(heads, key=lambda it: -it["bbox"][2]))
+            page_rtl = m.get("direction", "rtl") == "rtl"
+            heads.sort(key=lambda it: -it["bbox"][2] if page_rtl else it["bbox"][0])
+            head_txt = " ".join(" ".join(l["text"] for l in it["lines"]) for it in heads)
             if tr:
                 head_txt = " ".join(tr.get(it.get("seg") or "", "") or " ".join(l["text"] for l in it["lines"])
                                     for it in heads) or head_txt
-            key = (head_txt, hb.get("asset") if hb else None, fb.get("asset") if fb else None)
+            # the printed page number: Word counts from it, in the book's numerals
+            # (Hebrew letters where the book has them and the file is in Hebrew)
+            nums = [it for it in items if it["type"] == "text" and it["role"] == "pageno"]
+            num = printed_number(nums[0]["lines"][0]["text"]) if nums else None
+            if lead_in and not num:
+                num = lead_in      # (only the first page can be before the first number)
+            lead_in = None
+            literal = nums[0]["lines"][0]["text"].strip() if num and num[2] and rtl_book else None
+            key = (head_txt, hb.get("asset") if hb else None, fb.get("asset") if fb else None, literal)
             if key != last_head or first:
                 hdr = sec.header
                 hdr.is_linked_to_previous = False
@@ -399,18 +481,25 @@ def write_docx(models, book, lib, path: Path, translations: dict | None = None) 
                     add_art(ftr, fb, text_w_pt)
                 st = S["pageno"]
                 p = ftr.add_paragraph(style=st[0])
-                _page_field(p, st[2], st[1], st[3])
+                if literal:
+                    # a daf number (ב. / ב:) is no count Word can keep: set as it is printed
+                    r = p.add_run(literal)
+                    _put(r._r.get_or_add_rPr(), _el("rtl"), RPR_ORDER)
+                else:
+                    _page_field(p, st[2], st[1], st[3])
                 last_head = key
-            # page number of the first printed page, so Word counts as the book does
-            nums = [it for it in items if it["type"] == "text" and it["role"] == "pageno"]
-            if nums and nums[0]["lines"][0]["text"].strip().isdigit():
-                _put(sec._sectPr, _el("pgNumType", start=nums[0]["lines"][0]["text"].strip()), SECT_ORDER)
+            if num:
+                _put(sec._sectPr, _el("pgNumType", fmt=num[1] if rtl_book else "decimal", start=num[0]), SECT_ORDER)
+            else:
+                # a new section copies the one before it: this page counts on from it
+                for el in sec._sectPr.findall(qn("w:pgNumType")):
+                    el.attrib.pop(qn("w:start"), None)
             s, ox, oy = book.transform(m, h)
             a, b = halves[h]
             body_items = [it for it in items if not (it is hb or it is fb)]
             frames = [it for it in body_items if it.get("kind") == "frame"
                       and any(t.get("in_frame") for t in body_items if t["type"] == "text")]
-            for kind, blk in _blocks(body_items, m["body_px"], (b - a) * 0.8):
+            for kind, blk in _blocks(body_items, m["body_px"], (b - a) * 0.8, page_rtl):
                 if kind == "full":
                     _add_item(blk, doc, tr, add_text, add_art, text_w_pt, s, frames, lib)
                 else:

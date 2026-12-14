@@ -6,4 +6,4 @@ pillow>=10        # needs libraqm for right-to-left text (Pillow wheels include 
 opencv-python-headless>=4.9
 numpy>=1.26
 anthropic>=1.0    # only for --provider anthropic
-# openai          # only for --provider openai
+openai>=1.40      # every back-end but Claude: OpenAI, Gemini, xAI, OpenRouter, local models (Ollama, LM Studio)

@@ -156,3 +156,186 @@ def test_text_like_rows_join_words_but_not_heads_of_two_sizes():
     regions = [[100, 50, 300, 90], [320, 60, 500, 84]]
     out = A._join_text_rows(regions, art, 20)
     assert len(out) == 2
+
+
+# ---- roles come from the OCR layout (schema 2)
+def _item(role, text, size=20, n=1, level=None, bbox=(100, 100, 300, 130), **kw):
+    return {"type": "text", "role": role, "ocr_role": role, "level": level, "half": 0, "size_px": size,
+            "bbox": list(bbox), "align": "start", "lines": [{"text": text, "bbox": list(bbox)}] * n, **kw}
+
+
+def test_page_number_is_a_real_numeral():
+    pytest.importorskip("sefer_ocr")
+    assert A.page_number("17") == "17" and A.page_number("יז") == "יז" and A.page_number("ב.") == "ב"
+    assert A.page_number('רש"י') is None and A.page_number("ערוך") is None and A.page_number("שלום עולם") is None
+
+
+def test_layout_roles_are_taken_as_given():
+    pytest.importorskip("sefer_ocr")
+    commentary = [_item("", "פירוש " * 8, size=14, n=6, level=1, bbox=(100, 900, 1100, 1200)) for _ in range(3)]
+    verse = _item("", "פסוק גדול", size=20, n=1, level=0, bbox=(500, 300, 1100, 340), bold=True)
+    num = _item("pageno", "17", bbox=(1000, 50, 1030, 75))
+    piece = _item("head", "ב", bbox=(500, 50, 520, 75))          # the ב of "סימן ב" beside a named page number
+    title = _item("head", 'רש"י', bbox=(800, 50, 860, 75))
+    note = _item("footnote", "הערה", size=14, level=9, bbox=(100, 1300, 1100, 1330))
+    texts = commentary + [verse, num, piece, title, note]
+    roles = [A._role(t, texts, texts, 14, 1700, 2) for t in texts]
+    # the main stream sets the main size: a verse in larger type is not a heading
+    assert roles == ["small"] * 3 + ["body", "pageno", "head", "head", "footnote"]
+    # a layout without roles of its own falls back to the guesses
+    old = [dict(t, level=None) for t in texts]
+    assert A._role(old[3], old, old, 14, 1700, 1) == "heading"
+    assert A._role(old[5], old, old, 14, 1700, 1) == "pageno"
+
+
+def test_schema2_page_number_in_the_head_is_text(tmp_path):
+    pytest.importorskip("sefer_ocr")
+    work = make_work(tmp_path)
+    lp = work / "layout" / "001.json"
+    lay = json.loads(lp.read_text(encoding="utf-8"))
+    lay["schema"] = 2
+    lay["streams"] = [{"id": "0:0", "level": 0, "paragraphs": []}, {"id": "0:h", "level": -1, "paragraphs": []}]
+    for sg in lay["segments"]:
+        if sg["id"] == "s9":
+            sg["role"] = "pageno"
+            sg["lines"][0]["conf"] = 30      # read with little confidence: still the page number
+    lp.write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    m = dict(RB.page_models(work, progress=lambda *a: None))["001"]
+    roles = {i.get("seg"): i["role"] for i in m["items"] if i["type"] == "text"}
+    assert roles["s9"] == "pageno" and roles["s1"] == "body" and roles["s0"] == "title"
+    assert m["version"] == RB.ANALYSER_VERSION and m["schema"] == 2
+
+
+def test_reader_tag_alone_is_not_rashi_script():
+    def it(role, level, size, tag="DictaRashi", n=4):
+        return {"type": "text", "role": role, "level": level, "size_px": size, "half": 0,
+                "lines": [{"text": "אבג דהו", "ocr": tag}] * n}
+    # a Talmud page: every line was read by the Rashi reader
+    gemara, rashi, head, num = it("body", 0, 14), it("body", 1, 12), it("head", -1, 18, n=1), it("pageno", -1, 18, n=1)
+    A._scripts([gemara, rashi, head, num], 12)
+    assert [t["script"] for t in (gemara, rashi, head, num)] == ["square", "rashi", "square", "square"]
+    fs = F.FONT_SETS["seforim"]
+    assert RB._family("אבג", gemara, fs) == fs["hebrew"] and RB._family("אבג", rashi, fs) == fs["rashi"]
+    # a book printed wholly in Rashi script: no commentary beside the main text
+    main, head = it("body", 0, 14), it("head", -1, 18, n=1)
+    A._scripts([main, head], 14)
+    assert main["script"] == "rashi" and head["script"] == "square"
+    # the layout's own word wins when a stream carries one
+    a, b = dict(it("body", 0, 14), stream_script="rashi"), dict(it("body", 1, 12), stream_script="square")
+    A._scripts([a, b], 12)
+    assert (a["script"], b["script"]) == ("rashi", "square")
+    # square type read by the usual reader stays square
+    c = it("body", 0, 14, tag="")
+    A._scripts([c], 14)
+    assert c["script"] == "square"
+
+
+# ---- the Word file: faces, sizes, page numbers, direction
+def test_printed_number_formats():
+    pytest.importorskip("sefer_ocr")
+    from preserved_translations.rebuild import docx_out as DX
+    assert DX.printed_number("17") == (17, "decimal", False)
+    assert DX.printed_number("יב") == (12, "hebrew1", False)
+    assert DX.printed_number("ב.") == (2, "hebrew1", True)
+    assert DX.printed_number("שלום") is None
+    assert DX.style_key({"script": "rashi"}, "body") == "commentary"
+    assert DX.style_key({"script": "rashi"}, "head") == "head" and DX.style_key({}, "body") == "body"
+
+
+def _docx_parts(path):
+    with zipfile.ZipFile(path) as z:
+        return z.read("word/document.xml").decode("utf-8"), z.read("word/styles.xml").decode("utf-8"), z.namelist()
+
+
+def test_docx_numbers_direction_and_rashi_face(tmp_path):
+    import re
+    pytest.importorskip("sefer_ocr")
+    work = make_work(tmp_path)
+    lp = work / "layout" / "001.json"
+    lay = json.loads(lp.read_text(encoding="utf-8"))
+    lay["schema"] = 2
+    lay["streams"] = [{"id": "0:0", "level": 0, "paragraphs": []}, {"id": "0:1", "level": 1, "paragraphs": []}]
+    for sg in lay["segments"]:
+        if sg["id"] == "s2":            # the left column is a commentary, read by the Rashi reader
+            sg["stream"] = "0:1"
+            for l in sg["lines"]:
+                l["ocr"] = "DictaRashi"
+    lp.write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    out = RB.rebuild(work, "original", pdf=False, images=False, progress=lambda *a: None)
+    xml, styles, names = _docx_parts(out["docx"])
+    # the book's page יב is page 12, counted in Hebrew letters
+    assert re.search(r'<w:pgNumType[^>]*w:start="12"', xml) and re.search(r'<w:pgNumType[^>]*w:fmt="hebrew1"', xml)
+    assert "<w:bidi/>" in re.search(r"<w:sectPr.*?</w:sectPr>", xml, flags=re.S).group(0)
+    assert "PT Commentary" in styles and "Noto Rashi Hebrew" in styles
+    assert '<w:pStyle w:val="PTCommentary"/>' in xml
+    # the heading is larger than the text (each style at its own size)
+    size = {n: int(v) for n, v in re.findall(r'<w:style [^>]*w:styleId="(PT\w+)".*?<w:sz w:val="(\d+)"', styles, flags=re.S)}
+    assert size["PTTitle"] > size["PTBody"]
+
+    # an English translation runs left to right, and counts in digits
+    out = RB.rebuild(work, "translation", pdf=False, images=False, progress=lambda *a: None)
+    xml, styles, names = _docx_parts(out["docx"])
+    for sect in re.findall(r"<w:sectPr.*?</w:sectPr>", xml, flags=re.S):
+        assert "<w:bidi/>" not in sect
+    assert re.search(r'<w:pgNumType[^>]*w:start="12"', xml) and 'w:fmt="hebrew1"' not in xml
+
+
+# ---- fit report of a translated rebuild
+def test_fit_report_marks_tight_pages():
+    rows = [{"seg": "s1", "role": "body", "factor": 0.6, "pt": 5.0, "overflow": True, "chars": 900},
+            {"seg": "s2", "role": "heading", "factor": 1.0, "pt": 14.0, "overflow": False, "chars": 20}]
+    ok = [{"seg": "s1", "role": "body", "factor": 0.95, "pt": 10.5, "overflow": False, "chars": 500}]
+    rep = RB.fit_report([("p1", rows), ("p2", ok), ("p3", [])])
+    assert rep["pages"]["p1"]["tight"] and rep["pages"]["p1"]["body_pt"] == 5.0 and rep["pages"]["p1"]["overflow"] == 1
+    assert not rep["pages"]["p2"]["tight"] and not rep["pages"]["p3"]["tight"]
+    sm = rep["summary"]
+    assert sm["tight_pages"] == 1 and sm["tight"] == ["p1"] and sm["translated_pages"] == 2
+    assert sm["smallest_body_pt"] == 5.0 and sm["readable_pt"] == RB.READABLE_PT
+
+
+def test_translation_writes_fit_json_and_warns(tmp_path):
+    work = make_work(tmp_path)
+    said = []
+    out = RB.rebuild(work, "translation", docx=False, images=False, progress=said.append)
+    fp = work / "clean" / "translation" / "fit.json"
+    rep = json.loads(fp.read_text(encoding="utf-8"))
+    assert out["fit"]["path"] == fp and rep["summary"]["pages"] == 1
+    assert {p["seg"] for p in rep["pages"]["001"]["paragraphs"]} >= {"s1", "s2"}
+    assert not any(m.startswith("warning") for m in said)
+    # four times the text cannot be read in the same room: said aloud, and in the report
+    tp = work / "translations" / "001.json"
+    tr = json.loads(tp.read_text(encoding="utf-8"))
+    tr["s1"] = "A much longer translation of the same paragraph. " * 40
+    tp.write_text(json.dumps(tr), encoding="utf-8")
+    said.clear()
+    out = RB.rebuild(work, "translation", docx=False, images=False, progress=said.append)
+    assert out["fit"]["tight_pages"] == 1 and out["fit"]["smallest_body_pt"] < RB.READABLE_PT
+    assert any(m.startswith("warning") and "too tight" in m for m in said)
+    # the book's own text has no fit to report
+    assert "fit" not in RB.rebuild(work, "original", docx=False, images=False, progress=lambda *a: None)
+
+
+def test_pdf_knows_its_title_direction_and_page_numbers(tmp_path):
+    import pymupdf
+    pytest.importorskip("sefer_ocr")
+    work = make_work(tmp_path)
+    out = RB.rebuild(work, "original", docx=False, images=False, progress=lambda *a: None, title="ספר לדוגמה")
+    doc = pymupdf.open(out["pdf"])
+    cat = doc.pdf_catalog()
+    assert doc.metadata["title"] == "ספר לדוגמה"
+    assert "R2L" in doc.xref_get_key(cat, "ViewerPreferences")[1] and "he" in doc.xref_get_key(cat, "Lang")[1]
+    assert doc[0].get_label() == "יב"          # the printed number, as printed
+    # an English translation turns its pages from the left, and keeps the printed page number
+    out = RB.rebuild(work, "translation", docx=False, images=False, progress=lambda *a: None)
+    doc = pymupdf.open(out["pdf"])
+    assert "R2L" not in doc.xref_get_key(doc.pdf_catalog(), "ViewerPreferences")[1]
+    assert "יב" in doc[0].get_text() or "בי" in doc[0].get_text()
+
+
+def test_decimal_page_labels_run_on():
+    import pymupdf
+    doc = pymupdf.open()
+    for _ in range(4):
+        doc.new_page()
+    RB._pdf_housekeeping(doc, [None, "17", "18", None], rtl=False, title=None, hebrew=False)
+    assert [doc[i].get_label() for i in range(4)] == ["16", "17", "18", "19"]

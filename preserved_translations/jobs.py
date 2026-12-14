@@ -497,7 +497,7 @@ def rebuild_book(book: Book, which: str = "both") -> list[Path]:
         texts.remove("translation")
     out = []
     for text in texts:
-        res = rebuild(book.work, text, progress=lambda m: print(m, flush=True))
+        res = rebuild(book.work, text, progress=lambda m: print(m, flush=True), title=book.title)
         tag = "rebuilt" if text == "original" else "rebuilt-translated"
         for key, ext in (("pdf", ".pdf"), ("docx", ".docx")):
             if res.get(key):
@@ -557,9 +557,15 @@ def save_answer(book: Book, page: str, answer: str) -> bool:
     stem = page.split("~")[0]
     if not (book.work / "layout" / f"{stem}.json").exists() or "/" in page or "\\" in page:
         raise KeyError(f"no page {page!r} in this book")
-    parse_json_object(answer)  # refuse anything that is not the JSON object asked for
+    obj = parse_json_object(answer, salvage=False)  # refuse anything that is not the JSON object asked for
     ans = book.work / "answers"
     ans.mkdir(parents=True, exist_ok=True)
+    # the answer says which request it is for (the one now waiting), so it
+    # is never applied to other text should the page change
+    hf = book.work / "requests" / f"{page}.hash"
+    if hf.exists():
+        obj["request_hash"] = hf.read_text(encoding="utf-8").strip()
+        answer = json.dumps(obj, ensure_ascii=False, indent=1)
     (ans / f"{page}.json").write_text(answer, encoding="utf-8")
     with contextlib.redirect_stdout(io.StringIO()):
         translate_book(book, "manual")

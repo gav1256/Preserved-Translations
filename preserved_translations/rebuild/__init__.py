@@ -23,11 +23,12 @@ from . import design as D
 from . import fonts as F
 from .analyze import analyse
 
-ANALYSER_VERSION = 14
+ANALYSER_VERSION = 15
 OUT_DPI = 150
 COLOR = (0.08, 0.08, 0.08)
 BODY_WEIGHT = 500   # seforim print their text dark: the medium face matches them
 LEAD_WEIGHT = 900   # the bold first word of a paragraph is set heavy in seforim
+READABLE_PT = 8.0   # a translation set smaller than this is too tight to read
 
 
 def _translations(work: Path, stem: str) -> dict:
@@ -164,12 +165,14 @@ class Book:
         only roughly the type size, and every face is wider or narrower)."""
         from .pdf import Line
         ratios = []
+        by_fam: dict = {}
+        self.kfam: dict = {}
         for _, m in models:
             for it in m["items"]:
-                if it["type"] != "text" or it["role"] != "body" or it["align"] != "justify":
+                if it["type"] != "text" or it["role"] not in ("body", "footnote", "small") or it["align"] != "justify":
                     continue
                 s = self.scale(m, it.get("half", 0))
-                size_pt = D.snap(it["size_px"] * s, self.sizes.get("body", []))
+                size_pt = D.snap(it["size_px"] * s, self.sizes.get(it["role"], []))
                 for l in it["lines"][:-1]:
                     t = (l.get("text") or "").strip()
                     if len(t.split()) < 4:
@@ -178,13 +181,23 @@ class Book:
                     line = Line(_words(t, BODY_WEIGHT, 0), fam, size_pt / F.LETTER_BODY.get(fam, 0.6), F.is_rtl(t))
                     w = (l["bbox"][2] - l["bbox"][0]) * s
                     if w > 0:
-                        ratios.append(line.natural() / w)
-                if len(ratios) > 400:
-                    break
+                        by_fam.setdefault(fam, []).append(line.natural() / w)
+        # the lines are justified: our natural width should be a little short of theirs.
+        # Each face has its own factor (a pointed face or Rashi script runs wider or
+        # narrower than the square face); the book's is that of its square type
+        for fam, v in by_fam.items():
+            if len(v) >= 5:
+                self.kfam[fam] = float(np.clip(0.97 / np.median(v[:400]), 0.6, 1.8))
+        ratios = by_fam.get(self.fonts["hebrew"], [])
+        if len(ratios) < 5:
+            ratios = [r for v in by_fam.values() for r in v[:400]]
         if len(ratios) < 5:
             return 1.0
-        # the lines are justified: our natural width should be a little short of theirs
-        return float(np.clip(0.97 / np.median(ratios), 0.6, 1.8))
+        return float(np.clip(0.97 / np.median(ratios[:400]), 0.6, 1.8))
+
+    def adj(self, fam: str) -> float:
+        """The size correction of one face against the book's factor."""
+        return self.kfam.get(fam, self.k) / self.k if self.k else 1.0
 
     def scale(self, m, half: int = 0) -> float:
         a, b = D.page_halves(m)[half]
@@ -200,8 +213,10 @@ class Book:
 
 
 def _family(text: str, it: dict, fonts: dict) -> str:
-    kind = "rashi" if any("rashi" in (l.get("ocr") or "").lower() for l in it["lines"]) else ""
-    return F.family_for(text, fonts, kind)
+    """The face of an item's text. Rashi script only where the analyser
+    found the page printed in it (analyze._scripts): the OCR's reader tag
+    alone (DictaRashi) says which reader won, not what the type is."""
+    return F.family_for(text, fonts, "rashi" if it.get("script") == "rashi" else "")
 
 
 def _weight(it: dict, items: list) -> int:
@@ -247,7 +262,7 @@ def _set_original(page, it, book: Book, s, ox, oy, size_pt) -> None:
         if not text:
             continue
         fam = _family(text, it, book.fonts)
-        font_pt = size_pt / F.LETTER_BODY.get(fam, 0.6)
+        font_pt = size_pt / F.LETTER_BODY.get(fam, 0.6) * book.adj(fam)
         x0, y0, x1, y1 = l["bbox"]
         base_px = y0 + 0.5 * (l["height"] + l["body"])
         if it["align"] == "justify" and i < n - 1:
@@ -305,11 +320,12 @@ def _frames(it, s, ox, oy, limit_pt, page_cols, rtl_page, texts=(), m=None) -> l
 
 
 def _set_translation(page, it, text: str, book: Book, s, ox, oy, size_pt, frames: list,
-                     shrinks=SHRINKS, draw: bool = True) -> float:
+                     shrinks=SHRINKS, draw: bool = True, fit: dict | None = None) -> float:
     """A translation set anew in the item's place: same column, size and
     leading as the original, smaller only if it must be to fit in its
     frames (each ends above the next text below it). With draw=False,
-    returns the size factor it needs."""
+    returns the size factor it needs. fit: filled with how it came out
+    (factor, pt, overflow: it runs past its room even at the smallest size)."""
     from .pdf import Line, break_lines, draw_line
     rtl = F.is_rtl(text)
     fam = _family(text, it, book.fonts)
@@ -353,6 +369,9 @@ def _set_translation(page, it, text: str, book: Book, s, ox, oy, size_pt, frames
             fits = False
         if fits or shrink == shrinks[-1]:
             break
+    if fit is not None:
+        fit.update({"factor": round(shrink, 3), "pt": round(font_pt * shrink, 2), "overflow": not fits,
+                    "chars": len(text)})
     if not draw:
         return shrink
     fpt = font_pt * shrink
@@ -468,7 +487,9 @@ def _limit_below(it, texts, m, s, oy, book) -> float:
     return oy + (lim - 0.3 * m["body_px"]) * s
 
 
-def set_page(page, m: dict, half: int, book: Book, lib: D.ArtLibrary, tr: dict | None) -> None:
+def set_page(page, m: dict, half: int, book: Book, lib: D.ArtLibrary, tr: dict | None) -> list:
+    """Set one printed page. Returns the fit of each translated paragraph:
+    [{seg, role, factor, pt, overflow, chars}] (empty for the book's own text)."""
     import pymupdf
     s, ox, oy = book.transform(m, half)
     items = [it for it in m["items"] if it.get("half", _half_of(m, it)) == half]
@@ -493,12 +514,13 @@ def set_page(page, m: dict, half: int, book: Book, lib: D.ArtLibrary, tr: dict |
     texts = [it for it in items if it["type"] == "text"]
     cols = _page_columns(texts)
     rtl_page = m.get("direction", "rtl") == "rtl"
-    plan = []
+    plan, fits = [], []
     for it in texts:
         it["_w"] = _weight(it, texts)
         size_pt = D.snap(it["size_px"] * s, book.sizes.get(it["role"], [])) * book.k
         t = (tr or {}).get(it.get("seg") or "")
-        if tr is None or not t or (it["role"] == "pageno" and t.strip().isdigit()):
+        if tr is None or not t or it["role"] == "pageno":
+            # (a page number is never the translator's to reword: "seventeen" for יז)
             _set_original(page, it, book, s, ox, oy, size_pt)
         elif it["role"] in ("head", "pageno", "foot"):
             _set_one_line(page, it, t, book, s, ox, oy, size_pt, _head_span(it, texts, m, s, ox))
@@ -524,7 +546,41 @@ def set_page(page, m: dict, half: int, book: Book, lib: D.ArtLibrary, tr: dict |
         k = least.get(it["role"], need) if it["role"] in ("body", "footnote", "small") else need
         k = min(k, need) if len(fr) > 1 else k
         rest = tuple(x for x in SHRINKS if x <= k + 1e-6) or (k,)
-        _set_translation(page, it, t, book, s, ox, oy, size_pt, fr, shrinks=rest)
+        row = {"seg": it.get("seg"), "role": it["role"]}
+        _set_translation(page, it, t, book, s, ox, oy, size_pt, fr, shrinks=rest, fit=row)
+        fits.append(row)
+    return fits
+
+
+def fit_report(pages: list[tuple[str, list]]) -> dict:
+    """How the translation fitted, page by page: the size most of each
+    page's running text came out at (by letters), paragraphs that still
+    ran over, and which pages are too tight to read (under READABLE_PT,
+    or text cut off). {"pages": {name: {...}}, "summary": {...}}."""
+    out: dict = {}
+    for name, rows in pages:
+        body = sorted((r["pt"], r["chars"]) for r in rows if r["role"] in ("body", "small", "footnote")) or \
+            sorted((r["pt"], r["chars"]) for r in rows)
+        pt = None
+        if body:
+            half, run = sum(n for _, n in body) / 2, 0
+            for v, n in body:
+                run += n
+                if run >= half:
+                    pt = v
+                    break
+        over = sum(1 for r in rows if r["overflow"])
+        out[name] = {"body_pt": pt, "min_pt": min((r["pt"] for r in rows), default=None),
+                     "min_factor": min((r["factor"] for r in rows), default=None), "overflow": over,
+                     "tight": bool(rows) and (over > 0 or (pt is not None and pt < READABLE_PT)),
+                     "paragraphs": [{k: r[k] for k in ("seg", "role", "factor", "pt", "overflow")} for r in rows]}
+    tight = [n for n, p in out.items() if p["tight"]]
+    pts = [p["body_pt"] for p in out.values() if p["body_pt"] is not None]
+    return {"pages": out,
+            "summary": {"pages": len(out), "translated_pages": len(pts), "tight_pages": len(tight), "tight": tight,
+                        "overflow_paragraphs": sum(p["overflow"] for p in out.values()),
+                        "smallest_body_pt": min(pts) if pts else None,
+                        "median_body_pt": float(np.median(pts)) if pts else None, "readable_pt": READABLE_PT}}
 
 
 def _half_of(m, it) -> int:
@@ -536,11 +592,55 @@ def _half_of(m, it) -> int:
     return 0
 
 
+def _pdf_housekeeping(doc, numbers: list, rtl: bool, title: str | None, hebrew: bool) -> None:
+    """What a reader's viewer wants to know: the title, the printed page
+    numbers as page labels (so "go to page 17" is the book's 17), and for
+    a right-to-left book the two-page view and page turns from the right."""
+    if title:
+        doc.set_metadata({"title": title, "producer": "Preserved Translations"})
+    labels, prev = [], None
+    for i, text in enumerate(numbers):
+        num = None
+        if text:
+            from .docx_out import printed_number
+            num = printed_number(text)
+        if num and num[1] == "decimal":
+            if not (prev and prev[0] == "D" and prev[1] + (i - prev[2]) == num[0]):
+                labels.append({"startpage": i, "prefix": "", "style": "D", "firstpagenum": num[0]})
+                prev = ("D", num[0], i)
+        elif text and text.strip():
+            # a Hebrew numeral or a daf (ב.): no PDF numbering style counts so; the label is the number as printed
+            labels.append({"startpage": i, "prefix": text.strip(), "style": "", "firstpagenum": 1})
+            prev = None
+        elif prev is None and labels:
+            labels.append({"startpage": i, "prefix": "", "style": "D", "firstpagenum": i + 1})
+            prev = ("D", i + 1, i)
+    try:
+        if labels:
+            j = labels[0]["startpage"]
+            if j and labels[0]["style"] == "D" and labels[0]["firstpagenum"] - j >= 1:
+                # pages before the first printed number count back from it
+                labels[0] = {"startpage": 0, "prefix": "", "style": "D", "firstpagenum": labels[0]["firstpagenum"] - j}
+            elif j:
+                labels.insert(0, {"startpage": 0, "prefix": "", "style": "D", "firstpagenum": 1})
+            doc.set_page_labels(labels)
+        cat = doc.pdf_catalog()
+        if rtl:
+            doc.xref_set_key(cat, "ViewerPreferences", "<</Direction/R2L>>")
+        if hebrew:
+            doc.xref_set_key(cat, "Lang", "(he)")
+    except Exception:  # pragma: no cover  (older PyMuPDF: the PDF is still whole)
+        pass
+
+
 def rebuild(work: Path, text: str = "original", pdf: bool = True, docx: bool = True,
-            images: bool = True, font_set: str = "seforim", trim: str = "auto", progress=print) -> dict:
+            images: bool = True, font_set: str = "seforim", trim: str = "auto", progress=print,
+            title: str | None = None) -> dict:
     """Set the whole book on fresh pages. text: "original" (the OCR text in
     its own language) or "translation" (pages without a translation keep
-    their own text). Returns {"pdf": path, "docx": path, "images": [...]}."""
+    their own text). Returns {"pdf": path, "docx": path, "images": [...]};
+    for a translation also "fit": the summary of clean/translation/fit.json
+    (pages whose translation had to be set too small to read, or ran over)."""
     import pymupdf
     work = Path(work)
     models = page_models(work, progress)
@@ -551,7 +651,7 @@ def rebuild(work: Path, text: str = "original", pdf: bool = True, docx: bool = T
     out = work / "clean" / text
     out.mkdir(parents=True, exist_ok=True)
     doc = pymupdf.open()
-    names = []
+    names, fitted, numbers, out_text = [], [], [], []
     for stem, m in models:
         tr = _translations(work, stem) if text == "translation" else None
         halves = D.page_halves(m)
@@ -561,11 +661,19 @@ def rebuild(work: Path, text: str = "original", pdf: bool = True, docx: bool = T
             order.reverse()
         for h in order:
             page = doc.new_page(width=book.W, height=book.H)
-            set_page(page, m, h, book, lib, tr)
+            rows = set_page(page, m, h, book, lib, tr)
             names.append(stem if len(halves) == 1 else f"{stem}_{'LR'[h] if len(halves) == 2 else h}")
+            fitted.append((names[-1], rows))
+            here = [it for it in m["items"] if it["type"] == "text" and it.get("half", _half_of(m, it)) == h]
+            numbers.append(next((it["lines"][0]["text"] for it in here if it["role"] == "pageno"), None))
+            out_text += [(tr or {}).get(it.get("seg") or "") or it.get("text") or "" for it in here[:6]]
         progress(f"set {stem}")
     res: dict = {"trim": book.trim_name}
     if pdf:
+        sample = " ".join(out_text)[:6000]
+        rtl = F.is_rtl(sample) if sample.strip() else models[0][1].get("direction", "rtl") == "rtl"
+        _pdf_housekeeping(doc, numbers, rtl, title, hebrew=rtl and text == "original"
+                          and bool(F.HEB.search(sample)) and not any("\u0600" <= c <= "\u06ff" for c in sample))
         p = out / "book.pdf"
         # every line's box embeds its fonts again: keep only the letters used
         # and merge the copies (63 MB -> 1.4 MB on four Pninei Simcha pages)
@@ -586,4 +694,15 @@ def rebuild(work: Path, text: str = "original", pdf: bool = True, docx: bool = T
         res["docx"] = write_docx(models, book, lib, out / "book.docx",
                                  {stem: _translations(work, stem) for stem, _ in models} if text == "translation" else None)
     (out / "pages.json").write_text(json.dumps(names), encoding="utf-8")
+    if text == "translation":
+        rep = fit_report(fitted)
+        fp = out / "fit.json"
+        fp.write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
+        sm = rep["summary"]
+        res["fit"] = dict(sm, path=fp)
+        if sm["tight_pages"]:
+            progress(f"warning: {sm['tight_pages']} of {sm['translated_pages']} translated pages are too tight to read "
+                     f"(text under {READABLE_PT:g} pt, smallest {sm['smallest_body_pt']:g} pt"
+                     + (f"; {sm['overflow_paragraphs']} paragraphs run over their room" if sm["overflow_paragraphs"] else "")
+                     + f"): {', '.join(sm['tight'][:8])}{' ...' if len(sm['tight']) > 8 else ''}. See {fp}")
     return res
