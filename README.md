@@ -64,6 +64,20 @@ right-to-left translation.
      period, style). Written once from the opening pages if it is missing;
      edit it, or pass `--book-notes "..."`. It is sent with every request so
      that a word with two meanings is read the way this book means it.
+     Its `"conventions"` are the choices that must be the same on every
+     page of one book; a new book in Hebrew letters going into English
+     starts with the defaults (first choice of each), and you can change any
+     of them before translating, or write a sentence of your own instead:
+     `"divine_name"`: `hashem` (Hashem, G-d for אלהים, never God / the Lord),
+     `g-d`, `god`; `"names"`: `hebrew` (Moshe, Yitzchak) or `english` (Moses,
+     Isaac); `"terms"`: `hebrew` (mitzvah, Shabbat, teshuvah) or `english`
+     (commandment, Sabbath, repentance); `"pronunciation"`: `sephardi`
+     (Shabbat) or `ashkenazi` (Shabbos); `"references"`: `as_source` (only
+     the references the book prints) or `add_in_brackets` (a reference the
+     translator supplies goes in [square brackets]). The `shiurim` type has
+     its own house style for these (Hashem, Ashkenazi forms). A paragraph
+     that breaks a listed choice ("God", "Moses") is asked for once more and
+     then listed in `work/audit/flags.json`, like the other free checks.
    * `work/glossary.json`: how the book's recurring terms, names and titles
      are translated. The model adds terms as it meets them; a rendering once
      chosen is kept, and you can edit it. The terms that occur in a request
@@ -126,6 +140,29 @@ the table, with the readings offered as suggestions to pick from
 (`work/rescan/suggestions.json`). Only the crop of a spot is ever sent. On
 Pninei Simcha our own close-up reading alone settled 40 of 76 spots.
 
+**The AI model may not correct the print.** A vision model tends to write the
+likely word where the page has an abbreviation, a rare, Aramaic or Yiddish
+word, or a misprint, and the word it writes is a real word, so the word list
+cannot tell. Its reading is therefore used by itself only when the readers
+that only read (Dicta, Google, our OCR close up) bear it out: one of them read
+the same line, and every word of the AI's reading was read the same, letter
+for letter, by one of them or by the page's own OCR. It also counts as the
+second reader for another reader's text only when it read just the same
+words. Anything else it reads is a suggestion for you to pick or correct. The
+prompt tells it to copy the print as it is, spelling, abbreviations, geresh
+and gershayim included.
+
+**One answer for every copy of a misreading.** When you type or pick the text
+of an unclear spot and OCR read other spots letter for letter the same way, in
+type of the same size (a section title or a line printed on many pages), the
+app asks whether to put the text there too (`fixed_by: "typed, as on p012
+s3"`). Every settled spot is noted in `work/rescan/history.jsonl` (when,
+where, what OCR read, the text, how). If the page is later read again (the
+reader tuned to the book reads each page a second time) or a pass over the
+whole book rebuilds the box from its lines, the next check of the pages puts
+the text back, as long as the photo is still the one the fix was made on; a
+page photographed again is read afresh.
+
 **The same page twice.** An exact copy of a photo already in the book (the
 same picture saved again) is left out at import and when adding pages. Another
 photo of a page already in the book is read, then used as a second reading:
@@ -182,6 +219,16 @@ requests: `<page>.txt`, then `<page>~2.txt` and so on (`work/requests/next.json`
 names the one awaited). Pages already in `work/translations/` are kept.
 
 Steps can be run one at a time: `extract`, `translate`, `render`.
+
+The PDFs (`--pdf`, with or without `--facing`) are page pictures with the
+text under them as an invisible layer, so they can be searched and copied
+from: the translation as it was set, line by line, and in the facing edition
+the text read from each original page. Vowel points are left out of the layer
+(a pointed word is found by its letters). Known limit: in Chrome and Edge, a
+right-to-left book's facing PDF finds single English words but not English
+phrases (their reader turns left-to-right lines round in a document marked
+right-to-left); Hebrew phrases are found there, and readers built on MuPDF
+(SumatraPDF) or Poppler find both. Acrobat has not been checked.
 
 ### Facing-page bilingual edition
 

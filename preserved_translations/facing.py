@@ -68,10 +68,38 @@ def book_pages(width: int, fold: int | None, rtl: bool) -> list[tuple[int, int]]
     return halves[::-1] if rtl else halves
 
 
+TEXT_KEY = "pt_text_lines"  # a page picture's text lines, kept in its .info until it is saved
+
+
 def _fit_height(im: Image.Image, h: int) -> Image.Image:
     if im.height == h:
         return im
-    return im.resize((max(1, round(im.width * h / im.height)), h), Image.LANCZOS)
+    lines = im.info.get(TEXT_KEY)
+    f = h / im.height
+    im = im.resize((max(1, round(im.width * f)), h), Image.LANCZOS)
+    if lines is not None:
+        im.info[TEXT_KEY] = _moved(lines, 0, f)
+    return im
+
+
+def _moved(lines: list[dict], dx: float, f: float = 1.0, x_range: tuple | None = None) -> list[dict]:
+    """Text lines shifted by dx and scaled by f; x_range keeps only the lines
+    whose middle lies in it (one book page of an opening)."""
+    out = []
+    for ln in lines or []:
+        x0, y0, x1, y1 = ln["box"]
+        if x_range and not x_range[0] <= (x0 + x1) / 2 < x_range[1]:
+            continue
+        out.append({"box": [round((x0 + dx) * f), round(y0 * f), round((x1 + dx) * f), round(y1 * f)],
+                    "text": ln["text"]})
+    return out
+
+
+def _ocr_lines(lay: dict) -> list[dict]:
+    """The original page's OCR lines in reading order."""
+    from .learn import reading_segments
+    return [{"box": list(l["bbox"]), "text": l["text"]} for sg in reading_segments(lay)
+            for l in sg.get("lines", []) if l.get("text") and not sg.get("lines_merged_into")]
 
 
 # ---------------------------------------------------------------- running pages
@@ -259,9 +287,11 @@ def running_pages(lay: dict, original: Image.Image, x_range: tuple[int, int],
 
     out = []
     n = len(pages)
+    from .render import record_lines
     for j, items in enumerate(pages):
         im = Image.new("RGB", (W, H), (255, 255, 255))
         d = ImageDraw.Draw(im)
+        record_lines()  # the page's lines, for the PDF's text layer
         color = (25, 25, 25)
         if heads:
             hs = int(size * 0.8)
@@ -293,6 +323,7 @@ def running_pages(lay: dict, original: Image.Image, x_range: tuple[int, int],
             fw = wwidth(ft, "regular", fs)
             (draw_line_ltr if ltr else draw_line)(d, [(ft, "regular", fw)], (W - fw) / 2 if ltr else (W + fw) / 2,
                                                    fw, H - 0.035 * H, fs, (120, 120, 120), False, sp)
+        im.info[TEXT_KEY] = [{"box": ln["box"], "text": ln["text"]} for ln in record_lines(False)]
         orig = original.crop((a, 0, b, H)).copy()
         if n > 1:
             marks = []
@@ -372,11 +403,11 @@ def facing(work: Path, out_dir: Path | None = None, book_dir: str = "auto",
     repeated opposite each with a margin line beside what it covers;
     "always" does that for every page, "never" keeps every page in place.
     """
-    from .render import apply_translations  # same options as the in-place render
+    from .render import apply_translations, read_page_text, write_page_text  # same options as the in-place render
 
     out_dir = out_dir or work / "facing"
     out_dir.mkdir(parents=True, exist_ok=True)
-    for old in out_dir.glob("*.jpg"):  # this folder is ours: no pages left from a run in the other mode
+    for old in [*out_dir.glob("*.jpg"), *out_dir.glob("*.text.json")]:  # this folder is ours: no pages left from a run in the other mode
         old.unlink()
     translated_dir = translated_dir or work / "out"
     layouts = []
@@ -396,6 +427,11 @@ def facing(work: Path, out_dir: Path | None = None, book_dir: str = "auto",
             print(f"{stem}: not rendered yet, skipped (run render first)")
             continue
         tr = Image.open(tp).convert("RGB")
+        # text for the PDF's text layer: the OCR lines of the original, the
+        # lines the render set (its .text.json) of the translation
+        o_lines = _ocr_lines(json.loads((work / "layout" / f"{stem}.json").read_text(encoding="utf-8")))
+        t_text = read_page_text(tp) or {}
+        t_lines = _moved(t_text.get("lines"), 0, orig.width / (t_text.get("size") or tr.size)[0])
         if tr.size != orig.size:
             tr = tr.resize(orig.size, Image.LANCZOS)
         fp = tp.with_suffix(".fit.json")
@@ -408,9 +444,14 @@ def facing(work: Path, out_dir: Path | None = None, book_dir: str = "auto",
                     print(f"{stem}: page {k + 1} too tight in place: running text over "
                           f"{len(run)} facing page(s)", flush=True)
                     for j, (o, t) in enumerate(run):
+                        # the original is repeated opposite each page: its text goes with the first
+                        o.info[TEXT_KEY] = _moved(o_lines, -a, x_range=(a, b)) if j == 0 else []
                         pairs.append((stem, f"{k + 1}-{j + 1}" if len(run) > 1 else k + 1, o, t))
                     continue
-            pairs.append((stem, k + 1, orig.crop(box), tr.crop(box)))
+            o, t = orig.crop(box), tr.crop(box)
+            o.info[TEXT_KEY] = _moved(o_lines, -a, x_range=(a, b))
+            t.info[TEXT_KEY] = _moved(t_lines, -a, x_range=(a, b))
+            pairs.append((stem, k + 1, o, t))
     if not pairs:
         return [], rtl
 
@@ -426,11 +467,15 @@ def facing(work: Path, out_dir: Path | None = None, book_dir: str = "auto",
             sp.paste(right, (left.width, 0))
             p = out_dir / f"{stem}_{k}.jpg"
             sp.save(p, quality=92)
+            # original first, then its translation, wherever each lies
+            write_page_text(p, sp.size, _moved(o.info.get(TEXT_KEY), 0 if o is left else left.width) +
+                            _moved(t.info.get(TEXT_KEY), 0 if t is left else left.width))
             out.append(p)
         else:
             for tag, im in (("a", o), ("b", t)):  # a = original, b = translation
                 p = out_dir / f"{stem}_{k}{tag}.jpg"
                 im.save(p, quality=92)
+                write_page_text(p, im.size, im.info.get(TEXT_KEY) or [])
                 out.append(p)
     print(f"facing edition: {len(pairs)} book pages, original on the "
           f"{'right' if rtl else 'left'}, in {out_dir}", flush=True)
@@ -443,12 +488,18 @@ def to_facing_pdf(images: list[Path], pdf: Path, rtl: bool, spreads: bool = Fals
     right-to-left book."""
     import pymupdf
 
+    from .render import add_text_layer, read_page_text
+
     doc = pymupdf.open()
+    font = None
     for p in images:
         with Image.open(p) as im:
             w, h = im.size
         page = doc.new_page(width=w * 72 / dpi, height=h * 72 / dpi)
         page.insert_image(page.rect, filename=str(p))
+        text = read_page_text(p)  # the page's lines, as invisible text: the PDF can be searched and copied from
+        if text and text.get("lines"):
+            font = add_text_layer(doc, page, text["lines"], page.rect.width / (text.get("size") or (w, h))[0], font)
     cat = doc.pdf_catalog()
     if not spreads:
         # pages 1+2, 3+4, ... are the openings: odd pages on the reading side
@@ -468,7 +519,7 @@ def facing_clean(work: Path, out_dir: Path | None = None, book_dir: str = "auto"
 
     out_dir = out_dir or work / "facing"
     out_dir.mkdir(parents=True, exist_ok=True)
-    for old in out_dir.glob("*.jpg"):
+    for old in [*out_dir.glob("*.jpg"), *out_dir.glob("*.text.json")]:
         old.unlink()
     dirs = {}
     for text in ("original", "translation"):

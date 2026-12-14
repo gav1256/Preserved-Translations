@@ -18,7 +18,7 @@ HE = ["אמר רבי עקיבא שלשה דברים הם שנאמר (שמות כ
       "ועוד אמר משה לישראל שמרו את השבת כי היא קדושה לכם ומי שאינו שומר אותה חייב מיתה בשנת 1840 נדפס הספר הזה"]
 EN = ["Rabbi Akiva said: there are three things, as it is said (Exodus 20:3), You shall have no other gods before Me. "
       "It is also said (Berakhot 12a) that whoever says this is praised.",
-      "Moses also said to Israel: keep the Sabbath, for it is holy to you. Whoever does not keep it is liable to death. "
+      "Moshe also said to Israel: keep Shabbat, for it is holy to you. Whoever does not keep it is liable to death. "
       "This book was printed in 1840."]
 
 
@@ -65,8 +65,9 @@ def test_paragraph_scores():
 def test_glossary_and_consistency():
     fixed = [{"source": "שבת", "target": "Shabbos"}, {"source": "משה", "target": "Moshe (Rabbeinu)"}]
     assert E.glossary_hits(fixed, HE[1], "Moshe told them to keep Shabbos") == (2, 2, [])
-    assert E.glossary_hits(fixed, HE[1], EN[1]) == (2, 0, ["משה", "שבת"])
-    a = {"source": [HE[1]], "translation": [EN[1]], "terms": [{"source": "קדושה", "target": "holiness"}]}
+    en = EN[1].replace("Moshe", "Moses").replace("Shabbat", "the Sabbath")
+    assert E.glossary_hits(fixed, HE[1], en) == (2, 0, ["משה", "שבת"])
+    a = {"source": [HE[1]], "translation": [en], "terms": [{"source": "קדושה", "target": "holiness"}]}
     b = {"source": [HE[1]], "translation": ["Moshe told Yisrael to keep Shabbos."],
          "terms": [{"source": "קדושה", "target": "sanctity"}]}
     c = E.consistency([a, a, b])
@@ -111,7 +112,7 @@ class FakeModel:
         req = json.loads(user)
         self.calls.append(req)
         return json.dumps({"translations": {p["id"]: self.table[p["text"]] for p in req["paragraphs"]},
-                           "terms": [{"source": "שבת", "target": "Sabbath"}]})
+                           "terms": [{"source": "שבת", "target": "Shabbat"}]})
 
 
 def args(tmp_path, **kw):
@@ -164,6 +165,8 @@ def test_run_goes_through_the_real_translate_path_and_keeps_results(tmp_path, mo
     # the app's own request: its system prompt's payload, the given profile, both paragraphs in one chunk
     assert len(model.calls) == 2 and [p["id"] for p in model.calls[0]["paragraphs"]] == ["p1", "p2"]
     assert model.calls[0]["book"]["title"] == "Test"
+    # a new book gets the type's conventions, sent as whole sentences in every request
+    assert any("Hashem" in c for c in model.calls[0]["book"]["conventions"])
     s = json.loads((tmp_path / "out" / "summary.json").read_text(encoding="utf-8"))
     assert set(s["summary"]) == {"mishnah", "gemara", "ALL"} and s["requests"] == {"translate": 2, "judge": 2}
     al = s["summary"]["ALL"]
@@ -191,6 +194,9 @@ def test_bad_translation_scores_lower_and_judge_is_scored(tmp_path, monkeypatch)
     words = sum(len(x.split()) for x in HE)
     assert row["mqm"] == pytest.approx(100 * (1 - 15 / words), abs=0.01)  # major 5 + critical 10; "taste" is dropped
     assert s["summary"]["ALL"]["det_score"] < 80
+    # "Moses" and "Sabbath" in a book that writes Moshe and Shabbat: counted, and listed by passage
+    assert row["conventions_kept"] == 0.5 and any("Moses" in w for w in row["convention_slips"])
+    assert s["config"]["conventions"]["divine_name"] == "hashem"
     out = tmp_path / "cmp"
     E.write_json(out / "summary.json", s)
     assert E.cmd_compare(argparse.Namespace(a=str(tmp_path / "out"), b=str(out))) == 0
@@ -228,3 +234,46 @@ def test_choose_spreads_over_books():
     ps = [dict(passage(f"A {i}"), title="A") for i in range(3)] + [dict(passage("B 1"), title="B")]
     assert [p["ref"] for p in E.choose(ps, 2)] == ["A 0", "B 1"]
     assert len(E.choose(ps, None)) == 4 and E.choose(ps, 2, {"gemara"}) == []
+
+
+def test_conventions_of_a_run_and_compare_rescoring(tmp_path, monkeypatch, capsys):
+    """--convention sets the book's choice (another configuration, sent in the
+    request); compare works the free scores out again for both runs."""
+    put_passages(tmp_path, [passage()])
+    old = {HE[0]: EN[0], HE[1]: EN[1].replace("Moshe", "Moses").replace("Shabbat", "the Sabbath")}
+    m1, m2 = FakeModel(old), FakeModel(dict(zip(HE, EN)))
+    monkeypatch.setattr(T, "get_provider", lambda name, **kw: m1)
+    a = args(tmp_path, convention=["names=english", "terms=english"], out=str(tmp_path / "a"))
+    assert E.cmd_run(a) == 0 and len(m1.calls) == 1  # no slip under these choices: nothing asked again
+    conv = m1.calls[0]["book"]["conventions"]
+    assert any("Moses" in c and "never Moshe" in c for c in conv) and any("Hashem" in c for c in conv)
+    monkeypatch.setattr(T, "get_provider", lambda name, **kw: m2)
+    assert E.cmd_run(args(tmp_path, out=str(tmp_path / "b"))) == 0 and len(m2.calls) == 1
+    capsys.readouterr()
+    assert E.cmd_compare(argparse.Namespace(a=str(tmp_path / "a"), b=str(tmp_path / "b"))) == 0
+    out = capsys.readouterr().out
+    assert "worked out again over the 1 passages" in out and "conventions_kept" in out
+    al = [c.strip() for c in [x for x in out.splitlines() if x.startswith("| ALL")][0].split("|")]
+    assert "0.50" in al and "+0.50" in al  # run a judged by run b's conventions (Moshe, Shabbat)
+
+
+def test_a_request_turned_away_as_busy_is_not_counted():
+    class RateLimitError(Exception):
+        pass
+
+    class Busy:
+        n = 0
+
+        def complete(self, system, user):
+            self.n += 1
+            if self.n < 3:
+                raise RateLimitError("slow down")
+            return "{}"
+    state = {"n": 0, "limit": 1}
+    c = E.Counter_(Busy(), state)
+    for _ in range(2):
+        with pytest.raises(RateLimitError):
+            c.complete("s", "u")
+    assert state["n"] == 0 and c.complete("s", "u") == "{}" and state["n"] == 1
+    with pytest.raises(E.Budget):
+        c.complete("s", "u")

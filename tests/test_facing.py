@@ -215,3 +215,76 @@ def test_paragraphs_one_under_another_keep_their_size(tmp_path):
         sizes.append([fit[f"s{i}"]["size"] for i in range(n)])
     alone = sizes[0][0]
     assert all(abs(s - alone) <= 1 for s in sizes[1])
+
+
+# ---------------------------------------------------------------- text layer of the PDFs
+def _norm_ws(t):
+    return " ".join(t.split())
+
+
+@pytest.mark.parametrize("src", ["heb", "eng"])
+def test_overlay_pdf_can_be_searched(tmp_path, src):
+    import pymupdf
+    work, _ = make_work(tmp_path, src)
+    pages = sorted((work / "out").glob("*.jpg"))
+    side = json.loads(pages[0].with_suffix(".text.json").read_text(encoding="utf-8"))
+    assert side["size"] == [W, H] and side["lines"]
+    assert all(0 <= ln["box"][0] < ln["box"][2] <= W + 2 for ln in side["lines"])
+    pdf = tmp_path / "overlay.pdf"
+    R.to_pdf(pages, pdf)
+    page = pymupdf.open(pdf)[0]
+    text = _norm_ws(page.get_text())
+    first, second = (" ".join(t.split()[:5]) for t in TR[src])
+    # the translation, in reading order: the first page's paragraph, then the second's
+    assert first in text and second in text and text.index(first) < text.index(second)
+    hit = page.search_for(" ".join(TR[src][0].split()[1:4]))
+    assert hit
+    # the hit lies where the translation was set (the first page of the opening)
+    on_right = src == "heb"
+    assert (hit[0].x0 > page.rect.width / 2) == on_right
+    assert page.get_images()  # the picture is still there
+
+
+@pytest.mark.parametrize("src", ["heb", "eng"])
+@pytest.mark.parametrize("spreads", [False, True])
+def test_facing_pdf_has_both_texts(tmp_path, src, spreads):
+    import pymupdf
+    work, _ = make_work(tmp_path, src)
+    pages, rtl = F.facing(work, spreads=spreads)
+    pdf = tmp_path / "facing.pdf"
+    F.to_facing_pdf(pages, pdf, rtl, spreads)
+    doc = pymupdf.open(pdf)
+    texts = [_norm_ws(p.get_text()) for p in doc]
+    o_first, t_first = " ".join(SRC[src][0].split()[:4]), " ".join(TR[src][0].split()[:4])
+    if spreads:
+        assert o_first in texts[0] and t_first in texts[0]
+        assert texts[0].index(o_first) < texts[0].index(t_first)  # the original, then its translation
+    else:
+        assert o_first in texts[0] and t_first not in texts[0]   # a = the original page: its OCR text
+        assert t_first in texts[1] and o_first not in texts[1]   # b = the translation
+    assert doc[0].search_for(" ".join(SRC[src][0].split()[1:3]))
+    # one small font for the whole file, nothing embedded per page
+    assert pdf.stat().st_size < sum(p.stat().st_size for p in pages) + 20_000
+
+
+def test_text_layer_hebrew_abbreviations_and_points(tmp_path):
+    """Hebrew comes out in reading order, abbreviations whole, and a pointed
+    word is found by its letters."""
+    import pymupdf
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=200)
+    lines = [{"box": [20, 20, 380, 44], "text": 'אמר רש"י ז"ל כתב הרמב"ם בשם רבו'},
+             {"box": [20, 60, 380, 84], "text": "בְּרֵאשִׁית בָּרָא אֱלֹהִים"},
+             {"box": [20, 100, 380, 124], "text": 'The wall of hewn stone, as רש"י says there.'}]
+    R.add_text_layer(doc, page, lines, 1.0)
+    out = tmp_path / "t.pdf"
+    doc.save(out)
+    page = pymupdf.open(out)[0]
+    got = [_norm_ws(t) for t in page.get_text().splitlines() if t.strip()]
+    assert got[0] == lines[0]["text"]
+    assert got[1] == "בראשית ברא אלהים"
+    assert got[2].startswith("The wall of hewn stone, as") and 'רש"י' in got[2]
+    for q in ('רש"י ז"ל', 'כתב הרמב"ם בשם', "ברא אלהים", "hewn stone"):
+        assert page.search_for(q), q
+    r = page.search_for("אמר")[0]
+    assert r.x0 > 300  # the line's first word is at its right end

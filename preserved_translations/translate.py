@@ -43,7 +43,7 @@ from pathlib import Path
 from sefer_ocr import flow
 from . import check as chk
 from .files import read_json, write_json, write_text
-from .prompt import PROFILE_SYSTEM, request_text
+from .prompt import PROFILE_SYSTEM, conventions_text, request_text
 from .providers import get_provider, parse_json_object, reply_parts
 from .providers import retry
 
@@ -264,12 +264,30 @@ def relevant_terms(terms: list[dict], text: str) -> list[dict]:
     return [{k: v for k, v in x.items() if k in ("source", "target", "note") and v} for x in hits[:GLOSSARY_MAX]]
 
 
-def book_profile(work: Path, p, pages, src: str, tgt: str, notes: str = "", complete=None) -> dict:
+def default_conventions(style, src: str, tgt: str) -> dict:
+    """The conventions a new book starts with (prompt.CONVENTIONS): for a
+    book in Hebrew letters going into English, under a translation type that
+    does not fix them itself (shiurim does: its house style is the convention)."""
+    conv = getattr(style, "conventions", None)
+    if not conv or tgt != "English" or chk.script_of_language(src) != "hebrew":
+        return {}
+    return dict(conv)
+
+
+def book_profile(work: Path, p, pages, src: str, tgt: str, notes: str = "", complete=None, style=None) -> dict:
     """work/book.json, written once from the opening pages' text when missing.
-    Edit it freely: it is sent with every request."""
+    Edit it freely: it is sent with every request. "conventions" (how the
+    Divine name and names are written, Torah terms, pronunciation, added
+    references: prompt.CONVENTIONS) get their defaults when the book has no
+    translated page yet, so a book under way does not change its ways."""
     bp = work / "book.json"
+    started = any((work / "translations").glob("*.json")) if (work / "translations").is_dir() else False
     if bp.exists():
         prof = json.loads(bp.read_text(encoding="utf-8"))
+        conv = default_conventions(style, src, tgt) if style is not None and not started else {}
+        if conv and "conventions" not in prof:
+            prof["conventions"] = conv
+            write_json(bp, prof)
     else:
         sample, n = [], 0
         for _, lay in pages:
@@ -289,6 +307,9 @@ def book_profile(work: Path, p, pages, src: str, tgt: str, notes: str = "", comp
                 print("book profile not made:", e)
         prof.setdefault("source_language", src)
         prof.setdefault("target_language", tgt)
+        conv = default_conventions(style, src, tgt) if style is not None else {}
+        if conv and not started:
+            prof.setdefault("conventions", conv)
         write_json(bp, prof)
     if notes and notes not in prof.get("notes_from_user", ""):
         prof["notes_from_user"] = (prof.get("notes_from_user", "") + "\n" + notes).strip()
@@ -542,9 +563,13 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
         service is busy or the network is down (providers/retry.py)."""
         return retry.with_retries(lambda: p.complete(system, user), sleep=_sleep)
 
-    profile = book_profile(work, p, pages, src, tgt, notes, complete=call)
+    profile = book_profile(work, p, pages, src, tgt, notes, complete=call, style=sty)
     pack_terms, rules = packs.load(glossaries)
-    book_ctx = dict(profile, house_rules=rules) if rules else profile
+    book_ctx = dict(profile, house_rules=rules) if rules else dict(profile)
+    conv = profile.get("conventions")  # the book's choices; sent as whole sentences
+    if conv:
+        book_ctx["conventions"] = conventions_text(conv)
+    conv = conv if isinstance(conv, dict) else None
     fixed = list(pack_terms) + list(sty.glossary)  # a book's own glossary wins over the type's
     terms = load_glossary(work)
     budget = chunk_budget(sty, provider, chunk_chars)
@@ -611,7 +636,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
         out = {}
         for i in items:
             if not i.get("keep") and i["id"] in got:
-                why = chk.check(i["text"], got[i["id"]], tgt)
+                why = chk.check(i["text"], got[i["id"]], tgt, conv)
                 if why:
                     out[i["id"]] = why
         return out
@@ -633,7 +658,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             except (ValueError, RuntimeError) as e:
                 print(f"  {name}: {i['id']}: {e}", flush=True)
                 continue
-            if isinstance(new, str) and len(chk.check(i["text"], new, tgt)) < len(why):
+            if isinstance(new, str) and len(chk.check(i["text"], new, tgt, conv)) < len(why):
                 got[i["id"]] = new
 
     def note_flags(items, got) -> None:
@@ -644,7 +669,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             if i["id"] not in got:
                 why = ["not translated: " + failed.get(i["id"], "the model left it out")]
             else:
-                why = chk.check(i["text"], got[i["id"]], tgt)
+                why = chk.check(i["text"], got[i["id"]], tgt, conv)
             if why:
                 where = f"part {i['part']}: " if "part" in i else ""
                 page_flags.setdefault(i["_pid"], []).extend(where + w for w in why)

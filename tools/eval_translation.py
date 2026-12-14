@@ -304,9 +304,19 @@ class Counter_:
         self.inner, self.state = inner, state
 
     def complete(self, system, user, **kw):
+        from preserved_translations.providers import retry
         take(self.state, "request")
+        try:
+            reply = self.inner.complete(system, user, **kw)
+        except Exception as e:
+            if retry.kind_of(e) == "busy":  # turned away (rate limit, overload): asked again, not a request made
+                with _LOCK:
+                    self.state["n"] -= 1
+            else:
+                _MINE.n = getattr(_MINE, "n", 0) + 1
+            raise
         _MINE.n = getattr(_MINE, "n", 0) + 1
-        return self.inner.complete(system, user, **kw)
+        return reply
 
 
 @contextlib.contextmanager
@@ -325,7 +335,28 @@ def counted_provider(state: dict):
         T.get_provider = real
 
 
-def make_work(work: Path, passage: dict, texts: list[str], profile: str, src: str, tgt: str) -> None:
+def parse_conventions(pairs) -> dict:
+    """--convention divine_name=g-d --convention names=english -> the book's
+    "conventions" (over the type's defaults)."""
+    out = {}
+    for x in pairs or ():
+        k, _, v = x.partition("=")
+        if k.strip() and v.strip():
+            out[k.strip()] = v.strip()
+    return out
+
+
+def conventions_of(a, style, tgt: str) -> dict:
+    """The conventions the run's books have: the type's defaults for a new
+    book (translate.default_conventions) and the --convention choices."""
+    from preserved_translations import translate as T
+    conv = T.default_conventions(style, a.src, tgt)
+    conv.update(parse_conventions(getattr(a, "convention", None)))
+    return conv
+
+
+def make_work(work: Path, passage: dict, texts: list[str], profile: str, src: str, tgt: str,
+              conventions: dict | None = None) -> None:
     """A work folder with the passage as one page: each Sefaria segment a
     paragraph of the main text (the layout the extractor writes)."""
     lay_dir = work / "layout"
@@ -342,12 +373,15 @@ def make_work(work: Path, passage: dict, texts: list[str], profile: str, src: st
         cats = passage.get("categories") or []
         prof = {"title": passage.get("title", ""), "genre": ", ".join(cats) or passage.get("genre", ""),
                 "source_language": src, "target_language": tgt}
+        if conventions:
+            prof["conventions"] = conventions
         (work / "book.json").write_text(json.dumps(prof, ensure_ascii=False), encoding="utf-8")
 
 
 def run_key(a, system_prompt: str) -> str:
     return sha(a.provider, a.model or "", a.style, sorted(a.glossary or []), a.chunk_chars or 0,
-               bool(a.edit_pass), str(a.audit_pass), a.profile, a.noise, a.strip_points, a.src, system_prompt)
+               bool(a.edit_pass), str(a.audit_pass), a.profile, a.noise, a.strip_points, a.src, system_prompt,
+               *sorted(parse_conventions(getattr(a, "convention", None)).items()))
 
 
 def translate_passage(passage: dict, a, cache: Path, state: dict) -> dict:
@@ -372,7 +406,8 @@ def translate_passage(passage: dict, a, cache: Path, state: dict) -> dict:
     work = Path(cache) / "work" / key / ph
     if work.exists():
         shutil.rmtree(work)
-    make_work(work, passage, texts, a.profile, a.src, tgt)
+    chosen = parse_conventions(getattr(a, "convention", None))  # none: the app gives a new book its defaults
+    make_work(work, passage, texts, a.profile, a.src, tgt, conventions_of(a, sty, tgt) if chosen else None)
     kw = {"model": a.model} if a.model else {}
     _MINE.n, t0 = 0, time.time()
     missing = T.translate(work, a.provider, src=a.src, tgt=tgt, style=a.style, glossaries=a.glossary or (),
@@ -474,12 +509,13 @@ _HEB_RUN = re.compile(r"[א-ת]{2,}")
 _BRACKETS = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
 
 
-def score_paragraph(source: str, translation: str, tgt: str = "English") -> dict:
+def score_paragraph(source: str, translation: str, tgt: str = "English", conventions: dict | None = None) -> dict:
     """Counts for one paragraph; score_passage() adds them up."""
     from preserved_translations import check as chk
     tr = (translation or "").strip()
     sn, tn = he_letters(source), latin_letters(tr)
     why = chk.check(source, tr, tgt)
+    slips = chk.convention_slips(tr, conventions)
     src_nums = Counter(re.findall(r"\d+", source))
     out_nums = Counter(re.findall(r"\d+", tr))
     cites = citations(source)
@@ -493,7 +529,8 @@ def score_paragraph(source: str, translation: str, tgt: str = "English") -> dict
             "citations": len(cites), "citations_kept": min(len(cites), len(_BRACKETS.findall(tr))),
             "ref_numbers": len(ref_nums), "ref_numbers_kept": sum(str(n) in digits for n in ref_nums),
             "refs_out": len(_EN_REF.findall(tr)), "refs_src": len(_PAREN.findall(strip_points(source))),
-            "hebrew_left": heb, "no_hebrew_left": heb < 4, "check": why}
+            "hebrew_left": heb, "no_hebrew_left": heb < 4, "check": why,
+            "lead_hebrew": any("opens in Hebrew" in w for w in why), "slips": slips}
 
 
 def glossary_hits(fixed: list[dict], source: str, translation: str) -> tuple[int, int, list[str]]:
@@ -571,8 +608,9 @@ def consistency(results: list[dict]) -> dict:
             "own_terms_two_renderings": sorted(k for k, v in own_rec.items() if len(v) > 1)}
 
 
-def score_passage(passage: dict, res: dict, fixed: list[dict], tgt: str = "English") -> dict:
-    paras = [score_paragraph(s, t, tgt) for s, t in zip(res["source"], res["translation"])]
+def score_passage(passage: dict, res: dict, fixed: list[dict], tgt: str = "English",
+                  conventions: dict | None = None) -> dict:
+    paras = [score_paragraph(s, t, tgt, conventions) for s, t in zip(res["source"], res["translation"])]
 
     def share(kept: str, total: str):
         n = sum(p[total] for p in paras)
@@ -593,6 +631,10 @@ def score_passage(passage: dict, res: dict, fixed: list[dict], tgt: str = "Engli
            "glossary_adherence": round(g_ok / g_all, 4) if g_all else None, "glossary_missed": g_missed,
            # source references the translation has that the source does not give: supplied by the model, unchecked
            "refs_added": sum(max(0, p["refs_out"] - p["refs_src"]) for p in paras),
+           # paragraphs that keep the book's conventions (Divine name, names, terms: check.convention_slips)
+           "conventions_kept": (round(sum(not p["slips"] for p in paras) / len(paras), 4) if conventions else None),
+           "convention_slips": sorted({w for p in paras for w in p["slips"]}),
+           "lead_words_translated": round(sum(not p["lead_hebrew"] for p in paras) / len(paras), 4),
            "chrf": round(chrf(hyp, ref), 2), "chrfpp": round(chrf(hyp, ref, word_order=2), 2),
            "flags": sorted({w.split(":")[0].split("(")[0].strip() for p in paras for w in p["check"]}),
            "requests": res.get("requests", 0), "seconds": res.get("seconds", 0)}
@@ -601,7 +643,8 @@ def score_passage(passage: dict, res: dict, fixed: list[dict], tgt: str = "Engli
 
 DET = ("ids_returned", "length_ok", "numbers_kept", "citations_kept", "ref_numbers_kept", "no_hebrew_left",
        "glossary_adherence")
-SHOW = DET + ("chrf", "chrfpp", "ratio", "mqm", "err_per_1000w", "refs_added", "requests")
+SHOW = DET + ("chrf", "chrfpp", "ratio", "mqm", "err_per_1000w", "refs_added", "conventions_kept",
+              "lead_words_translated", "requests")
 
 
 def mean(xs):
@@ -642,7 +685,8 @@ def table(summary: dict) -> str:
             ("chrf", "chrF"), ("chrfpp", "chrF++"), ("ratio", "len"), ("ids_returned", "ids"),
             ("length_ok", "len ok"), ("citations_kept", "cites"), ("ref_numbers_kept", "ref nums"),
             ("numbers_kept", "nums"), ("no_hebrew_left", "no heb"), ("glossary_adherence", "gloss"),
-            ("refs_added", "refs added"), ("requests", "req")]
+            ("refs_added", "refs added"), ("conventions_kept", "conv"),
+            ("lead_words_translated", "lead"), ("requests", "req")]
     lines = ["| genre | " + " | ".join(c for _, c in cols) + " |", "|---|" + "---:|" * len(cols)]
     for g, s in summary.items():
         cells = []
@@ -874,6 +918,7 @@ def cmd_run(a) -> int:
         return 2
     sty = styles.get(a.style)
     fixed = list(packs.load(a.glossary or ())[0]) + list(sty.glossary)
+    conv = conventions_of(a, sty, sty.target or "English")
     state = {"n": 0, "limit": a.max_requests}
     jstate = {"n": 0, "limit": a.max_judge_requests}
     jprov = judge_provider(a) if a.judge else None
@@ -881,7 +926,7 @@ def cmd_run(a) -> int:
 
     def one(p):
         res = translate_passage(p, a, cache, state)
-        row = score_passage(p, res, fixed, sty.target or "English")
+        row = score_passage(p, res, fixed, sty.target or "English", conv)
         row["hash"] = res["hash"]
         if jprov is not None and any(res["translation"]):
             try:
@@ -920,6 +965,7 @@ def cmd_run(a) -> int:
                                          "audit_pass", "profile", "noise", "strip_points", "src",
                                          "judge_provider", "judge_model")}
     config["judge"] = bool(a.judge)
+    config["conventions"] = conv
     # summary.json has numbers and refs only; results.json also holds the texts (keep OUT outside the repository)
     write_json(out / "summary.json", {
         "config": config, "summary": summary, "consistency": cons,
@@ -936,13 +982,46 @@ def cmd_run(a) -> int:
     return 0
 
 
+def rescore(run: dict, conventions: dict | None) -> dict | None:
+    """The free scores of a kept run (results.json) worked out again with
+    today's rules, so an old run and a new one are measured alike."""
+    if not run or not run.get("passages") or "translation" not in run["passages"][0]:
+        return None
+    rows = []
+    for r in run["passages"]:
+        row = score_passage({"ref": r["ref"], "genre": r["genre"], "en": []}, r, [], "English", conventions)
+        for k in ("chrf", "chrfpp", "mqm", "err_per_1000w", "glossary_adherence", "requests", "judge"):
+            if k in r:
+                row[k] = r[k]
+            else:
+                row.pop(k, None)
+        rows.append(row)
+    cons = consistency(run["passages"])
+    return {"summary": summarise(rows, cons), "consistency": cons, "passages": rows}
+
+
 def cmd_compare(a) -> int:
-    """Two runs side by side: the ALL row of each and the change by genre."""
+    """Two runs side by side: the ALL row of each and the change by genre.
+    With results.json in both folders the free scores are worked out again
+    with today's rules and the second run's conventions, over the passages
+    both runs have."""
     A, B = (read_json(Path(x) / "summary.json") for x in (a.a, a.b))
     if not A or not B:
         print("summary.json is missing in one of the folders")
         return 2
-    keys = ("det_score", "mqm", "err_per_1000w", "chrf", "ratio", "overall")
+    RA, RB = (read_json(Path(x) / "results.json") for x in (a.a, a.b))
+    conv = (B.get("config") or {}).get("conventions") or (A.get("config") or {}).get("conventions")
+    if RA and RB and RA.get("passages") and RB.get("passages"):
+        both = {r["ref"] for r in RA["passages"]} & {r["ref"] for r in RB["passages"]}
+        for R in (RA, RB):
+            R["passages"] = [r for r in R["passages"] if r["ref"] in both]
+        ra, rb = rescore(RA, conv), rescore(RB, conv)
+        if ra and rb:
+            print(f"free scores worked out again over the {len(both)} passages both runs have"
+                  + (f"; conventions: {json.dumps(conv, ensure_ascii=False)}" if conv else ""))
+            A, B = dict(A, **ra), dict(B, **rb)
+    keys = ("det_score", "mqm", "err_per_1000w", "chrf", "ratio", "refs_added", "conventions_kept",
+            "lead_words_translated", "requests", "overall")
     print("| genre | " + " | ".join(f"{k} A | B | Δ" for k in keys) + " |")
     print("|---|" + "---:|---:|---:|" * len(keys))
     for g in A["summary"]:
@@ -954,6 +1033,11 @@ def cmd_compare(a) -> int:
             d = "-" if x is None or y is None else f"{y - x:+.2f}"
             cells.append(f"{'-' if x is None else f'{x:.2f}'} | {'-' if y is None else f'{y:.2f}'} | {d}")
         print(f"| {g} | " + " | ".join(cells) + " |")
+    ca, cb = A.get("consistency") or {}, B.get("consistency") or {}
+    if ca.get("probe_consistency") is not None and cb.get("probe_consistency") is not None:
+        print(f"consistency of recurring names and terms: {ca['probe_consistency']:.4f} -> "
+              f"{cb['probe_consistency']:.4f}; words written two ways: {len(ca.get('mixed') or {})} -> "
+              f"{len(cb.get('mixed') or {})} ({', '.join(cb.get('mixed') or {}) or 'none'})")
     pa = {r["ref"]: r for r in A["passages"]}
     moved = [(r.get("mqm", det_score(r)) - pa[r["ref"]].get("mqm", det_score(pa[r["ref"]])), r["ref"])
              for r in B["passages"] if r["ref"] in pa and ("mqm" in r) == ("mqm" in pa[r["ref"]])]
@@ -991,6 +1075,8 @@ def main(argv=None) -> int:
     r.add_argument("--model", default=None)
     r.add_argument("--style", default="general")
     r.add_argument("--glossary", action="append", help="a glossary pack (repeatable)")
+    r.add_argument("--convention", action="append", metavar="KEY=CHOICE",
+                   help="a book convention over the type's defaults, e.g. divine_name=g-d, names=english (repeatable)")
     r.add_argument("--chunk-chars", type=int, default=None)
     r.add_argument("--edit-pass", action="store_true")
     r.add_argument("--audit-pass", nargs="?", const=True, default=False)

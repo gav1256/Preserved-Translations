@@ -24,6 +24,7 @@ from __future__ import annotations
 import html
 import json
 import re
+import unicodedata
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -214,26 +215,50 @@ def word_texts(lay: dict) -> list[str]:
     return [w for sg in reading_segments(lay) for ln in sg.get("lines", []) for w in (ln.get("text") or "").split()]
 
 
+# Find: quote marks inside a word are dropped, so an abbreviation is found
+# however its marks are typed (רש"י, רש״י, רשי); web/reader.js has the same
+# rules (findNorm, matchWords) and tests/find_vectors.json checks both.
+_FIND_QUOTES = dict.fromkeys(map(ord, "\"'`\u00b4\u05f3\u05f4\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u2032\u2033"))
+_FIND_FINALS = str.maketrans("\u05da\u05dd\u05df\u05e3\u05e5", "\u05db\u05de\u05e0\u05e4\u05e6")
+
+
+def find_norm(s: str) -> str:
+    """Text as Find compares it: no vowel points or cantillation, no quote
+    marks (geresh, gershayim, " and '), other punctuation (the maqaf too) as
+    a space, lower case, final letters as their plain forms."""
+    s = unicodedata.normalize("NFD", s or "").replace("\u05be", " ")  # maqaf
+    s = "".join(c for c in s if not ("\u0591" <= c <= "\u05c7") and unicodedata.category(c)[0] != "M")
+    s = re.sub(r"[\W_]+", " ", s.translate(_FIND_QUOTES)).strip().lower()
+    return s.translate(_FIND_FINALS)
+
+
 def match_words(words: list[str], query: str) -> list[tuple[int, int]]:
     """(first, last) word indices where the query occurs. Vowel points,
-    cantillation, punctuation and case are ignored. One word matches inside a
+    cantillation, punctuation, quote marks (so abbreviations: רש"י = רש״י =
+    רשי), final-letter forms and case are ignored. One word matches inside a
     word (so a Hebrew word is found with its prefixes, ו ה ב ל ...); a phrase
     matches whole words in between, its first word may carry a prefix and its
-    last word may go on (a suffix)."""
-    from .translate import _norm
-    q = _norm(query).split()
+    last word may go on (a suffix). Words joined by a maqaf or hyphen count
+    as separate words of a phrase."""
+    q = find_norm(query).split()
     if not q:
         return []
-    toks = [(i, _norm(w).replace(" ", "")) for i, w in enumerate(words)]
-    toks = [(i, t) for i, t in toks if t]
-    out = []
+    whole, parts = [], []
+    for i, w in enumerate(words):
+        ps = find_norm(w).split()
+        if ps:
+            whole.append((i, "".join(ps)))
+            parts += [(i, t) for t in ps]
     if len(q) == 1:
-        return [(i, i) for i, t in toks if q[0] in t]
-    for k in range(len(toks) - len(q) + 1):
-        win = [t for _, t in toks[k:k + len(q)]]
+        return [(i, i) for i, t in whole if q[0] in t]
+    out = []
+    for k in range(len(parts) - len(q) + 1):
+        win = [t for _, t in parts[k:k + len(q)]]
         if (win[0].endswith(q[0]) and win[-1].startswith(q[-1]) and
                 all(a == b for a, b in zip(win[1:-1], q[1:-1]))):
-            out.append((toks[k][0], toks[k + len(q) - 1][0]))
+            hit = (parts[k][0], parts[k + len(q) - 1][0])
+            if hit not in out:
+                out.append(hit)
     return out
 
 

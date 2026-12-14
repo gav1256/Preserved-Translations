@@ -40,6 +40,50 @@ def test_numbers_references_markers():
     assert check(HE, "**Moshe** " + EN) == []
 
 
+def test_no_false_alarm_on_brackets_and_markers_in_clean_text():
+    """What asked again for nothing in the first eval run (clean Sefaria text)."""
+    # an editor's insertions in square brackets are not note markers (Vayikra Rabbah 1)
+    src = HE + " אומרת לו (שופטים יג, ו) : [הנה] אִישׁ [ה]אֱלֹהִים בָּא אֵלַי ומראהו"
+    assert check(src, EN + " She says to him (Shoftim 13:6): A man of G-d came to me, and his appearance") == []
+    assert check(HE + " כמו שכתוב [מאמר ו] שם", EN + " as is written there (essay 6)") == []
+    # brackets with nothing written in them are punctuation, not references
+    assert check(HE + " וגומר (...) ועוד ( ) וכן (?)", EN + " and so on ... and further, and likewise?") == []
+    # a reference inside another bracket of the translation is still there
+    assert check(HE + " (משלי ח) נאמר (שם)", EN + " [it is said (Mishlei 8; see there)]") == []
+    # two bold spans and an italic span are not a lost asterisk
+    assert check(HE, "**Moshe said.** " + EN + " *until morning*") == []
+    # real note markers are still counted: a lone asterisk, [^3], a Hebrew numeral standing apart
+    assert any("note markers" in w for w in check(HE + " [א] ועוד [יב]", EN))
+    assert check(HE + " [א] ועוד [יב]", EN + " [1] and [12]") == []
+    assert any("2 references in brackets" in w for w in check(HE + " (משלי ח) נאמר (שם)", EN + " (Mishlei 8)"))
+
+
+def test_added_references_and_lead_words():
+    # a verse the source quotes without a reference must not get one from memory
+    why = check(HE, EN + " as it is said, You shall not murder (Shemot 20:13), in tractate (Berakhot 12a).")
+    assert any("2 source references" in w for w in why)
+    assert check(HE + " (שמות כ)", EN + " (Shemot 20:13)") == []          # the bracket is the source's own
+    assert check(HE, EN + " [Shemot 20:13]", conventions={"references": "add_in_brackets"}) == []
+    assert any("[square brackets]" in w for w in check(HE, EN + " (Shemot 20:13)",
+                                                       conventions={"references": "add_in_brackets"}))
+    assert check(EN, HE + " (Exodus 16:20)", tgt="Hebrew") == []        # only Hebrew into another script
+    # a comment whose lead words stayed in Hebrew
+    assert any("opens in Hebrew" in w for w in check(HE, "**אחד עשר יום מחרב.** " + EN))
+    assert check(HE, "**Eleven days from Chorev.** " + EN) == []
+
+
+def test_convention_slips():
+    conv = {"divine_name": "hashem", "names": "hebrew", "terms": "hebrew", "pronunciation": "sephardi"}
+    assert check(HE, EN, conventions=conv) == []
+    why = check(HE, EN.replace("Moshe", "Moses") + " God gave the commandments on Shabbos.", conventions=conv)
+    assert len(why) == 4 and all("against the book's conventions" in w for w in why)
+    assert check(HE, EN + " Godfrey the landlord kept the Ten Commandments.", conventions=conv) == []
+    eng = {"divine_name": "god", "names": "english", "terms": "english"}
+    assert check(HE, EN.replace("Moshe", "Moses") + " God spoke.", conventions=eng) == []
+    assert any("Moshe" in w for w in check(HE, EN, conventions=eng))
+    assert check(HE, EN + " God spoke.", conventions={"divine_name": "always write the Name as HaShem"}) == []
+
+
 def test_hebrew_left_in_english_output():
     assert any("Hebrew letters" in w for w in check(HE, EN[:60] + " " + HE[:60]))
     assert check(HE, EN + " (ויבאש)") == []            # a quoted word is fine
@@ -118,3 +162,50 @@ def test_manual_answers_are_checked_too(tmp_path):
     (work / "answers" / "page_001.json").write_text(json.dumps({"translations": {"p1": "x"}}), encoding="utf-8")
     assert T.translate(work, "manual", src="Hebrew", tgt="English") == []
     assert "p1" in load_flags(work)["page_001"]
+
+
+# ---------------------------------------------------------------- a book's conventions (book.json)
+
+def test_new_book_gets_conventions_and_every_request_carries_them(tmp_path, monkeypatch):
+    fake = Fake(words={"פסקה 2": "and God spoke to Moses"})
+    work = run(tmp_path, monkeypatch, fake)
+    book = json.loads((work / "book.json").read_text(encoding="utf-8"))
+    assert book["conventions"] == {"divine_name": "hashem", "names": "hebrew", "terms": "hebrew",
+                                   "pronunciation": "sephardi", "references": "as_source"}
+    sent = fake.calls[0][1]["book"]["conventions"]
+    assert len(sent) == 5 and "'Hashem'" in sent[0] and "Moshe" in sent[1]
+    assert '"book.conventions"' in fake.calls[0][0]
+    # 'God' and 'Moses' against them: asked again once with the reason, then listed
+    assert [[p["id"] for p in req["paragraphs"]] for _, req in fake.calls] == [["p1", "p2", "p3"], ["p2"]]
+    assert "against the book's conventions" in fake.calls[1][1]["note"] and "'God'" in fake.calls[1][1]["note"]
+    assert len(load_flags(work)["page_001"]["p2"]) == 2
+
+
+def test_the_books_own_choices_win_and_a_book_under_way_is_left_alone(tmp_path, monkeypatch):
+    work = make_work(tmp_path / "a", [[para(1, 300)]])
+    (work / "book.json").write_text(json.dumps({"title": "t", "conventions": {
+        "divine_name": "god", "names": "english", "house": "write Rebbe, never Rabbi"}}), encoding="utf-8")
+    fake = Fake(words={"פסקה 1": "and God spoke to Moses"})
+    monkeypatch.setattr(T, "get_provider", lambda name, **k: fake)
+    assert T.translate(work, "openai", src="Hebrew", tgt="English") == []
+    sent = fake.calls[0][1]["book"]["conventions"]
+    assert len(fake.calls) == 1 and len(sent) == 3 and "'the Lord'" in sent[0] and "Moses" in sent[1]
+    assert sent[2] == "house: write Rebbe, never Rabbi"          # the user's own sentence, as written
+    # a book with translated pages and no conventions keeps going as it was
+    work = make_work(tmp_path / "b", [[para(1, 300)], [para(2, 300)]])
+    (work / "translations").mkdir()
+    (work / "translations" / "page_001.json").write_text("{}", encoding="utf-8")
+    (work / "translations" / "page_001.paras.json").write_text(json.dumps({"p1": "x"}), encoding="utf-8")
+    fake2 = Fake()
+    monkeypatch.setattr(T, "get_provider", lambda name, **k: fake2)
+    T.translate(work, "openai", src="Hebrew", tgt="English")
+    assert fake2.calls and "conventions" not in fake2.calls[0][1]["book"]
+    assert "conventions" not in json.loads((work / "book.json").read_text(encoding="utf-8"))
+
+
+def test_conventions_only_for_hebrew_into_english_of_a_type_without_its_own(tmp_path, monkeypatch):
+    from preserved_translations.styles import STYLES
+    assert T.default_conventions(STYLES["general"], "Yiddish", "English")["divine_name"] == "hashem"
+    assert T.default_conventions(STYLES["general"], "French", "English") == {}
+    assert T.default_conventions(STYLES["general"], "English", "Hebrew") == {}
+    assert T.default_conventions(STYLES["shiurim"], "Hebrew", "English") == {}   # its house style fixes them

@@ -10,6 +10,11 @@ person connected, only if they turned that on):
 * a reading whose words are real words (the Hebrew word list, or words read
   three times elsewhere in the book), and that a second reader agrees with
   or that is close to what OCR read, is used, and the spot is settled;
+* a reading by the AI model is used only where the other readers bear it
+  out word for word: a vision model tends to put the likely word where the
+  print has an abbreviation, a rare, Aramaic or Yiddish word or a misprint,
+  and such a "corrected" word is a real word, so the word list cannot tell.
+  Any word of its reading that no other reader read makes it a suggestion;
 * otherwise the readings are kept as suggestions (work/rescan/suggestions.json),
   so the person picks one or types the text: they are asked only about what
   no reader could settle.
@@ -127,26 +132,61 @@ def _sim(a: str, b: str) -> float:
     return SequenceMatcher(None, a, b, autojunk=False).ratio() if a and b else 0.0
 
 
+def _tokens(text: str) -> list[str]:
+    return [w for w in (_core(t) for t in text.split()) if w]
+
+
+def ai_borne_out(text: str, ocr: str, readings: list[tuple[str, str]]) -> bool:
+    """Is an AI model's reading borne out by readers that only read? A vision
+    model often writes the likely word in place of the printed one (an
+    abbreviation, a rare, Aramaic or Yiddish word, a misprint), and what it
+    writes is a real word, so the word list cannot catch it. Its reading
+    counts only when a reader that is not an AI model (Dicta, Google, our OCR
+    close up) read the same line (0.9 alike), and each of its words was read
+    the same, letter for letter, by such a reader or by the page's own OCR:
+    the AI model then only chooses between what the others read, and never
+    brings in a word of its own."""
+    mine = _tokens(text)
+    others = [t for who, t in readings if who != "ai" and t]
+    if not mine or not any(_sim(text, o) >= 0.9 for o in others):
+        return False
+    backed = [False] * len(mine)
+    for o in others + [ocr]:
+        for a, _, n in SequenceMatcher(None, mine, _tokens(o), autojunk=False).get_matching_blocks():
+            backed[a:a + n] = [True] * n
+    return all(backed)
+
+
 def judge(ocr: str, readings: list[tuple[str, str]], lex: dict | None, seen: dict[str, int]) -> tuple[str, str] | None:
     """The reading to use, as (text, reader), or None to ask the person.
     Used: a reading of the same line (close to what OCR read) with clearly
     more real words than OCR's; or a reading two readers agree on that is
     mostly real words; or, when two readers read just what OCR read, OCR's
-    own text (it was right, only unsure)."""
+    own text (it was right, only unsure). An AI model's reading is used only
+    when the other readers bear out each word of it (ai_borne_out), and it
+    counts as the second reader for another reader's text only when it read
+    just the same words."""
     ko = known_share(ocr, lex, seen)
     scored = sorted(((known_share(t, lex, seen), i, who, t) for i, (who, t) in enumerate(readings) if t),
                     key=lambda s: (-s[0], s[1]))
-    same_as_ocr = [(k, who, t) for k, _, who, t in scored if _sim(t, ocr) >= 0.95]
+    usable = {i for _, i, who, t in scored if who != "ai" or ai_borne_out(t, ocr, readings)}
+    same_as_ocr = [(k, i, who, t) for k, i, who, t in scored if _sim(t, ocr) >= 0.95]
     if len(same_as_ocr) >= 2:
-        k, who, t = same_as_ocr[0]              # the best of them (OCR's own text, or a letter put right)
-        return (t, who) if k >= ko else (ocr, who)
+        # the best of them (OCR's own text, or a letter put right)
+        best = next(((k, who, t) for k, i, who, t in same_as_ocr if i in usable), None)
+        if best and best[0] >= ko:
+            return best[2], best[1]
+        return ocr, (best[1] if best else same_as_ocr[0][2])
     n_ocr = len(_words(ocr))
     for k, i, who, t in scored:
-        if abs(len(_words(t)) - n_ocr) > 1:
-            continue                              # words lost, or junk read beside the spot
+        if i not in usable or abs(len(_words(t)) - n_ocr) > 1:
+            continue                              # words lost, or junk read beside the spot; an AI's own words
         if k >= max(0.75, ko + 0.2) and _sim(t, ocr) >= 0.5:
             return t, who
-        agree = [o for _, j, _, o in scored if j != i and _sim(t, o) >= 0.9]
+        # a second reader that read nearly the same; an AI model only when it read just the same
+        # (where it differs it may have written the likely word, which bears nothing out)
+        agree = [o for _, j, w, o in scored if j != i and
+                 (_tokens(o) == _tokens(t) if "ai" in (w, who) else _sim(t, o) >= 0.9)]
         if agree and k >= 0.6 and k >= ko:
             return t, who
     return None
@@ -167,7 +207,7 @@ def resolve(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -> dict
     """Try the readers in `chain` on every unclear spot of the book; settle
     the spots they agree on, keep suggestions for the rest.
     Returns {"settled": n, "left": n, "by": {reader: n}}."""
-    from sefer_ocr import lexicon, rescan
+    from sefer_ocr import lexicon
     from sefer_ocr.retakes import book_words
     from . import jobs
     chain = [r for r in (chain or ["dicta", "google", "engine", "ai"]) if r in READERS]
@@ -213,7 +253,7 @@ def resolve(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -> dict
         where = e["where"]
         if pick:
             text, who = pick
-            rescan.set_text(book.work, where["key"], e["seg"], text, f"auto: {NAMES[who]}")
+            jobs.set_spot_text(book, where["key"], e["seg"], text, f"auto: {NAMES[who]}")
             settled += 1
             by[who] = by.get(who, 0) + 1
             sugg.pop(jobs.item_id(e) + ":" + e["seg"], None)

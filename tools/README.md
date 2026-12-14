@@ -71,7 +71,8 @@ judge's answers are kept in `~/.cache/preserved-translations/translation-eval` (
            --per-genre 5 --judge --jobs 5 --max-requests 40 --max-judge-requests 40 --out /tmp/tr-eval/base
 
    `--style shiurim`, `--glossary PACK`, `--chunk-chars N`, `--edit-pass`, `--audit-pass` are the app's
-   own switches. `--noise 0.03` sends the text as a scan might be read (no vowel points, 3% of the letters
+   own switches; `--convention divine_name=g-d --convention names=english` sets the book's conventions
+   (the default is what the app gives a new book). `--noise 0.03` sends the text as a scan might be read (no vowel points, 3% of the letters
    swapped for a look-alike, lost, or a word broken); `--strip-points` only takes the points off.
    `--profile model` lets the app ask for the book profile itself (one more request per passage; the
    default gives title and genre from Sefaria). A translation is kept per configuration and passage
@@ -85,6 +86,9 @@ judge's answers are kept in `~/.cache/preserved-translations/translation-eval` (
        python tools/eval_translation.py calibrate --from /tmp/tr-eval/base --n 12
 
 4. Two runs side by side: `python tools/eval_translation.py compare /tmp/tr-eval/base /tmp/tr-eval/new`
+   When both folders have `results.json`, the free scores of both runs are worked out again with
+   today's rules and the second run's conventions, over the passages both have, so an old run is
+   measured the same way as the new one (the judge's numbers are the kept ones).
 
 | number | meaning (1.0 or 100 is best unless said) |
 |---|---|
@@ -96,6 +100,8 @@ judge's answers are kept in `~/.cache/preserved-translations/translation-eval` (
 | `gloss` | fixed glossary terms (type + packs) rendered as fixed |
 | `consistency` | recurring names and terms (a probe list) written one way across the passages |
 | `refs added` | references the translation gives that the source does not (count per passage, not scored) |
+| `conv` | paragraphs that keep the book's conventions (`book.json` "conventions": no "God" in a book that writes Hashem, no "Moses" in one that writes Moshe); not scored |
+| `lead` | paragraphs that do not open in Hebrew letters (lead words of a commentary translated); not scored |
 | `chrF`, `chrF++` | closeness to the published translation: a trend line only (some published versions are elucidated and two to four times as long) |
 | `mqm`, `err/1000w` | the judge: 100 less weighted errors per 100 source words; weighted errors per 1000 source words (minor 1, major 5, critical 10) |
 | `overall` | mean of `det`, `mqm` (when judged) and `consistency` |
