@@ -74,6 +74,7 @@ def test_check_bracketed_words_are_not_markers():
     # a run of numerals is a run of markers; a translation may write them (1), (2)
     assert any("note markers" in w for w in C.check(HE + " [יא] " + HE + " [יב]", EN + " " + EN))
     assert C.check(HE + " [א] " + HE + " [ב]", EN + " (1) " + EN + " (2)") == []
+    assert C.check("[א] " + HE, "1. " + EN) == [] and C.check("[א] " + HE, "**a.** " + EN) == []
 
 
 # ---------------------------------------------------------------- the book's notes

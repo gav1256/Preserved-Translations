@@ -159,6 +159,8 @@ def check(source: str, translation: str, tgt: str = "English", conventions=None)
         why.append(f"the source has {ps} references in brackets, the translation {pt}")
     # a marker of the source may come back as any marker or short [..] of the translation
     ms, mt = _source_marks(source), len(_MARK.findall(translation)) + len(_T_MARK.findall(translation))
+    # "[א] ..." at the head of a paragraph may come back as "1. ..." or "a) ..."
+    mt += bool(re.match(r"^[\s*_\"'“(\[]*(?:\d{1,3}|[A-Za-z])[.):]\**\s", translation))
     if ms > mt:
         why.append(f"the source has {ms} note markers, the translation {mt}")
     why += marker_why

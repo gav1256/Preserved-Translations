@@ -333,7 +333,9 @@ def _hang_notes(out: list, foot: dict, note_page: dict, stems: list) -> list:
             for r in rs:
                 pg = r.pop("page")
                 nxt = stems[stems.index(pg) + 1] if pg in stems and stems.index(pg) + 1 < len(stems) else None
-                for cand in (note_page.get((pg, r["label"])), pg, nxt):
+                prev = stems[stems.index(pg) - 1] if pg in stems and stems.index(pg) > 0 else None
+                # (a note that runs over a page turn is shared out over both pages: its number may be on either)
+                for cand in (note_page.get((pg, r["label"])), pg, nxt, prev):
                     n = foot.get((cand, r["label"])) if cand else None
                     if n is not None and n is not b and id(n) not in called:
                         r["note"] = n
