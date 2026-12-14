@@ -52,6 +52,8 @@ def test_repair_puts_back_what_was_lost_and_drops_what_was_added():
     fixed, done = N.repair(src, "[^12]: a [^יג] b [^יג] c [^9] d")
     assert fixed == "[^יב]: a [^יג] b c d" and "taken out" in done[0]
     assert N.repair("אין סימנים", "no markers") == ("no markers", [])
+    # a piece of text that is only a note's number, answered with nothing
+    assert N.repair("[^לח]:", "")[0] == "[^לח]:" and C.check("[^לח]:", "") != []
 
 
 # ---------------------------------------------------------------- check.py

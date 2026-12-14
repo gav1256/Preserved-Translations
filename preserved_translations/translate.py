@@ -751,7 +751,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
         returned by item id, for flags.json."""
         out = {}
         for i in items:
-            if i.get("keep") or not isinstance(got.get(i["id"]), str) or not got[i["id"]].strip():
+            if i.get("keep") or not isinstance(got.get(i["id"]), str):
                 continue
             if "[^" not in i["text"] and "[^" not in got[i["id"]]:
                 continue

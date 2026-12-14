@@ -206,7 +206,7 @@ def repair(source: str, translation: str) -> tuple[str, list[str]]:
                     hi = min(hi, a)
             tok = f"[^{t[0]}]" + (":" if t[1] else "")
             if t[1] and share < 0.02 and lo == 0:
-                text = tok + " " + text.lstrip()
+                text = (tok + " " + text.lstrip()).strip()
             else:
                 pos = min(max(int(round(share * len(TOKEN.sub("", text)))), lo), max(lo, hi))
                 m = re.compile(r"(?<=\S)(?=\s|$)").search(text, pos)      # the end of the word there

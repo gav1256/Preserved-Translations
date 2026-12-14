@@ -135,12 +135,12 @@ def check(source: str, translation: str, tgt: str = "English", conventions=None)
     marker_why = []
     if "[^" in source or "[^" in translation:
         from . import notes
-        marker_why = notes.check_markers(source, translation) if translation else []
+        marker_why = notes.check_markers(source, translation)
         source, translation = notes.strip(source), notes.strip(translation)
     sn, sh = _letters(source)
     tn, th = _letters(translation)
     if not translation:
-        return ["nothing came back for this paragraph"] if sn > MIN_LETTERS else []
+        return (["nothing came back for this paragraph"] if sn > MIN_LETTERS else []) + marker_why
     why = []
     s_script = "hebrew" if sh * 2 > sn else "other"
     t_script = script_of_language(tgt)
