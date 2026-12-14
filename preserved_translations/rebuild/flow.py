@@ -411,7 +411,9 @@ def write_pdf(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = 
     For the facing edition: a {"kind": "break"} block ends the page (its
     footnotes with it) and starts the next run on a new one; plain: no
     running head and no page number; track: gets (page, block index,
-    first word, end word, words of the block) for every line set;
+    first word, end word, words of the block) for every line set, and
+    the same for every footnote line set at the foot of a page, with the
+    note's own block in place of the index;
     finish(doc, runs): called before the file is written, runs[i] being
     the run (0, 1, ... one more after each break) page i belongs to."""
     import pymupdf
@@ -435,6 +437,7 @@ def write_pdf(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = 
     f_size, f_lead = FOOT_PT * k, FOOT_PT * k * FOOT_LEAD
     foot_gap = 0.9 * body_pt            # between the last line of text and the first footnote (a short rule in it)
     foot = {"lines": [], "carry": [], "refs": [], "n": 0, "linked": 0, "carried": 0}
+    note_src: dict = {}                 # id of a footnote line's words -> (its block, first word, end word, words)
 
     def foot_h(n: int | None = None) -> float:
         n = len(foot["lines"]) if n is None else n
@@ -452,6 +455,11 @@ def write_pdf(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = 
             text = " ".join(w for w, _ in ws)
             fam = F.family_for(text, fonts)
             ls = break_lines(ws, fam, f_size, lambda i: measure)
+            if track is not None:
+                own, at = len(ws) - (pi == 0), -(pi == 0)      # the note's number is not one of its words
+                for l in ls:
+                    note_src[id(l)] = (nb, max(0, at), at + len(l), own)
+                    at += len(l)
             res += [(l, fam, F.is_rtl(text), j == len(ls) - 1, pi == 0 and j == 0) for j, l in enumerate(ls)]
         return res
 
@@ -469,6 +477,8 @@ def write_pdf(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = 
         for j, (ws, fam, rtl, last, opens) in enumerate(foot["lines"]):
             y = y0 + j * f_lead
             draw_line(pg, Line(ws, fam, f_size, rtl), x0, x1, y, "start" if last else "justify", INK)
+            if track is not None and id(ws) in note_src:
+                track.append((state["n"], *note_src[id(ws)]))
             if opens is not False:
                 where[opens] = y
         # the marker in the text and the number of its note lead to each other
@@ -978,27 +988,52 @@ def flow_edition(work: Path, models: list, lib, fonts: dict, out: Path, pdf: boo
 FACING_PX = 1500        # height of the original's picture on its page
 
 
+FACING_TRIMS = ("6x9 in", "5.5x8.5 in", "A5", "14x21 cm", "15x22 cm", "16x23 cm", "17x24 cm", "7x10 in", "12x17 cm")
+
+
+def facing_trim(sources: list, sizes: dict) -> str:
+    """The trim for the facing edition: the book size whose shape is that
+    of the photographed pages (each as cut at the fold), so the original
+    fills its page and the two pages of an opening match; of sizes shaped
+    nearly alike, the one nearest 6x9 in. sizes: image name -> (w, h)."""
+    rs = sorted((s["x"][1] - s["x"][0]) / sizes[s["image"]][1] for s in sources
+                if s.get("image") in sizes and sizes[s["image"]][1] and s["x"][1] > s["x"][0])
+    if not rs:
+        return TRIM
+    r = rs[len(rs) // 2]
+    off = {t: abs(D.TRIMS[t][0] / D.TRIMS[t][1] - r) / r for t in FACING_TRIMS}
+    best = min(off.values())
+    w0 = D.TRIMS[TRIM][0]
+    return min((t for t in FACING_TRIMS if off[t] <= best + 0.015), key=lambda t: (abs(D.TRIMS[t][0] - w0), off[t]))
+
+
 def facing_edition(work: Path, models: list, lib, fonts: dict, path: Path, title: str | None = None,
-                   trim: str = TRIM, body_pt: float = BODY_PT, progress=print) -> dict:
+                   trim: str = "auto", body_pt: float = BODY_PT, progress=print) -> dict:
     """The facing edition from flow pages: each printed page of the book,
     as photographed, faces its translation set as running text at a reading
     size. The run starts anew at each printed page. Where the translation
     needs more than one page, the original is repeated opposite each of
     them with a thin line in the margin beside the lines that page
-    translates (as ArtScroll marks its Gemara pages). Pages go original,
-    translation, original, translation; the PDF asks for two-page openings.
+    translates (as ArtScroll marks its Gemara pages), the lines of the
+    footnotes set at its foot among them. Pages go original, translation,
+    original, translation; the PDF asks for two-page openings. trim "auto":
+    the book size shaped like the photographed pages (facing_trim). The
+    original pages carry their OCR text as an invisible layer, so the PDF
+    can be searched and copied from in both languages.
     Returns the report (also in <path>.json beside the PDF)."""
     import pymupdf
     from PIL import Image
 
-    from ..facing import _mark
+    from ..facing import _mark, _ocr_lines
+    from ..render import add_text_layer
     from .pdf import Line, draw_line
     work, path = Path(work), Path(path)
-    trim = trim if trim in D.TRIMS else TRIM
-    W, H = D.TRIMS[trim]
     blks, meta = blocks(work, models, None, per_page=True)
     meta["title"] = title or meta.get("title") or ""
     sources = meta["sources"]
+    if trim not in D.TRIMS:
+        trim = facing_trim(sources, {m.get("image"): m["size"] for _, m in models if m.get("size")})
+    W, H = D.TRIMS[trim]
     placed: list = []
     rep: dict = {}
 
@@ -1006,7 +1041,7 @@ def facing_edition(work: Path, models: list, lib, fonts: dict, path: Path, title
         # the source lines each translated page covers: by the share of its block's words set on it
         cover: dict = {}
         for n, bi, w0, w1, nw in placed:
-            lines = blks[bi].get("lines") or []
+            lines = (blks[bi] if isinstance(bi, int) else bi).get("lines") or []      # (a footnote: its own block)
             if not lines or w1 <= w0:
                 continue
             k0 = min(len(lines) - 1, int(len(lines) * w0 / max(1, nw)))
@@ -1021,6 +1056,8 @@ def facing_edition(work: Path, models: list, lib, fonts: dict, path: Path, title
             at[r] += 1
             nth.append(at[r])
         opened: dict = {}
+        texts: dict = {}
+        layer = [None]
         for i in range(len(runs) - 1, -1, -1):      # from the end: earlier page numbers stay as they are
             r = runs[i]
             src = sources[r] if r < len(sources) else None
@@ -1052,6 +1089,21 @@ def facing_edition(work: Path, models: list, lib, fonts: dict, path: Path, title
             k = min((W - 24) / cut.width, (H - 24) / cut.height)
             w, h = cut.width * k, cut.height * k
             orig.insert_image(pymupdf.Rect((W - w) / 2, (H - h) / 2, (W + w) / 2, (H + h) / 2), stream=buf.getvalue())
+            # the page's OCR lines as invisible text over the picture
+            stem = src.get("stem")
+            if stem not in texts:
+                try:
+                    texts[stem] = _ocr_lines(json.loads((work / "layout" / f"{stem}.json").read_text(encoding="utf-8")))
+                except (OSError, ValueError):
+                    texts[stem] = []
+            sc = h / im.height                      # points per pixel of the photo
+            dx, dy = (W - w) / 2 / sc - a, (H - h) / 2 / sc
+            lines = [{"text": ln["text"], "box": [ln["box"][0] + dx, ln["box"][1] + dy, ln["box"][2] + dx, ln["box"][3] + dy]}
+                     for ln in texts[stem] if a <= (ln["box"][0] + ln["box"][2]) / 2 < b]
+            try:
+                layer[0] = add_text_layer(doc, orig, lines, sc, layer[0])
+            except Exception:  # noqa: BLE001 - the page is whole without its text layer
+                pass
         cat = doc.pdf_catalog()
         doc.xref_set_key(cat, "PageLayout", "/TwoPageLeft")
         if sources and sources[0]["rtl"]:
