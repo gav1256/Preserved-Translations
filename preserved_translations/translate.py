@@ -16,8 +16,9 @@ images; this module decides what it reads and puts the answer back:
 * context: the book's profile (work/book.json: what the book is, so that a
   word with several meanings is read in this book's sense), the glossary
   (work/glossary.json: one rendering per term for the whole book, grown as
-  the translation goes), the paragraphs just before (already translated) and
-  the text just after.
+  the translation goes), the paragraphs just before (already translated; of
+  the same stream of the page, so main text goes on from main text and a
+  note from the note before it) and the text just after.
 * output: each paragraph's translation is shared out over the boxes it is
   printed in (columns, pages) by their room, and written per segment to
   work/translations/<page>.json for the renderer; the whole paragraphs per
@@ -38,7 +39,8 @@ from . import check as chk
 from .prompt import PROFILE_SYSTEM, request_text
 from .providers import get_provider, parse_json_object, reply_parts
 
-BEFORE_N = 4          # translated paragraphs given as context before
+BEFORE_N = 4          # translated paragraphs given as context before: of the same stream of text
+BEFORE_MAIN = 2       # and, for notes and commentaries, of the main text they belong to
 BEFORE_CHARS = 700    # of each
 AFTER_CHARS = 600
 GLOSSARY_MAX = 200
@@ -100,6 +102,47 @@ def role_of(lay, para) -> str:
     if para.get("heading"):
         return f"heading ({label})"
     return label
+
+
+MAIN = ""  # stream_key of the main text
+
+
+def stream_key(lay, para) -> str:
+    """Which run of text a paragraph belongs to, the same from page to page:
+    MAIN for the main text, else the stream's label (footnotes, a
+    commentary); running heads and page numbers are a run of their own."""
+    if para.get("role") in ("head", "foot"):
+        return "running head"
+    st = {s["id"]: s for s in lay["streams"]}.get(para["stream"], {})
+    return MAIN if st.get("level", 0) == 0 else str(st.get("label") or st.get("level"))
+
+
+class Before:
+    """The paragraphs translated just before, as context for a request, kept
+    apart by stream: the main text goes on from the main text of the page
+    before and not from that page's footnotes, a footnote from the footnote
+    before it. Notes and commentaries also get the last main text, whose
+    wording they quote."""
+
+    def __init__(self):
+        self.by: dict[str, list] = {}
+        self.n = 0
+
+    def add(self, key: str, role: str, source: str, translation: str) -> None:
+        self.n += 1
+        run = self.by.setdefault(key, [])
+        run.append((self.n, {"role": role, "source": source[-BEFORE_CHARS:],
+                             "translation": translation[-BEFORE_CHARS:]}))
+        del run[:-BEFORE_N]
+
+    def of(self, keys) -> list[dict]:
+        """Context for a request with paragraphs of these streams, oldest first."""
+        keys = set(keys)
+        each = BEFORE_N if len(keys) <= 1 else BEFORE_N - 1
+        picked = [e for k in keys for e in self.by.get(k, [])[-each:]]
+        if keys - {MAIN} and MAIN not in keys:
+            picked += self.by.get(MAIN, [])[-BEFORE_MAIN:]
+        return [e for _, e in sorted(picked, key=lambda x: x[0])]
 
 
 # ---------------------------------------------------------------- profile & glossary
@@ -417,7 +460,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
     budget = chunk_budget(sty, provider, chunk_chars)
     state = _state(work, sty.id)
     sys_prompt = sty.system(src, tgt)
-    before: list[dict] = []
+    before = Before()
     missing = []
 
     def chain(stem, pid):
@@ -433,7 +476,8 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
         pl = {"book": book_ctx, "glossary": relevant_terms(fixed + terms, text)}
         if sty.first_glosses:
             pl["already_glossed"] = list(state["glossed"])
-        pl.update(before=before, paragraphs=[{k: v for k, v in i.items() if not k.startswith("_")} for i in items],
+        pl.update(before=before.of(i["_stream"] for i in items if not i.get("keep")),
+                  paragraphs=[{k: v for k, v in i.items() if not k.startswith("_")} for i in items],
                   after=after)
         if note:
             pl["note"] = note
@@ -529,7 +573,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
         if audit_pass and todo:
             pl = {"book": book_ctx, "glossary": relevant_terms(fixed + terms, " ".join(i["text"] for i in todo)),
                   "review": [{"id": i["id"], "source": i["text"], "english": got[i["id"]]} for i in todo],
-                  "context_only": before[-2:]}
+                  "context_only": before.of(i["_stream"] for i in todo)[-2:]}
             try:
                 ans = parse_json_object(p.complete(sty.audit_system(src, tgt), request_text(pl)))
                 n = _apply_changes(got, ans.get("changes"))
@@ -550,9 +594,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                 done = json.loads(pj.read_text(encoding="utf-8"))
                 for para in lay["paragraphs"]:
                     if para["id"] in done and done[para["id"]]:
-                        before.append({"role": role_of(lay, para), "source": para_text(lay, para)[-BEFORE_CHARS:],
-                                       "translation": done[para["id"]][-BEFORE_CHARS:]})
-                before = before[-BEFORE_N:]
+                        before.add(stream_key(lay, para), role_of(lay, para), para_text(lay, para), done[para["id"]])
             continue
         if missing:  # translate in order: a later page needs the earlier ones as context
             missing.append(stem)
@@ -568,7 +610,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             text = " ".join(para_text(byname[s], pmap[(s, q)]) for s, q in ch).strip()
             if not text:
                 continue
-            base = {"role": role_of(lay, para)}
+            base = {"role": role_of(lay, para), "_stream": stream_key(lay, para)}
             if len(ch) > 1:
                 base["runs_onto_next_page"] = True
             if kind == "keep":
@@ -632,9 +674,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             page_got.update(got)
             for it in chunk:
                 if not it.get("keep") and it["id"] in got:
-                    before.append({"role": it["role"], "source": it["text"][-BEFORE_CHARS:],
-                                   "translation": got[it["id"]][-BEFORE_CHARS:]})
-            before = before[-BEFORE_N:]
+                    before.add(it["_stream"], it["role"], it["text"], got[it["id"]])
             if sty.first_glosses:
                 _note_glosses(state, sty, got.values())
                 (work / "style_state.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
