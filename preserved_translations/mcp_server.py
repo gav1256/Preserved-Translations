@@ -35,7 +35,21 @@ translate them one at a time, in order. Follow the instructions in each
 request exactly, and save each page as soon as it is translated. Tell the
 user the PDF path at the end. After read_pages, tell the user which photos
 pages_to_rescan asks for (missing, blurred or cut-off pages), by image number
-and printed page; they may not be able to rescan, so carry on translating."""
+and printed page; they may not be able to rescan, so carry on translating.
+read_pages reads a batch at a time: call it again until none is left, and say
+how far it is. Before translating a Hebrew book into English, show the person
+names_and_terms and ask if they want a change. After translating, show
+paragraphs_to_look_at. Other editions (clean rebuilt pages, the flowing
+edition, facing pages, the website) come from make_outputs; backup_book saves
+the whole book as one file."""
+
+PROMPT = """Translate the book "{title}" with Preserved Translations.
+1. list_books: find the book. If it is not read yet, call read_pages until no page is left, and tell me how far it is.
+2. Tell me which photos pages_to_rescan asks for, then carry on.
+3. Show me names_and_terms for the book and ask if I want a change before you start.
+4. Repeat get_next_page / save_page, one page at a time, in order, until no page is left.
+5. Show me paragraphs_to_look_at, if any.
+6. Call render_book and tell me where the PDF is. Ask if I also want the clean rebuilt pages or a backup."""
 
 
 def build(library: Library | None = None, remote: bool = False) -> _Server:
@@ -90,15 +104,30 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         server.tool()(add_pages)
 
     @server.tool()
-    def read_pages(book_id: str) -> str:
-        """Run OCR and layout analysis on every page of a book that has not been
-        read yet. Slow (several seconds a page); for big books prefer the desktop app."""
+    def read_pages(book_id: str, pages: int = 20) -> str:
+        """Run OCR and layout analysis on the pages of a book not read yet, up
+        to `pages` at a time (several seconds a page). Call again until the
+        answer says no page is left; tell the person how far it is."""
+        from .errors import Stopped
         problems = jobs.check_setup()
         if any("Tesseract" in p for p in problems):
             return "Cannot read pages: " + " ".join(problems)
         b = lib.get(book_id)
-        quiet(jobs.extract_book, b)
-        return json.dumps(b.status(), ensure_ascii=False) + "\n\n" + pages_to_rescan(book_id)
+        seen: list[int] = []
+
+        def progress(done, total, name=""):
+            seen.append(int(done))
+            if pages > 0 and seen[-1] - seen[0] >= pages - 1 and done < total:
+                raise Stopped()
+        try:
+            quiet(jobs.extract_book, b, progress=progress)
+        except Stopped:
+            st = b.status()
+            left = max(0, st["pages"] - st["extracted"])
+            return (f"Read {st['extracted']} of {st['pages']} pages" + (f"; {left} left" if left else "")
+                    + ". Call read_pages again to go on.")
+        return ("No page is left to read.\n" + json.dumps(b.status(), ensure_ascii=False)
+                + "\n\n" + pages_to_rescan(book_id))
 
     @server.tool()
     def pages_to_rescan(book_id: str) -> str:
@@ -150,6 +179,273 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         b = lib.get(book_id)
         pdf = quiet(jobs.render_book, b)
         return f"Wrote {pdf}"
+
+    # --- what the desktop app can do, for a person who works from the chat --------
+    @server.tool()
+    def names_and_terms(book_id: str) -> str:
+        """How this book's translation writes the Divine name, names of people
+        and places, Torah terms, pronunciation and references: the choice made
+        for each and the choices there are. Sent to the translator with every page."""
+        from .prompt import CONVENTION_LABELS
+        b = lib.get(book_id)
+        conv = jobs.book_conventions(b)
+        out = {"applies": jobs.conventions_apply(b), "choices": {
+            k: {"what": label, "now": conv.get(k, ""), "can_be": opts} for k, (label, opts) in CONVENTION_LABELS.items()}}
+        own = {k: v for k, v in conv.items() if k not in CONVENTION_LABELS}
+        if own:
+            out["own_rules"] = own
+        if not out["applies"]:
+            out["note"] = ("These are for a book in Hebrew letters translated into English with the General "
+                           "type; this book does not use them.")
+        return json.dumps(out, ensure_ascii=False, indent=1)
+
+    @server.tool()
+    def set_names_and_terms(book_id: str, choices: dict) -> str:
+        """Change choices from names_and_terms, e.g. {"divine_name": "g-d",
+        "pronunciation": "ashkenazi"}. A value may be one of the listed choices,
+        the person's own sentence, or "" for no rule. Pages already translated
+        stay as they are. Only on the person's word."""
+        from .prompt import CONVENTION_LABELS
+        b = lib.get(book_id)
+        conv = dict(jobs.book_conventions(b))
+        for k, v in (choices or {}).items():
+            k = str(k).strip().lower().replace(" ", "_")
+            if not k or len(k) > 40 or not isinstance(v, (str, type(None))):
+                return f"Not saved: {k!r} needs a text value."
+            v = (v or "").strip()
+            if len(v) > 400:
+                return f"Not saved: the rule for {k} is too long (400 letters at most)."
+            opts = CONVENTION_LABELS.get(k, ("", {}))[1]
+            conv[k] = v.lower() if v.lower() in opts else v
+        jobs.set_conventions(b, conv)
+        return "Saved. " + json.dumps(jobs.book_conventions(b), ensure_ascii=False)
+
+    @server.tool()
+    def word_list(book_id: str, find: str = "") -> str:
+        """The book's word list (glossary): each name or term as the book
+        prints it and the one way the translation writes it. find: only lines
+        that hold this text. At most 300 lines are returned."""
+        from . import terms
+        rows = terms.list_terms(lib.get(book_id))
+        f = find.strip().lower()
+        hits = [t for t in rows if not f or f in f"{t.get('source', '')} {t.get('target', '')} {t.get('note', '')}".lower()]
+        out = [{k: t[k] for k in ("source", "target", "note") if t.get(k)} for t in hits[:300]]
+        return json.dumps({"words": len(rows), "shown": len(out), "list": out}, ensure_ascii=False)
+
+    @server.tool()
+    def set_word(book_id: str, source: str, target: str = "", note: str = "") -> str:
+        """Add a word to the book's word list or change how it is written
+        (source: as the book prints it; target: as the translation writes it).
+        An empty target removes the word. Later pages follow the list."""
+        from . import terms
+        b = lib.get(book_id)
+        if len(source) > 200 or len(target) > 200 or len(note) > 400:
+            return "Not saved: too long."
+        if not target.strip():
+            return "Removed." if terms.remove_term(b, source) else f"{source!r} is not in the word list."
+        try:
+            return f"{terms.set_term(b, source, target, note).capitalize()}: {source} = {target}"
+        except ValueError as e:
+            return f"Not saved: {e}"
+
+    @server.tool()
+    def paragraphs_to_look_at(book_id: str) -> str:
+        """Paragraphs the free check still doubts after translating (left
+        untranslated, much shorter than the original, a word the book's names
+        and terms rule out...): page, paragraph, the original, the translation
+        and why. Show them to the person."""
+        rows = jobs.flag_rows(lib.get(book_id))
+        if not rows:
+            return "No paragraphs to look at."
+        cut = lambda t: t if len(t) <= 600 else t[:600] + "…"
+        return json.dumps([{"page": r["page"], "paragraph": r["para"], "source": cut(r["source"]),
+                            "translation": cut(r["translation"]), "why": r["reasons"]} for r in rows[:60]],
+                          ensure_ascii=False, indent=1) + (f"\n({len(rows) - 60} more)" if len(rows) > 60 else "")
+
+    @server.tool()
+    def paragraph_is_fine(book_id: str, page: str, paragraph: str) -> str:
+        """Take a paragraph off the paragraphs_to_look_at list (the person
+        looked and it is fine)."""
+        b = lib.get(book_id)
+        row = next((r for r in jobs.flag_rows(b) if r["page"] == page and r["para"] == paragraph), None)
+        if row is None:
+            return "That paragraph is not on the list."
+        jobs.dismiss_flag(b, row)
+        return f"Taken off the list. {len(jobs.flag_rows(b))} left."
+
+    @server.tool()
+    def translate_page_again(book_id: str, page: str) -> str:
+        """Set one page's translation aside (kept in the book's work folder,
+        audit/earlier) so that get_next_page hands the page out again."""
+        from .translate import forget_page_answers
+        b = lib.get(book_id)
+        if "/" in page or "\\" in page or not (b.work / "layout" / f"{page}.json").exists():
+            return f"No page {page!r} in this book."
+        if jobs.set_page_aside(b, page) is None:
+            return f"Page {page} has no translation yet: call get_next_page."
+        forget_page_answers(b.work, page)
+        for f in (b.work / "answers").glob(f"{page}*.json") if (b.work / "answers").is_dir() else []:
+            if f.stem == page or f.stem.startswith(page + "~"):
+                f.unlink()                       # the chat's own earlier answer would be taken in again
+        (b.work / "requests" / "next.json").unlink(missing_ok=True)
+        return f"Page {page} is set aside. Call get_next_page."
+
+    @server.tool()
+    def unclear_spots(book_id: str) -> str:
+        """Places the OCR could not read with confidence: page key, spot id,
+        what OCR read, and other readers' suggestions. Text only. Ask the
+        person what is printed there, then call set_spot_text."""
+        from . import spots
+        b = lib.get(book_id)
+        found = [e for e in jobs.rescan_report(b).get("rescan", []) if e.get("action") == "unclear"]
+        if not found:
+            return "No unclear spots."
+        out = [{"page_key": e["where"]["key"], "spot": e["seg"], "printed_page": e["where"].get("printed"),
+                "file": e["where"].get("file"), "ocr_read": e.get("ocr", ""),
+                "suggestions": spots.suggestions_for(b, e)} for e in found[:80]]
+        return json.dumps(out, ensure_ascii=False, indent=1) + (f"\n({len(found) - 80} more)" if len(found) > 80 else "")
+
+    @server.tool()
+    def set_spot_text(book_id: str, page_key: str, spot: str, text: str) -> str:
+        """Set the text of an unclear spot to what the person says is printed
+        there (never your own guess). The page is translated again."""
+        b = lib.get(book_id)
+        e = next((e for e in jobs.rescan_report(b).get("rescan", []) if e.get("action") == "unclear"
+                  and e["where"]["key"] == page_key and e["seg"] == spot), None)
+        if e is None:
+            return "No such unclear spot: see unclear_spots."
+        if not text.strip() or len(text) > 2000:
+            return "Not saved: give the text printed there."
+        also = jobs.same_misreads(b, e)
+        done = quiet(jobs.fix_spot, b, e, text, "typed (chat)", also)
+        return "Saved." + (f" The same text was put on {len(done)} other spot(s) read the same way." if done else "")
+
+    @server.tool()
+    def set_book(book_id: str, target: str = "", style: str = "", script: str = "", notes: str = "") -> str:
+        """Change a book's settings; leave a field empty to keep it. target:
+        language to translate into. style: translation type id. script: what
+        the book is printed in. notes: what the book is, in the person's words
+        (sent with every page). Call with only book_id to see the choices."""
+        from .scripts import SCRIPTS
+        from .styles import STYLES
+        b = lib.get(book_id)
+        if style and style not in STYLES:
+            return "No such type. Types: " + ", ".join(f"{k} ({v.label})" for k, v in STYLES.items())
+        if script and script != "auto" and script not in SCRIPTS:
+            return "No such script. Scripts: auto, " + ", ".join(f"{k} ({v.label})" for k, v in SCRIPTS.items())
+        if max(len(target), len(notes) // 10) > 60:
+            return "Not saved: too long."
+        changes = {k: v.strip() for k, v in (("target", target), ("style", style), ("script", script),
+                                             ("notes", notes)) if v.strip()}
+        old = jobs.ocr_options(b)
+        if changes:
+            b.save_info(**changes)
+        src, tgt = jobs.languages(b)
+        info = b.info
+        out = {"from": src, "into": tgt, "style": info.get("style") or "general", "script": info.get("script") or "auto",
+               "notes": info.get("notes", ""), "styles": list(STYLES), "scripts": ["auto", *SCRIPTS]}
+        if changes and jobs.ocr_options(b) != old and b.status()["extracted"]:
+            out["note"] = ("The pages were read with the models for another script. Reading them again is done "
+                           "in the desktop app (pick the script there).")
+        return json.dumps(out, ensure_ascii=False)
+
+    @server.tool()
+    def make_outputs(book_id: str, kinds: list[str]) -> str:
+        """Make editions of a book and return their paths on this computer.
+        kinds, any of: "pdf" (translation over the scans, as render_book),
+        "facing" (original facing translation), "rebuild" (the original set on
+        clean new pages, PDF + Word), "rebuild_translation" (the translation
+        on clean pages), "flow" (the translation as running text at a reading
+        size, PDF + Word), "website" (the reading website of the library)."""
+        from .library import slugify
+        b = lib.get(book_id)
+        known = ("pdf", "facing", "rebuild", "rebuild_translation", "flow", "website")
+        bad = [k for k in kinds if k not in known]
+        if bad or not kinds:
+            return f"Unknown kind {bad[0]!r}. " * bool(bad) + "Kinds: " + ", ".join(known)
+        if not b.status()["extracted"]:
+            return "This book has not been read yet: call read_pages first."
+        out, problems = {}, []
+        for k in dict.fromkeys(kinds):
+            try:
+                if k == "pdf":
+                    out[k] = [str(quiet(jobs.render_book, b))]
+                elif k == "facing":
+                    from .facing import facing, to_facing_pdf
+                    from .native import load_fribidi
+                    load_fribidi()
+                    if not b.status()["rendered"]:
+                        quiet(jobs.render_book, b)
+                    pages, rtl = quiet(facing, b.work)
+                    if not pages:
+                        raise RuntimeError("no translated pages yet")
+                    pdf = b.root / f"{slugify(b.title)}-facing.pdf"
+                    quiet(to_facing_pdf, pages, pdf, rtl)
+                    out[k] = [str(pdf)]
+                elif k in ("rebuild", "rebuild_translation"):
+                    if k == "rebuild_translation" and not b.status()["translated"]:
+                        raise RuntimeError("no translated pages yet")
+                    out[k] = [str(p) for p in quiet(jobs.rebuild_book, b, "original" if k == "rebuild" else "translation")]
+                elif k == "flow":
+                    import shutil
+
+                    from .rebuild import rebuild
+                    if not b.status()["translated"]:
+                        raise RuntimeError("no translated pages yet")
+                    res = quiet(rebuild, b.work, "translation", title=b.title, flow=True, progress=lambda m: None)
+                    out[k] = []
+                    for key, ext in (("pdf", ".pdf"), ("docx", ".docx")):
+                        if res.get(key):
+                            dst = b.root / f"{slugify(b.title)}-flowing{ext}"
+                            shutil.copyfile(res[key], dst)
+                            out[k].append(str(dst))
+                else:
+                    out[k] = [str(quiet(jobs.make_website, lib))]
+            except Exception as e:  # noqa: BLE001 - one edition failing must not lose the others
+                from .errors import scrub
+                problems.append(f"{k}: {scrub(str(e))}")
+        return json.dumps({"made": out, **({"problems": problems} if problems else {})}, ensure_ascii=False, indent=1)
+
+    @server.tool()
+    def backup_book(book_id: str, pictures: bool = True) -> str:
+        """Save everything made for a book in one file (settings, names and
+        terms, word list, fixes, translations; with pictures: the page images
+        too, to move the book to another computer). Returns the file's path,
+        under the library's _backups folder."""
+        from . import backup
+        b = lib.get(book_id)
+        dest = backup._stamped(lib.root, b.id, "backup")
+        return f"Wrote {backup.export_book(b, dest, pictures=bool(pictures))}"
+
+    def restore_backup(path: str, if_exists: str = "ask") -> str:
+        """Bring a book backup file (.daflingo.zip on this computer) into the
+        library. If the book is already there nothing is changed and the
+        answer says so: ask the person, then call again with if_exists
+        "replace" (the book as it was is copied first) or "copy" (added as a
+        second book)."""
+        from pathlib import Path
+
+        from . import backup
+        from .library import PackageError
+        if if_exists not in ("ask", "replace", "copy"):
+            return 'if_exists is "ask", "replace" or "copy".'
+        try:
+            res = backup.restore(lib, Path(path).expanduser(), if_exists)
+        except backup.BookExists as e:
+            return (f"“{e.title}” is already in the library; nothing was changed. Ask the person: replace it "
+                    'with the backup (if_exists "replace") or add the backup as a second book ("copy")?')
+        except (PackageError, OSError) as e:
+            return f"Not brought back: {e}"
+        return json.dumps({"replaced": res["replaced"], "book": res["book"].status(),
+                           "kept_copy": str(res["kept"]) if res["kept"] else None, "notes": res["notes"]},
+                          ensure_ascii=False)
+    if not remote:
+        server.tool()(restore_backup)
+
+    @server.prompt()
+    def translate_a_book(title: str) -> str:
+        """Translate a book of the library, step by step."""
+        return PROMPT.format(title=title)
 
     return server
 

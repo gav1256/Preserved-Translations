@@ -83,8 +83,100 @@ def test_nothing_read_yet(tmp_path):
 
 
 def test_site_makes_no_outside_requests():
-    """Reading never sends anything anywhere: the pages load only their own files."""
+    """Reading never sends anything anywhere: the pages load only their own
+    files. The one address in them is the base of the source links (a verse
+    on Sefaria), which is opened only when the reader taps a link."""
     for name in ("reader.html", "reader.js", "reader.css", "library.html", "library.css"):
         text = website._asset(name)
-        assert not re.search(r"https?://", text), name
-        assert "fetch(" not in text and "XMLHttpRequest" not in text
+        urls = re.findall(r"https?://[^\s\"\')]+", text)
+        assert urls == (["https://www.sefaria.org/"] if name == "reader.js" else []), name
+        assert "fetch(" not in text and "XMLHttpRequest" not in text and "sendBeacon" not in text
+    js = website._asset("reader.js")
+    assert 'rel = "noopener noreferrer"' in js and js.count("sefaria.org") == 1
+
+
+def _contents_work(work):
+    """The one-page fixture made into a five-page book: a contents page, and
+    pages with printed numbers, headings and a recognised verse."""
+    lay = json.loads((work / "layout" / "b_001.json").read_text(encoding="utf-8"))
+    tr = (work / "translations" / "b_001.json").read_text(encoding="utf-8")
+    entries = [("Chapter one: the courtyard", "קנד"), ("Chapter two: the gates", "155"), ("Chapter three", "קנו"),
+               ("A chapter on a page that is not here", "300")]
+    for n in range(2, 6):
+        stem = f"b_{n:03d}"
+        Image.open(work / "pages" / "b_001.png").save(work / "pages" / f"{stem}.png")
+        page = json.loads(json.dumps(lay))
+        page["image"] = f"{stem}.png"
+        page["page_numbers"] = [{"side": "", "number": 151 + n, "label": ["קנג", "קנד", "קנה", "קנו"][n - 2], "how": "read"}]
+        page["paragraphs"][0]["heading"] = n in (3, 5)
+        if n == 4:
+            page["segments"][1]["lines"][0]["known"] = "Song of Songs 1:2"
+            page["segments"][1]["lines"][-1]["known"] = "I Samuel 3:4"
+        (work / "layout" / f"{stem}.json").write_text(json.dumps(page, ensure_ascii=False), encoding="utf-8")
+        (work / "translations" / f"{stem}.json").write_text(tr, encoding="utf-8")
+    seg = lay["segments"][1]
+    lay["segments"] += [{"id": f"x{k}", "kind": "text", "bbox": seg["bbox"], "lines": [], "text": t, "role": "index",
+                         "page_ref": ref} for k, (t, ref) in enumerate(entries)]
+    (work / "layout" / "b_001.json").write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    return work
+
+
+def test_contents_printed_pages_and_source_links(work, tmp_path):
+    site = tmp_path / "site"
+    said = []
+    website.export_site([_book(_contents_work(work))], site, log=said.append)
+    d = site / "books" / "test-book"
+    book = _data(d / "book.js", "PT.book")
+    assert "printed" not in book["pages"][0]
+    assert [(p["printed"], p["nums"]) for p in book["pages"][1:]] == [(["קנג"], [153]), (["קנד"], [154]),
+                                                                    (["קנה"], [155]), (["קנו"], [156])]
+    # the book's own contents: each entry leads to the page with that printed number; the one that is not here is left out
+    assert book["toc_kind"] == "index"
+    assert [(e["t"], e["i"], e["p"]) for e in book["toc"]] == [
+        ("Chapter one: the courtyard", 2, "קנד"), ("Chapter two: the gates", 3, "קנה"), ("Chapter three", 4, "קנו")]
+    assert any("contents: 3 entries" in s for s in said)
+    page = _data(d / "pages" / "b_004.js", "PT.page")
+    assert page["paras"][0]["refs"] == ["Song of Songs 1:2", "I Samuel 3:4"]
+    assert "refs" not in _data(d / "pages" / "b_002.js", "PT.page")["paras"][0]
+    reader = (d / "index.html").read_text(encoding="utf-8")
+    assert 'id="toc"' in reader
+
+
+def test_contents_from_headings_when_the_book_has_none(work, tmp_path):
+    w = _contents_work(work)
+    lay = json.loads((w / "layout" / "b_001.json").read_text(encoding="utf-8"))
+    lay["segments"] = [s for s in lay["segments"] if s.get("role") != "index"]
+    (w / "layout" / "b_001.json").write_text(json.dumps(lay), encoding="utf-8")
+    site = tmp_path / "site"
+    website.export_site([_book(w)], site, log=lambda *_: None)
+    book = _data(site / "books" / "test-book" / "book.js", "PT.book")
+    assert book["toc_kind"] == "headings" and [(e["i"], e["p"]) for e in book["toc"]] == [(2, "קנד"), (4, "קנו")]
+    assert book["toc"][0]["t"].startswith("The Temple") and book["toc"][0]["tr"].startswith("חצר המקדש")
+
+
+def test_page_value_and_merged_refs():
+    assert [website.page_value(x) for x in ("קנד", "154", 12, "ט״ו", "קנ'", "abc", "", None)] == \
+        [154.0, 154.0, 12.0, 15.0, 150.0, None, None, None]
+    assert website.merge_refs(["Genesis 12:3", "Genesis 12:4", "Genesis 12:4", "Genesis 12:6", "Exodus 1:1",
+                               "Onkelos Genesis 1:1"]) == ["Genesis 12:3-4", "Genesis 12:6", "Exodus 1:1",
+                                                          "Onkelos Genesis 1:1"]
+
+
+def test_reader_script_parses_and_builds_source_links():
+    import shutil
+    import subprocess
+
+    import pytest
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    from importlib import resources
+    js = resources.files("preserved_translations").joinpath("web", "reader.js")
+    assert subprocess.run([node, "--check", str(js)], capture_output=True, text=True).returncode == 0
+    src = website._asset("reader.js")
+    part = src[src.index("// --- source links (begin)"):src.index("// --- source links (end)")]
+    code = part + ';console.log(JSON.stringify(["Genesis 12:3","Song of Songs 1:2-4","I Samuel 3:4","Onkelos Genesis 1:1"].map(sefariaUrl)))'
+    r = subprocess.run([node, "-e", code], capture_output=True, text=True, encoding="utf-8")
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == ["https://www.sefaria.org/Genesis.12.3", "https://www.sefaria.org/Song_of_Songs.1.2-4",
+                                    "https://www.sefaria.org/I_Samuel.3.4", "https://www.sefaria.org/Onkelos_Genesis.1.1"]
