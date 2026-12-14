@@ -28,6 +28,7 @@ def test_chain_settles_spot_and_keeps_suggestions(tmp_path, package, monkeypatch
     monkeypatch.setattr(spots, "read_engine",
                         lambda crop, heb: calls.append("engine") or ["The priests entered from"])
     r = spots.resolve(b, ["dicta", "google", "engine", "ai"])      # AI not turned on: not tried
+    assert r.pop("words")["left"] == 0                              # the single words, after the spots
     assert r == {"settled": 1, "left": 0, "by": {"engine": 1}} and calls == ["dicta", "google", "engine"]
     seg = json.loads((b.work / "layout" / "p001.json").read_text())["segments"][-1]
     assert seg["text"] == "The priests entered from" and seg["fixed_by"].startswith("auto")

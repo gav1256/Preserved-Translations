@@ -416,35 +416,20 @@ def spot_prompt(src: str) -> str:
             f"cannot read it with confidence, reply only {UNREADABLE}.")
 
 
-def read_spots_with_ai(book: Book, backend: str, **kw) -> dict:
+def read_spots_with_ai(book: Book, backend: str, chain: tuple = ("engine",), **kw) -> dict:
     """Opt-in: an AI model reads each unclear spot (only its crop is sent).
-    Its readings go into the layout; spots it cannot read stay for the
-    person. Returns {"read": n, "left": n}."""
-    from sefer_ocr import rescan
-    from .providers.llm import LLM
-    rep = rescan_report(book)
-    spots = [e for e in rep.get("rescan", []) if e["action"] == "unclear" and e.get("crop")]
-    if not spots:
-        return {"read": 0, "left": 0}
-    llm = LLM(backend, model=kw.get("model") or None, api_key=kw.get("api_key"), base_url=kw.get("base_url"))
-    src, _ = languages(book)
-    n = 0
-    for e in spots:
-        crop = book.work / e["crop"]
-        if not crop.exists():
-            continue
-        try:
-            text = llm.read_image(crop.read_bytes(), spot_prompt(src))
-        except Exception as err:  # noqa: BLE001 - one spot failing must not stop the rest
-            print(f"AI could not read the spot on image {e['where']['image']}: {err}", flush=True)
-            continue
-        if text and UNREADABLE not in text:
-            set_spot_text(book, e["where"]["key"], e["seg"], text, "ai")
-            print(f"AI read the spot on image {e['where']['image']}: {text[:80]}", flush=True)
-            n += 1
-    rep = check_pages(book, quiet=True)
-    left = sum(1 for e in rep["rescan"] if e["action"] == "unclear")
-    return {"read": n, "left": left}
+    Its reading goes through the same judge as every other reader's
+    (spots.judge): it is put into the layout only where a reader that only
+    reads (CHAIN: by default our own OCR close up, on this computer) bears
+    out each word of it; otherwise it is kept as a suggestion for the
+    person, who is still asked. Returns {"read": spots settled, "left": n,
+    "suggested": spots left that have a suggestion}."""
+    from . import spots
+    r = spots.resolve_spots(book, [*chain, "ai"], ai=backend, **kw)
+    sugg = spots.load_suggestions(book.work)
+    left = [e for e in rescan_report(book).get("rescan", []) if e["action"] == "unclear"]
+    return {"read": r["settled"], "left": r["left"],
+            "suggested": sum(1 for e in left if sugg.get(item_id(e) + ":" + e["seg"]))}
 
 
 def read_initials_with_ai(book: Book, backend: str, **kw) -> dict:
@@ -659,20 +644,22 @@ def _word_now(book: Book, entry: dict) -> str | None:
         return None
 
 
-def fix_word(book: Book, entry: dict, text: str, how: str = "typed") -> bool:
+def fix_word(book: Book, entry: dict, text: str, how: str = "typed", recheck: bool = True) -> bool:
     """The person typed ONE unclear word as printed (how='typed'), or said it
     is right as read (text = what OCR read, how='right as read'). Only that
     word of the line changes (sefer_ocr.rescan.set_word); the page is
     translated again. Noted in work/rescan/history.jsonl, so restore_fixes
     puts it back when the page is read again. False when the page was read
-    again since and the word is no longer there (the list is then made anew)."""
+    again since and the word is no longer there (the list is then made anew;
+    recheck=False: by the caller, after all its words)."""
     from sefer_ocr import rescan
     key = entry["where"]["key"]
     text = " ".join((text or "").split())
     if not text:
         return False
     if _word_now(book, entry) != entry.get("ocr"):
-        check_pages(book, quiet=True)
+        if recheck:
+            check_pages(book, quiet=True)
         return False
     # a word that is right as read changes no text: the page keeps its translation
     keep = [(f, f.read_bytes()) for f in (book.work / "translations" / f"{key}.json", book.work / "out" / f"{key}.jpg")
@@ -693,7 +680,8 @@ def fix_word(book: Book, entry: dict, text: str, how: str = "typed") -> bool:
     with hp.open("a", encoding="utf-8") as f:
         f.write(json.dumps(note, ensure_ascii=False) + "\n")
     if len(text.split()) != 1:
-        check_pages(book, quiet=True)      # the line has more words now: the other words' places moved
+        if recheck:
+            check_pages(book, quiet=True)  # the line has more words now: the other words' places moved
         return True
     # one word for one word: take it off the list without checking the whole book again
     rp = book.work / "rescan.json"
@@ -706,6 +694,39 @@ def fix_word(book: Book, entry: dict, text: str, how: str = "typed") -> bool:
     except (OSError, ValueError, KeyError):
         check_pages(book, quiet=True)
     return True
+
+
+SAME_CONF = 15      # "read the same way": the confidences lie within this of each other
+
+
+def same_words(book: Book, entry: dict, report: dict | None = None) -> list[dict]:
+    """The other unclear words of the book that OCR read letter for letter
+    as it read this one and about as surely (within SAME_CONF points): the
+    same word in the same type is misread the same way each time, so one
+    answer can settle them all. All of the book's, not only the rows shown."""
+    ocr, c = entry.get("ocr") or "", entry.get("conf")
+    if len(ocr) < 2:
+        return []
+    me = item_id(entry)
+    return [e for e in unclear_words(book, report, limit=None)
+            if e["ocr"] == ocr and item_id(e) != me
+            and (c is None or e["conf"] is None or abs(e["conf"] - c) <= SAME_CONF)]
+
+
+def fix_words_like(book: Book, entry: dict, text: str, how: str, also: list[dict]) -> tuple[bool, int]:
+    """fix_word for ENTRY and, with the same text, for the words in ALSO
+    (same_words of ENTRY); those are noted as "typed, as on p012". Returns
+    (was ENTRY's word set, how many of ALSO took the text)."""
+    ok, n, me = False, 0, item_id(entry)
+    # from the end of each line backwards, so a text of two words moves no word still to do
+    for e in sorted([entry, *also], key=lambda e: (e["where"]["key"], e["seg"], e["line"], -e["word"])):
+        if item_id(e) == me:
+            ok = fix_word(book, e, text, how, recheck=False)
+        else:
+            n += fix_word(book, e, text, f"{how}, as on {entry['where']['key']}", recheck=False)
+    if len(text.split()) != 1 or not ok or n < len(also):
+        check_pages(book, quiet=True)
+    return ok, n
 
 
 def _restore_words(book: Book, notes: list[dict]) -> int:

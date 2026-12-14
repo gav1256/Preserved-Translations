@@ -138,10 +138,12 @@ class Settings:
     @property
     def spot_chain(self) -> list[str]:
         """The readers tried on an unclear spot, in order: 'dicta', 'google',
-        'engine' and (when turned on) 'ai'. Default: Dicta, Google, our OCR."""
+        'engine' and (when turned on) 'ai'. Default: Dicta, Google, our OCR.
+        'heocr' (the second line reader, on this computer) is for single
+        unclear words only, where it is always tried first."""
         first = self.data.get("spot_first", "dicta")
         off = set(self.data.get("spot_off") or [])
-        order = ["dicta", "google", "engine", "ai"]
+        order = ["dicta", "heocr", "google", "engine", "ai"]
         if first in order:
             order.remove(first)
             order.insert(0, first)

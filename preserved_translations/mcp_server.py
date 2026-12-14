@@ -303,9 +303,11 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
     def unclear_spots(book_id: str) -> str:
         """Places the OCR could not read with confidence. "spots": whole
         boxes (page key, spot id, what OCR read, other readers' suggestions).
-        "words": single words (page key, spot, line, word, what OCR read, and
-        the line around it with the word in [[ ]]). Text only. Ask the person
-        what is printed there, then call set_spot_text or fix_unclear_word."""
+        "words": single words (page key, spot, line, word, what OCR read, the
+        line around it with the word in [[ ]], other readers' suggestions,
+        and "same": how many more unclear words OCR read just so). Text only.
+        Ask the person what is printed there, then call set_spot_text or
+        fix_unclear_word."""
         from . import spots
         b = lib.get(book_id)
         rep = jobs.rescan_report(b)
@@ -322,15 +324,20 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         n = jobs.word_count(b, rep)
         ws = [{"page_key": e["where"]["key"], "spot": e["seg"], "line": e["line"], "word": e["word"],
                "printed_page": e["where"].get("printed"), "file": e["where"].get("file"),
-               "ocr_read": e["ocr"], "in_line": jobs.word_context(b, e)} for e in words]
+               "ocr_read": e["ocr"], "in_line": jobs.word_context(b, e),
+               "suggestions": [{"text": x["text"], "by": x["by"]} for x in spots.word_suggestions(b, e)],
+               "same": len(jobs.same_words(b, e, rep))} for e in words]
         return json.dumps({"spots": out, "words": ws}, ensure_ascii=False, indent=1) + more + \
             (f"\n({n - len(ws)} more words; the least sure are listed)" if n > len(ws) else "")
 
     @server.tool()
-    def fix_unclear_word(book_id: str, page_key: str, spot: str, line: int, word: int, text: str) -> str:
+    def fix_unclear_word(book_id: str, page_key: str, spot: str, line: int, word: int, text: str,
+                         also_same: bool = False) -> str:
         """Set ONE unclear word (from unclear_spots "words") to what the
         person says is printed (never your own guess). The same text as
-        ocr_read means "it is right as read". Only that word changes."""
+        ocr_read means "it is right as read". Only that word changes.
+        also_same: the person agreed to give the same answer to the other
+        unclear words OCR read just the same way (the word's "same")."""
         b = lib.get(book_id)
         e = next((e for e in jobs.unclear_words(b, limit=None) if e["where"]["key"] == page_key
                   and e["seg"] == spot and e["line"] == line and e["word"] == word), None)
@@ -340,9 +347,15 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         if not text or len(text) > 60:
             return "Not saved: give the one word printed there."
         same = text == e["ocr"]
-        if not quiet(jobs.fix_word, b, e, text, "right as read (chat)" if same else "typed (chat)"):
+        like = jobs.same_words(b, e)
+        ok, n = quiet(jobs.fix_words_like, b, e, text, "right as read (chat)" if same else "typed (chat)",
+                      like if also_same else [])
+        if not ok:
             return "Not saved: the page was read again since. See unclear_spots."
-        return "Kept as read." if same else "Saved. The page will be translated again."
+        more = (f" And {n} more like it." if n else
+                f" OCR read {len(like)} more unclear words just the same way: ask the person whether they get "
+                "the same answer, then call again for one of them with also_same true." if like else "")
+        return ("Kept as read." if same else "Saved. The page will be translated again.") + more
 
     @server.tool()
     def set_spot_text(book_id: str, page_key: str, spot: str, text: str) -> str:

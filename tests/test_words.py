@@ -198,3 +198,191 @@ def test_book_overview_in_one_call(tmp_path, package):
     if new is not None:
         o = jobs.book_overview(new)
         assert o["read"] == 0 and o["next"] == "read the pages" and "unclear_words" not in o
+
+
+# --- words through the reader chain before the person is asked (spots.resolve_words) ----
+def test_judge_word():
+    from preserved_translations import spots
+    lex = {"שהוא": 50, "שמחה": 80, "ברא": 40, "במחולות": 9}
+    J = lambda ocr, rs: spots.judge_word(ocr, rs, lex, {})  # noqa: E731
+    # a reader that is not Tesseract read the same letters: right as read (a known word; or it is sure)
+    assert J("שמחה", [("heocr", "שמחה", False)]) == ("שמחה", "heocr")
+    assert J("בחושבניה", [("heocr", "בחושבניה", True)]) == ("בחושבניה", "heocr")
+    # not a known word and the reader is not sure: one more reader has to read it so
+    assert J("בחושבניה", [("heocr", "בחושבניה", False)]) is None
+    assert J("בחושבניה", [("heocr", "בחושבניה", False), ("engine", "בחושבניה", False)]) == ("בחושבניה", "heocr")
+    # our own OCR again, or an AI model, is never the first reader
+    assert J("שמחה", [("engine", "שמחה", False), ("ai", "שמחה", False)]) is None
+    # changed only to a word the list knows, in place of one it does not know, by a sure reader or two
+    assert J("שתוא", [("heocr", "שהוא", True)]) == ("שהוא", "heocr")
+    assert J("שתוא", [("heocr", "שהוא", False)]) is None
+    assert J("במתולות", [("heocr", "במחולות", False), ("engine", "במחולות", False)]) == ("במחולות", "heocr")
+    assert J("בתושבניה,", [("heocr", "בחושבניה,", True)]) is None          # the list knows neither
+    assert J("ברא", [("heocr", "שהוא", True)]) is None                      # both are words: the person
+    # an AI model's own word is never written; it counts where a reader read the same letters
+    assert J("שתוא", [("ai", "שהוא", False)]) is None
+    assert J("שתוא", [("heocr", "שהוא", False), ("ai", "שהוא", False)]) == ("שהוא", "heocr")
+    assert J("שתוא", [("heocr", "שתוא", False), ("ai", "שהוא", False)]) is None
+    # the same letters: OCR's points stay; a sure reader's quote marks are taken
+    assert J("וְהַהִכָּנְעוּת", [("heocr", "וְההִכָּנעוּת", True)]) == ("וְהַהִכָּנְעוּת", "heocr")
+    assert J('"שמח', [("heocr", "'שמח", True)]) == ("'שמח", "heocr")
+    assert J("וברש־י).", [("heocr", "וברש״י).", True)]) == ('וברש"י).', "heocr")
+    assert J("לזיווג", [("heocr", "ל'זיווג", False), ("engine", "לזיווג", False)]) == ("לזיווג", "heocr")
+    # two words for one: only ever a suggestion
+    assert J("(דבריםז,", [("heocr", "(דברים ז,", True)]) is None
+
+
+def test_word_at_lays_a_reading_beside_the_line():
+    from preserved_translations import spots
+    line = "אם השמחה\" הולכת בדרך".split()
+    assert spots.word_in("אם ה״שמחה״ הולכת בדרך".split(), line, 1) == "ה״שמחה״"
+    assert spots.word_in("אם השמהה הולכת בדרך".split(), line, 1) == "השמהה"          # held by both neighbours
+    assert spots.word_in("אם הש מחה הולכת בדרך".split(), line, 1) is None             # split in two
+    assert spots.split_at("אם הש מחה הולכת בדרך".split(), line, 1) == "הש מחה"
+    assert spots.word_in("כל זה אחר לגמרי".split(), line, 1) is None                  # another line altogether
+    assert spots.word_in("שמחה".split(), ["שמחה"], 0) == "שמחה"
+
+
+def _fake_readers(monkeypatch, says):
+    """says: {reader: {what OCR read: (its word, sure)}}"""
+    from preserved_translations import spots
+    asked = []
+
+    def read(self, who, e):
+        asked.append((who, e["ocr"]))
+        got = says.get(who, {}).get(e["ocr"])
+        return [(who, got[0], got[1])] if got else []
+    monkeypatch.setattr(spots._WordReaders, "read", read)
+    return asked
+
+
+def test_readers_settle_words_before_the_person_is_asked(tmp_path, package, monkeypatch):
+    from preserved_translations import spots
+    b = _book_with_words(tmp_path, package, bad=((1, 0, "Tbe", 5), (3, 2, "enlered", 9), (5, 4, "tbe", 12),
+                                                 (6, 1, "priests", 18)))
+    jobs.check_pages(b, quiet=True)
+    assert jobs.word_count(b) == 4
+    asked = _fake_readers(monkeypatch, {
+        "heocr": {"enlered": ("entered", True), "priests": ("priests", False), "tbe": ("the", False)},
+        "engine": {"tbe": ("tke", False)},
+        "ai": {"Tbe": ("The", False), "tbe": ("the", False)}})
+    r = spots.resolve(b, ["heocr", "dicta", "engine"])          # no AI model turned on
+    assert r["settled"] == 0 and r["words"] == {"settled": 2, "changed": 1, "left": 2, "by": {"heocr": 2}}
+    assert _seg(b, "s3")["text"] == LINE and _seg(b, "s3")["lines"][0]["word_fixes"][0]["by"] == "auto: second reader"
+    assert _seg(b, "s6")["lines"][0]["word_fixes"][0]["was"] == "priests"       # right as read
+    assert not (b.work / "translations" / "p001.json").exists()
+    assert ("ai", "Tbe") not in asked and ("heocr", "Tbe") in asked
+    left = jobs.unclear_words(b)
+    assert [w["ocr"] for w in left] == ["Tbe", "tbe"]
+    assert spots.word_suggestions(b, left[0]) == []
+    assert [(s["text"], s["by"]) for s in spots.word_suggestions(b, left[1])] == \
+        [("the", "second reader"), ("tke", "our OCR, close up")]
+    assert jobs.check_pages(b, quiet=True)["unclear_words"].__len__() == 2      # a full check agrees
+    # with an AI model: its word counts where a reader read the same; alone it is a suggestion
+    r = spots.resolve_words(b, ["heocr", "engine", "ai"], ai="anthropic")
+    assert r["settled"] == 1 and r["left"] == 1 and "tbe" not in _seg(b, "s5")["text"]
+    left = jobs.unclear_words(b)
+    assert [w["ocr"] for w in left] == ["Tbe"] and _seg(b, "s1")["text"].startswith("Tbe ")
+    assert [(s["text"], s["by"]) for s in spots.word_suggestions(b, left[0])] == [("The", "AI model")]
+
+
+def test_real_word_readers_cut_the_word_with_its_neighbours(tmp_path, package, monkeypatch):
+    """The crop a web reader or our OCR gets: the word and two words each
+    side, nothing else of the page; its word is found among them."""
+    from preserved_translations import spots
+    b = _book_with_words(tmp_path, package)
+    jobs.check_pages(b, quiet=True)
+    w = jobs.unclear_words(b)[0]
+    seen = {}
+
+    def engine(crop, heb):
+        with Image.open(crop) as im:
+            seen["size"] = im.size
+        return ["The priests entered from the", "priests enlered from"]
+    monkeypatch.setattr(spots, "read_engine", engine)
+    rd = spots._WordReaders(b, False, "", {})
+    try:
+        f, ctx, k = rd.crop(w)
+        assert ctx == ["The", "priests", "enlered", "from", "the"] and k == 2
+        assert rd.read("engine", w) == [("engine", "entered", False), ("engine", "enlered", False)]
+        assert rd.read("heocr", w) == []                       # a book in Latin letters: not for the Hebrew reader
+    finally:
+        rd.close()
+    assert seen["size"][0] < 600 and seen["size"][1] < 80
+
+
+# --- "Fix 4 more like this" ------------------------------------------------------------
+def test_same_words_get_the_same_answer(tmp_path, package):
+    b = _book_with_words(tmp_path, package, bad=((1, 4, "tbe", 2), (3, 2, "enlered", 9), (4, 4, "tbe", 10),
+                                                 (5, 4, "tbe", 15), (7, 4, "tbe", 19)))
+    jobs.check_pages(b, quiet=True)
+    ws = jobs.unclear_words(b)
+    first = next(w for w in ws if w["ocr"] == "tbe")
+    same = jobs.same_words(b, first)
+    assert [(w["seg"], w["conf"]) for w in same] == [("s4", 10), ("s5", 15)]    # s7 was read far more surely
+    assert jobs.same_words(b, next(w for w in ws if w["ocr"] == "enlered")) == []
+    assert jobs.fix_words_like(b, first, "the", "typed", same) == (True, 2)
+    for sid in ("s1", "s4", "s5"):
+        assert _seg(b, sid)["text"] == LINE
+    assert _seg(b, "s4")["lines"][0]["word_fixes"][0]["by"] == "typed, as on p001"
+    assert [w["ocr"] for w in jobs.unclear_words(b)] == ["enlered", "tbe"]
+    assert len(jobs.check_pages(b, quiet=True)["unclear_words"]) == 2
+
+
+def test_window_offers_the_same_fix_for_words_read_alike(tmp_path, package, monkeypatch):
+    import pytest
+    pytest.importorskip("PySide6")
+    try:
+        from PySide6.QtWidgets import QApplication, QInputDialog
+    except ImportError as e:  # no GL libraries on this machine
+        pytest.skip(str(e))
+    from preserved_translations import spots
+    from preserved_translations.desktop import app as A, settings as S
+    _ = QApplication.instance() or QApplication([])
+    b = _book_with_words(tmp_path, package, bad=((1, 4, "tbe", 12), (4, 4, "tbe", 18), (5, 4, "tbe", 15)))
+    jobs.check_pages(b, quiet=True)
+    w0 = jobs.unclear_words(b)[0]
+    sp = spots.load_suggestions(b.work)
+    sp[jobs.item_id(w0)] = [{"text": "the", "by": "second reader", "ocr": "tbe"}]
+    spots.suggestions_path(b.work).write_text(json.dumps(sp))
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (conf / "settings.json").write_text(json.dumps({"library": str(tmp_path / "lib"), "backend": "openai"}))
+    monkeypatch.setattr(S, "config_dir", lambda: conf)
+    monkeypatch.setattr(S.Settings, "api_key", staticmethod(lambda name: ""))
+    w = A.Main()
+    try:
+        w.list.setCurrentRow(0)
+        row = [r["action"] for r in w._rows].index("word")
+        assert "Other readers suggest: “the”" in w.rescan_table.item(row, 3).text()
+        w.rescan_table.selectRow(row)
+        assert not w.b_ai.isHidden()
+        asked = []
+        items = []
+        monkeypatch.setattr(QInputDialog, "getItem", lambda *a, **k: (items.append(a[3]) or "the", True))
+        monkeypatch.setattr(A.Main, "_ask_same", lambda self, e, text, n: asked.append((text, n)) or True)
+        w.spot_type()
+        assert items == [["tbe", "the"]] and asked == [("the", 2)]
+        assert not [r for r in w._rows if r["action"] == "word"]
+        for sid in ("s1", "s4", "s5"):
+            assert _seg(b, sid)["text"] == LINE
+    finally:
+        w.vflat_timer.stop()
+        w.close()
+
+
+def test_chat_tools_fix_words_read_alike(tmp_path, package):
+    import pytest
+    pytest.importorskip("mcp")
+    from preserved_translations import mcp_server
+    from .test_mcp_tools import caller
+    b = _book_with_words(tmp_path, package, bad=((1, 4, "tbe", 12), (4, 4, "tbe", 18)))
+    jobs.check_pages(b, quiet=True)
+    call = caller(mcp_server.build(Library(tmp_path / "lib")))
+    w = json.loads(call("unclear_spots", book_id=b.id))["words"][0]
+    assert w["same"] == 1 and w["suggestions"] == []
+    args = {k: w[k] for k in ("page_key", "spot", "line", "word")}
+    said = call("fix_unclear_word", book_id=b.id, text="the", **args)
+    assert said.startswith("Saved") and "1 more" in said and "also_same" in said
+    w = json.loads(call("unclear_spots", book_id=b.id))["words"][0]
+    assert w["same"] == 0
