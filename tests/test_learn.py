@@ -213,3 +213,29 @@ def test_learn_window_find(work):
     w.find_text("zzz")
     assert w.found.count() == 0 and "not in the book" in w.found_lbl.text()
     w.close()
+
+
+def _find_vectors():
+    import json
+    from pathlib import Path
+    return json.loads((Path(__file__).parent / "find_vectors.json").read_text(encoding="utf-8"))
+
+
+def test_find_vectors():
+    """Abbreviations however their marks are typed, vowel points, maqaf,
+    final letters: the cases shared with the website's matcher."""
+    for v in _find_vectors():
+        assert [list(h) for h in learn.match_words(v["words"], v["query"])] == v["hits"], v["name"]
+
+
+def test_find_vectors_website_matcher():
+    """web/reader.js keeps its own copy of the matcher: the same cases."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    r = subprocess.run([node, str(Path(__file__).parent / "find_vectors.js")], capture_output=True, text=True,
+                       encoding="utf-8")
+    assert r.returncode == 0, r.stdout + r.stderr

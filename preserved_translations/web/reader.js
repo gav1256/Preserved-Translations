@@ -77,25 +77,44 @@
     var he = (t.match(/[֐-׿]/g) || []).length, la = (t.match(/[A-Za-z]/g) || []).length;
     return he > la;
   }
-  // as learn.match_words: a word matches inside a word (Hebrew prefixes); a
-  // phrase matches whole words, its first word may carry a prefix, its last a suffix
+  // --- find matcher (begin): the same rules as learn.find_norm / learn.match_words;
+  // tests/find_vectors.json is run against both
+  // no vowel points or cantillation, no quote marks (geresh, gershayim, " and '),
+  // other punctuation (the maqaf too) as a space, lower case, plain final letters
+  var FINALS = { "\u05da": "\u05db", "\u05dd": "\u05de", "\u05df": "\u05e0", "\u05e3": "\u05e4", "\u05e5": "\u05e6" };
+  function findNorm(s) {
+    s = (s || "").normalize("NFD").replace(/\u05be/g, " ").replace(/[\u0591-\u05c7]/g, "").replace(/\p{M}/gu, "");
+    s = s.replace(/["'`\u00b4\u05f3\u05f4\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u2032\u2033]/g, "");
+    s = s.replace(/[^\p{L}\p{N}]+/gu, " ").trim().toLowerCase();
+    return s.replace(/[\u05da\u05dd\u05df\u05e3\u05e5]/g, function (c) { return FINALS[c]; });
+  }
+  // a word matches inside a word (Hebrew prefixes); a phrase matches whole words,
+  // its first word may carry a prefix, its last a suffix; words joined by a maqaf
+  // or hyphen are separate words of a phrase
   function matchWords(words, query) {
-    var q = norm(query).split(" ").filter(Boolean), out = [];
+    var q = findNorm(query).split(" ").filter(Boolean), out = [];
     if (!q.length) return out;
-    var toks = [];
-    words.forEach(function (w, i) { var t = norm(w).replace(/ /g, ""); if (t) toks.push([i, t]); });
+    var whole = [], parts = [];
+    words.forEach(function (w, i) {
+      var ps = findNorm(w).split(" ").filter(Boolean);
+      if (!ps.length) return;
+      whole.push([i, ps.join("")]);
+      ps.forEach(function (t) { parts.push([i, t]); });
+    });
     if (q.length === 1) {
-      toks.forEach(function (t) { if (t[1].indexOf(q[0]) >= 0) out.push([t[0], t[0]]); });
+      whole.forEach(function (t) { if (t[1].indexOf(q[0]) >= 0) out.push([t[0], t[0]]); });
       return out;
     }
-    for (var k = 0; k + q.length <= toks.length; k++) {
-      var win = toks.slice(k, k + q.length).map(function (t) { return t[1]; }), ok = true;
+    for (var k = 0; k + q.length <= parts.length; k++) {
+      var win = parts.slice(k, k + q.length).map(function (t) { return t[1]; }), ok = true;
       if (!(win[0].endsWith(q[0]) && win[win.length - 1].startsWith(q[q.length - 1]))) continue;
       for (var j = 1; j < q.length - 1; j++) if (win[j] !== q[j]) { ok = false; break; }
-      if (ok) out.push([toks[k][0], toks[k + q.length - 1][0]]);
+      var a = parts[k][0], b = parts[k + q.length - 1][0];
+      if (ok && !out.some(function (h) { return h[0] === a && h[1] === b; })) out.push([a, b]);
     }
     return out;
   }
+  // --- find matcher (end)
   function glossaryHits(text, limit) { // as LearnBook.glossary_hits
     var t = norm(text), hits = [], seen = {};
     if (!t) return hits;
