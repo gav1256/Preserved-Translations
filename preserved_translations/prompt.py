@@ -40,16 +40,38 @@ Rules:
 2. Keep every paragraph id you were given (except "keep" ones), in order. An id
    whose text is only OCR noise gets "".
 3. Commentary columns (e.g. Rashi and Tosafot beside the Talmud, margin notes,
-   footnotes) are separate texts: translate each in its own stream; a
-   commentary's lead words (dibbur hamatchil) quote the main text and are
-   translated the same way as there, in **bold**.
+   footnotes) are separate texts: translate each in its own stream. A comment
+   that opens with the words it comments on (lead words, dibbur hamatchil) has
+   those words TRANSLATED, in **bold**, closed with a full stop, the same way
+   the main text translates them, and then the comment: "**In the beginning.**
+   Rabbi Yitzchak said ...". This holds also when the main text is not on the
+   page (a commentary printed alone), for every comment of the page alike;
+   lead words are never left in {src} letters and never only transliterated.
 4. Keep numbering, verse and chapter numbers, figure numbers, page numbers and
-   references; write source references in the {tgt} book convention.
+   references; write source references in the {tgt} book convention. Give
+   the references the book gives, where it gives them, and only as exactly as
+   it gives them: never supply from memory a book, chapter, verse or page the
+   source does not print (a quoted verse with no reference stays without one;
+   a reference to a chapter stays a chapter, with no verse added), unless
+   "book.conventions" says added references go in [square brackets].
 5. Markup: **bold** for bold lead words and headings; separate paragraphs
    inside one id with a newline. Footnote markers stay as superscript digits.
 6. Names of people, places, books and technical terms: use the glossary; when a
    term is new and will recur, choose one rendering and report it in "terms".
-7. Write natural, scholarly {tgt} as used in works of this kind.{extra}
+7. A verse or saying quoted as the proof or basis of an interpretation
+   (midrash, derashah, a gematria or a play on a word) is translated the way
+   the passage itself reads it, with the word sense and syntax its argument
+   uses, so that the proof still proves in {tgt}; where that differs from the
+   verse's usual sense, the usual sense may follow once, briefly, in [square
+   brackets]. A verse quoted for its plain meaning keeps its usual rendering.
+   Do not add or change a subject, possessive or referent the source does not
+   state: where "he" could be read as the wrong person, repeat the name.
+8. "book.conventions", when present, are this book's fixed choices (how the
+   Divine name is written, names of people in their Hebrew or English form,
+   Torah terms kept or translated, pronunciation, added references). Follow
+   them in every paragraph, inside quoted verses too, so that every part of
+   the book reads the same; a glossary entry or "book.house_rules" still wins.
+9. Write natural, scholarly {tgt} as used in works of this kind.{extra}
 
 Answer with ONLY a JSON object:
 {{"translations": {{"<paragraph id>": "<translation>", ...}},
@@ -59,19 +81,89 @@ Answer with ONLY a JSON object:
 
 EXTRA = {
     "Hebrew": """
-8. Text already in Hebrew (pesukim, quotations) is copied exactly, with its
+10. Text already in Hebrew (pesukim, quotations) is copied exactly, with its
    vowel points. Sources in Hebrew style: Middoth 2:3 -> מידות ב, ג ;
    Ezekiel 43:10 -> יחזקאל מג, י. Transliterated Hebrew terms (chayl, soreg,
    Rambam) are written in Hebrew (חֵיל, סורג, רמב"ם). English book titles stay in
    English.""",
     "English": """
-8. Transliterate Hebrew and Aramaic terms that have no good English word in the
-   style the glossary uses (default: modern Sephardi pronunciation, e.g. Shabbat,
-   mitzvah, Gemara), with a short English gloss the first time when helpful.
-   Divine names follow the book's own reverence (Hashem, G-d) as given in
-   "book.style". Biblical and Talmudic quotations are translated; source
-   references as Genesis 1:1, Sukkah 2b.""",
+10. Transliterate Hebrew and Aramaic terms that have no good English word in
+   the style the glossary uses (default: modern Sephardi pronunciation, e.g.
+   Shabbat, mitzvah, Gemara, unless "book.conventions" says otherwise), with a
+   short English gloss the first time when helpful. Divine names and the
+   names of people follow "book.conventions"; when the book has none, write
+   them the way the "before" paragraphs and the glossary do. Biblical and
+   Talmudic quotations are translated; source references as Genesis 1:1,
+   Sukkah 2b (book names in the form "book.conventions" gives for names).""",
 }
+
+# ---------------------------------------------------------------- a book's conventions
+#
+# work/book.json "conventions": the choices that must be the same in every
+# request of one book, because the book is translated a few paragraphs at a
+# time. Each key takes one of the choices below, or any sentence of your own
+# (sent as written). translate.py writes the defaults into a new book's
+# book.json (Hebrew-script source into English) so they can be seen and edited.
+
+CONVENTIONS = {
+    "divine_name": {
+        "hashem": "Divine name: the four-letter Name, ה' and השם are 'Hashem'; אלהים, אלקים and אל as a name of "
+                  "the Creator are 'G-d'; הקב\"ה / הקדוש ברוך הוא is 'the Holy One, blessed be He'; never 'God', "
+                  "'the Lord' or 'LORD'.",
+        "g-d": "Divine name: the four-letter Name, ה', השם, אלהים and אלקים are all 'G-d'; הקב\"ה / הקדוש ברוך הוא "
+               "is 'the Holy One, blessed be He'; never 'God', 'Hashem' or 'the Lord'.",
+        "god": "Divine name: the four-letter Name, ה' and השם are 'the Lord'; אלהים and אלקים are 'God'; הקב\"ה / "
+               "הקדוש ברוך הוא is 'the Holy One, blessed be He'; never 'G-d' or 'Hashem'.",
+    },
+    "names": {
+        "hebrew": "Names of people, places and books of Tanach are in their Hebrew form, transliterated: Moshe, "
+                  "Yitzchak, Yaakov, Shlomo, Yerushalayim, Bereishit / Bereishis; never Moses, Isaac, Jacob, "
+                  "Solomon. Source references use the same book names.",
+        "english": "Names of people, places and books of Tanach are in their usual English form: Moses, Isaac, "
+                   "Jacob, Solomon, Jerusalem, Genesis; never Moshe, Yitzchak, Yaakov. The title is 'Rabbi' or "
+                   "'Rav' as the person is known.",
+    },
+    "terms": {
+        "hebrew": "Torah terms an English-speaking Torah reader knows stay in transliterated Hebrew, every time: "
+                  "mitzvah / mitzvot, Shabbat, teshuvah, tzaddik, kohen, tefillah, Beit HaMikdash, Olam Haba, "
+                  "yetzer hara; never 'commandment' in one place and 'mitzvah' in another.",
+        "english": "Torah terms are translated into English, every time: commandment, Sabbath, repentance, "
+                   "righteous person, priest, prayer, the Temple, the World to Come, the evil inclination; "
+                   "'Torah' stays.",
+    },
+    "pronunciation": {
+        "sephardi": "Transliteration is modern Sephardi / Israeli: Shabbat, mitzvot, Bereishit, Beit HaMikdash, "
+                    "David; ch for ח and כ.",
+        "ashkenazi": "Transliteration is Ashkenazi: Shabbos, mitzvos, Bereishis, Beis HaMikdash, Dovid; ch for "
+                     "ח and כ.",
+    },
+    "references": {
+        "as_source": "References: only those the book prints, where it prints them and no more exactly than it "
+                     "prints them; none added from memory.",
+        "add_in_brackets": "References: a quoted verse or source the book leaves without a reference may be given "
+                           "one in [square brackets], so it is seen to be added; references the book prints stay "
+                           "in their own (round) brackets.",
+    },
+}
+DEFAULT_CONVENTIONS = {"divine_name": "hashem", "names": "hebrew", "terms": "hebrew",
+                       "pronunciation": "sephardi", "references": "as_source"}
+
+
+def conventions_text(conv) -> list[str]:
+    """The sentences sent as "book.conventions" for a book's choices
+    (book.json "conventions"). A value that is not one of the choices is the
+    user's own wording and is sent as written."""
+    if not isinstance(conv, dict):
+        return [str(conv)] if conv else []
+    out = []
+    for k in [*CONVENTIONS, *(k for k in conv if k not in CONVENTIONS)]:
+        v = conv.get(k)
+        if v in (None, "", False):
+            continue
+        known = CONVENTIONS.get(k, {}).get(str(v).strip().lower())
+        out.append(known or f"{k.replace('_', ' ')}: {v}")
+    return out
+
 
 PROFILE_SYSTEM = """You are preparing to translate a scanned book from {src} into {tgt}.
 From the OCR text of its first pages (it has OCR errors), describe the book so a

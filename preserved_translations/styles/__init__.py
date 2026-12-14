@@ -32,12 +32,16 @@ class Style:
     glossary: list = field(default_factory=list)          # fixed terms for every book of this type
     first_glosses: dict = field(default_factory=dict)     # term -> gloss, given once per book
     chunk_chars: int = 6000          # source characters per request (paragraphs are never cut below this)
+    # a new book's conventions (book.json "conventions": Divine name, names, Torah terms, pronunciation,
+    # added references; prompt.CONVENTIONS). None: the type's own house style fixes them.
+    conventions: dict | None = None
 
 
 STYLES: dict[str, Style] = {s.id: s for s in [
     Style("general", "General (any language)",
           "Natural, scholarly translation in the book's own register.",
-          general.system, general.editor_system, general.audit_system),
+          general.system, general.editor_system, general.audit_system,
+          conventions=general.DEFAULT_CONVENTIONS),
     Style("shiurim", "Shiurim → fluent Torah English",
           "Shiurim, sichos and Chassidic seforim in Hebrew with Yiddish, into publishable frum English "
           "(Ashkenazi transliteration, Hashem, Torah terms kept), faithful to every nuance.",

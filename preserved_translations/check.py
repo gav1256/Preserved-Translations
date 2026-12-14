@@ -6,8 +6,10 @@ lists what still looks wrong in work/audit/flags.json for a person to see.
 
 The bands are wide on purpose: a short heading, an expanded abbreviation or
 a free rendering must pass. What is caught is a long paragraph answered in a
-line, an empty answer, a dropped number, reference or note marker, and text
-left in the source's language.
+line, an empty answer, a dropped number, reference or note marker, text left
+in the source's language, lead words left in Hebrew, a reference the source
+does not have, and a word the book's conventions rule out (God / Hashem,
+Moses / Moshe).
 """
 from __future__ import annotations
 
@@ -29,9 +31,37 @@ BANDS = {("hebrew", "other"): (0.55, 4.5), ("other", "hebrew"): (0.22, 1.8),
 HEBREW_SCRIPT = {"hebrew", "yiddish", "aramaic", "ladino", "judeo-arabic"}
 
 _NUM = re.compile(r"\d+")
-_PAREN = re.compile(r"\([^()]*\)")
-_PAREN_OUT = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
+# a bracket in the source counts as a reference only when something is written
+# in it: "( )", "(...)" and "(?)" are punctuation
+_PAREN = re.compile(r"\((?=[^()]*[^\W_])[^()]*\)")
+_OPEN = re.compile(r"[(\[]")  # brackets of the translation, nested ones too
+# note markers: a lone asterisk, superscript digits, [^3], [3], [*], [a]
 _MARK = re.compile(r"(?<!\*)\*(?!\*)|[⁰¹²³⁴-⁹]+|\[\^?[^\]\s]{1,4}\]")
+_SQUARE = re.compile(r"\[[^\[\]]*\]")
+_HEB_BRACKET = re.compile(r"(?<![א-ת])\[([א-ת]{1,3})\](?![א-ת֑-ׇ])")
+_HEB_NUMERAL = re.compile(r"^(?:ת{0,2}[ק-ש]?(?:טו|טז|[י-צ]?[א-ט]?))$")
+# a source reference as English writes one, in brackets: (Genesis 1:1), [Sukkah 2b]
+_EN_REF = re.compile(r"\([^()\[\]]*\b\d+(?::\d+|[ab]\b)[^()\[\]]*\)")
+_SRC_BRACKET = re.compile(r"[(\[{][^()\[\]{}]*[^\W_][^()\[\]{}]*[)\]}]")
+_LEAD_HEBREW = re.compile(r"^[\s*_\"'“‘(\[]*[א-ת][א-ת֑-ׇ]+")
+
+
+def _source_marks(source: str) -> int:
+    """Note markers of the source. Square brackets around Hebrew letters are
+    a marker only when they stand apart and read as a numeral ([א], [יב]):
+    "[הנה]" and the "[ה]" of "[ה]אלהים" are an editor's insertions."""
+    n = 0
+    for m in _MARK.finditer(source):
+        t = m.group(0)
+        if t[0] == "[" and re.search(r"[א-ת]", t):
+            h = _HEB_BRACKET.match(source, m.start())
+            if not (h and h.end() == m.end() and _HEB_NUMERAL.match(h.group(1).translate(_FINALS))):
+                continue
+        n += 1
+    return n
+
+
+_FINALS = str.maketrans("ךםןףץ", "כמנפצ")
 
 
 def _letters(s: str) -> tuple[int, int]:
@@ -48,9 +78,43 @@ def script_of_language(name: str | None) -> str:
     return "hebrew" if (name or "").strip().lower() in HEBREW_SCRIPT else "other"
 
 
-def check(source: str, translation: str, tgt: str = "English") -> list[str]:
+# words a book's conventions rule out (prompt.CONVENTIONS), for the choices a
+# program can check: whole words only, so "Godfrey" and "landlord" pass
+_SLIPS = {
+    ("divine_name", "hashem"): r"\bGod(?:'s)?\b|\b[Tt]he L(?:ord|ORD)\b",
+    ("divine_name", "g-d"): r"\bGod(?:'s)?\b|\bHashem\b|\b[Tt]he L(?:ord|ORD)\b",
+    ("divine_name", "god"): r"\bG-d\b|\bHashem\b",
+    ("names", "hebrew"): r"\b(?:Moses|Isaac|Jacob|Solomon|Rebecca|Rebekah|Joshua|Isaiah|Jeremiah|Ezekiel)\b",
+    ("names", "english"): r"\b(?:Moshe|Yitzchak|Yitzhak|Yaakov|Ya'akov|Shlomo|Rivkah|Yehoshua|Yeshayahu)\b",
+    ("terms", "hebrew"): r"(?<!Ten )\b[Cc]ommandments?\b|\bSabbath\b",
+    ("terms", "english"): r"\b[Mm]itzv(?:ah|ot|os)\b|\bShabb[ao][ts]\b",
+    ("pronunciation", "sephardi"): r"\b(?:Shabbos|mitzvos|Bereishis|Shemos|Dovid|Beis HaMikdash)\b",
+    ("pronunciation", "ashkenazi"): r"\b(?:Shabbat|mitzvot|Bereishit|Shemot|Beit HaMikdash)\b",
+}
+
+
+def convention_slips(translation: str, conventions) -> list[str]:
+    """Where a translation writes a word the book's conventions (book.json
+    "conventions") rule out: 'God' in a book that writes Hashem, 'Moses' in a
+    book that writes Moshe. Only the listed choices are checked; a sentence of
+    the user's own is not."""
+    if not isinstance(conventions, dict) or not translation:
+        return []
+    out = []
+    for (key, choice), pat in _SLIPS.items():
+        if str(conventions.get(key) or "").strip().lower() != choice:
+            continue
+        found = sorted(set(re.findall(pat, translation)))
+        if found:
+            out.append(f"against the book's conventions ({key.replace('_', ' ')}: {choice}): "
+                       + ", ".join(f"'{w}'" for w in found[:4]))
+    return out
+
+
+def check(source: str, translation: str, tgt: str = "English", conventions=None) -> list[str]:
     """Reasons this translation of this source looks incomplete or wrong;
-    an empty list when nothing stands out."""
+    an empty list when nothing stands out. conventions: the book's choices
+    (book.json "conventions"), checked where a program can."""
     source, translation = source or "", (translation or "").strip()
     sn, sh = _letters(source)
     tn, th = _letters(translation)
@@ -69,12 +133,24 @@ def check(source: str, translation: str, tgt: str = "English") -> list[str]:
     lost = Counter(_NUM.findall(source)) - Counter(_NUM.findall(translation))
     if lost:
         why.append("numbers in the source that are not in the translation: " + ", ".join(sorted(lost, key=int)))
-    ps, pt = len(_PAREN.findall(source)), len(_PAREN_OUT.findall(translation))
+    ps, pt = len(_PAREN.findall(source)), len(_OPEN.findall(translation))
     if ps > pt:
         why.append(f"the source has {ps} references in brackets, the translation {pt}")
-    ms, mt = len(_MARK.findall(source)), len(_MARK.findall(translation))
+    # a marker of the source may come back as any marker or short [..] of the translation
+    ms, mt = _source_marks(source), len(_MARK.findall(translation))
     if ms > mt:
         why.append(f"the source has {ms} note markers, the translation {mt}")
+    if t_script == "other" and s_script == "hebrew":
+        added = len(_EN_REF.findall(translation)) - len(_SRC_BRACKET.findall(source))
+        if added > 0 and (conventions or {}).get("references") != "add_in_brackets":
+            why.append(f"the translation gives {added} source references in brackets that the source does not "
+                       "have: give only the references the book prints")
+        elif added > 0:
+            why.append(f"{added} source references were added in (round) brackets: added references go in "
+                       "[square brackets]")
+        if _LEAD_HEBREW.match(translation):
+            why.append("the paragraph opens in Hebrew letters: lead words are translated")
+    why += convention_slips(translation, conventions)
     if translation.count("**") % 2:
         why.append("bold (**) is opened and not closed")
     if t_script == "other" and th >= 12 and th > 0.15 * tn:
