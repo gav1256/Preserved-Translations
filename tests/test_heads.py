@@ -539,6 +539,22 @@ def test_pieces_wait_for_the_twins_and_leave_what_the_person_typed(tmp_path, mon
     assert heads.twins(b) == []
 
 
+def test_a_fix_noted_for_a_piece_is_not_put_back_into_the_joined_box(tmp_path):
+    b = _pieces_book(tmp_path)
+    Image.new("RGB", (1000, 400), "white").save(b.work / "pages" / "p003.png")
+    _boxes(b, "p003", [("פניני", 420, 500), ("שכוחה", 300, 410)])
+    heads.mend(b, "p003", "h2", "שמחה", "typed, as on p001")     # a twin's answer mended the piece first
+    (w,) = heads.twins(b)
+    assert w["forms"][0]["read"] == "פניני | שמחה"
+    heads.answer_whole(b, w)
+    assert _heads_of(b, "p003") == [PN]
+    assert jobs.restore_fixes(b) == 0 and _heads_of(b, "p003") == [PN]      # not "שמחה" over the whole head
+    # read again, the page has its pieces back: the answers join them again (the piece's fix is not put back alone)
+    _boxes(b, "p003", [("פניני", 420, 500), ("שמחה", 300, 410)])
+    assert jobs.restore_fixes(b) == 0
+    assert heads.apply_answers(b)["pages"] == ["p003"] and _heads_of(b, "p003") == [PN]
+
+
 def test_removed_box_leaves_the_rescan_list(tmp_path):
     b = _pieces_book(tmp_path)
     _boxes(b, "p003", [("פניני", 420, 500), ("שמחה", 300, 400)])

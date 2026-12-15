@@ -522,6 +522,8 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
                     group.append(x)
             same = jobs.word_edges(text)[1] == core
             n = quiet(jobs.fix_group, b, group, text, "right as read (chat)" if same else "typed (chat)")
+            if not n:
+                return "Not saved: none of the places could be set (the pages were read again since). See unclear_spots."
             return ((f"Kept as read in {n} place{'' if n == 1 else 's'}." if same else
                      f"Saved in {n} place{'' if n == 1 else 's'}. Those pages will be translated again.")
                     + (f" {len(group) - n} could not be set (the page was read again since)." if n < len(group) else "")
