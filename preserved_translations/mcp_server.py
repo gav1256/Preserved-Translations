@@ -550,11 +550,11 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
     @server.tool()
     def head_twins(book_id: str) -> str:
         """Questions on the running heads, one answer each for the whole
-        book. "words": readings one letter apart, each on many pages
+        book. "words": readings one letter apart, on many pages
         ("word_list_prefers" is a hint). "read_like_it": rarer readings in
         the same place, likely the same word misread; with one word only,
         the question is about these. "whole_head": a head some pages have
-        in pieces or cut short ("read_as": each way it was read).
+        in pieces or cut ("read_as": each way it was read).
         "two_heads_in_one_box": two heads read as one line (split on
         yes). "boxes_of_one_sign": head boxes reading "-", "₪" or one
         letter: ornaments or specks (dropped on yes). Ask the person what
@@ -587,17 +587,14 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
     @server.tool()
     def answer_head_twin(book_id: str, twin: str, printed: str = "", same_word: list[str] | None = None,
                          other_heads: list[str] | None = None) -> str:
-        """The person's answer for one entry of head_twins (never your own
+        """The person's answer for one head_twins entry (never your own
         guess). printed = the word they say is printed (one of "words");
-        empty = more than one is printed (nothing changes, not asked
-        again). same_word: the readings of "read_like_it" that are that
-        word misread (mended too); other_heads: those that are heads of
-        their own (left, not asked again). For a "whole_head" entry:
-        same_word = the forms where the whole head is printed, other_heads
-        = the forms to leave. For "two_heads_in_one_box" and
-        "boxes_of_one_sign": same_word = the forms to split (to drop),
-        other_heads = the forms to leave. Translated pages keep their
-        translation."""
+        empty = more than one is printed (not asked again). same_word:
+        readings of "read_like_it" that are that word misread (mended);
+        other_heads: heads of their own (left). "whole_head": same_word =
+        forms where the whole head is printed. "two_heads_in_one_box" /
+        "boxes_of_one_sign": same_word = forms to split / drop.
+        Translated pages keep their translation."""
         from . import heads
         b = lib.get(book_id)
         t = next((t for t in heads.twins(b) if t["id"] == twin), None)
