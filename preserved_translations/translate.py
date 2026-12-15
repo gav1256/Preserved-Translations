@@ -278,31 +278,79 @@ def _key_forms(key: str, least: int) -> list[str]:
     return [(f + " " + rest).strip() for f in strip_prefix(first, least)]
 
 
-def merge_terms(terms: list[dict], new: list, page: str, fixed: list[dict] = ()) -> int:
-    """Add the model's new terms; a term already in the glossary (or in the
-    fixed glossary of the translation type and the book's chosen glossaries)
-    keeps its rendering, so the book stays consistent; edit glossary.json to
-    change one. A term that is one already there with a prefix letter in
-    front (הרמב״ם when רמב״ם is there) is not new either."""
+def target_forms(target: str) -> list[str]:
+    """The ways a glossary rendering may stand in a translation, normalised:
+    "Rambam (Maimonides)" -> rambam; "tzaddik / righteous man" -> either;
+    a leading "the" does not count."""
+    out = []
+    for alt in re.split(r"\s*(?:/|;|\bor\b)\s*", re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", target or "")):
+        k = re.sub(r"^(?:the|a|an) ", "", _norm(alt))
+        if k and k not in out:
+            out.append(k)
+    return out
+
+
+def same_rendering(a: str, b: str) -> bool:
+    fa, fb = target_forms(a), target_forms(b)
+    return bool(fa and fb and (set(fa) & set(fb)))
+
+
+def rendered(target: str, translation: str) -> bool:
+    """Is the glossary's rendering in this translation? Words are matched
+    from their start, so "tzaddik" is found in "tzaddikim" and "mitzvah"
+    in "mitzvah's"; a rendering of two words in "kohen gadol's"."""
+    text = " " + _norm(translation) + " "
+    for form in target_forms(target):
+        if " " + form in text:
+            return True
+        if form.endswith("ah") and " " + form[:-2] + "o" in text:      # mitzvah: mitzvot, mitzvos
+            return True
+        if form.endswith("y") and " " + form[:-1] + "ies" in text:
+            return True
+    return False
+
+
+def merge_terms(terms: list[dict], new: list, page: str, fixed: list[dict] = (), other: list | None = None) -> int:
+    """Add the model's new terms; returns how many were new. A term already
+    in the glossary (or in the fixed glossary of the translation type and
+    the book's chosen glossaries) keeps its rendering, so the book stays
+    consistent. A term that is one already there with a prefix letter in
+    front (הרמב״ם when רמב״ם is there) is not new either.
+
+    When the model reports a term the book's glossary has with ANOTHER
+    rendering, the glossary still stands, but the other rendering is noted
+    on the entry ("variants": {rendering: {"n", "first", "last"}}) for a
+    person to see (terms.conflicts); `other` gets the entries so marked."""
     have = {_norm(t["source"]) for t in [*fixed, *terms]}
+    own = {_norm(t["source"]): t for t in terms if isinstance(t, dict) and t.get("source")}
     n = 0
     for t in new or []:
         if not isinstance(t, dict) or not t.get("source") or not t.get("target"):
             continue
         k = _norm(t["source"])
         # three letters must be left: "משה" is not "שה" with a prefix
-        if not k or k in have or any(f in have for f in _key_forms(k, 3)):
+        forms = [k, *_key_forms(k, 3)] if k else []
+        if not k or any(f in have for f in forms):
+            was = next((own[f] for f in forms if f in own), None)
+            tgt = " ".join(str(t["target"]).split())
+            if was is not None and not same_rendering(was.get("target", ""), tgt):
+                v = was.setdefault("variants", {}).setdefault(tgt, {"n": 0, "first": page})
+                v["n"] += 1
+                v["last"] = page
+                if other is not None:
+                    other.append(was)
             continue
         terms.append({"source": t["source"], "target": t["target"], "note": t.get("note", ""), "first": page})
         have.add(k)
+        own[k] = terms[-1]
         n += 1
     return n
 
 
-def relevant_terms(terms: list[dict], text: str) -> list[dict]:
-    """Glossary entries whose term occurs in the text being translated: as
-    whole words, or with Hebrew prefix letters joined to its first word.
-    Terms found as written come first."""
+def terms_in(terms: list[dict], text: str) -> list[tuple[dict, bool]]:
+    """(entry, found as written) for the glossary entries whose term occurs
+    in the text: as whole words (True), or only with Hebrew prefix letters
+    joined to its first word (False). Terms found as written come first."""
     toks = _norm(text).split()
     exact: dict[str, list[int]] = {}
     loose: dict[str, list[int]] = {}
@@ -316,17 +364,26 @@ def relevant_terms(terms: list[dict], text: str) -> list[dict]:
 
     hits, late, seen = [], [], set()
     for x in terms:
+        if not isinstance(x, dict) or not x.get("source"):
+            continue
         k = _norm(x["source"])
         if not k or k in seen:  # the first entry for a term wins
             continue
         words = k.split()
         if found(words, exact):
             seen.add(k)
-            hits.append(x)
+            hits.append((x, True))
         elif found(words, loose):
             seen.add(k)
-            late.append(x)
-    hits += late
+            late.append((x, False))
+    return hits + late
+
+
+def relevant_terms(terms: list[dict], text: str) -> list[dict]:
+    """Glossary entries whose term occurs in the text being translated: as
+    whole words, or with Hebrew prefix letters joined to its first word.
+    Terms found as written come first."""
+    hits = [x for x, _ in terms_in(terms, text)]
     return [{k: v for k, v in x.items() if k in ("source", "target", "note") and v} for x in hits[:GLOSSARY_MAX]]
 
 
@@ -422,6 +479,136 @@ def book_profile(work: Path, p, pages, src: str, tgt: str, notes: str = "", comp
 def _weight(seg) -> float:
     """Room in a segment: total length of its lines (what the text filled)."""
     return float(sum(max(1, l["bbox"][2] - l["bbox"][0]) for l in seg["lines"])) or 1.0
+
+
+# A paragraph's translation is shared out over the boxes the paragraph is
+# printed in (the columns and pages it runs over). The cut between two boxes
+# is put at the end of a sentence when one is near the place the boxes' room
+# asks for, else at the end of a clause, else between two words; never
+# inside a short **bold** run or a bracket, nor between a word and its note
+# marker, so that what a reader sees beside a box is whole sentences.
+_CUT_SENTENCE = re.compile(r"[.?!:׃…][\"'”’)\]*_]*$")
+_CUT_CLAUSE = re.compile(r"[,;—–][\"'”’)\]*_]*$")
+_MARKER_WORD = re.compile(r"^\[\^[^\]\s\[]{1,6}\]")
+_ABBREV = re.compile(r"(?:^|[\s(\[])(?:R|Rav|Dr|Mr|Mrs|St|vs|cf|e\.g|i\.e|ibid|ch|vol|no|p|pp|v|vv)\.$", re.I)
+SHORT_RUN = 90        # a bold run or a bracket up to this long is never cut
+MARKUP = ("**", "__")
+
+
+def _no_cut(words: list[str]) -> set[int]:
+    """Gaps (k: between words k-1 and k) where no cut may fall."""
+    bad = set()
+    for mark in MARKUP:              # inside a short bold / underlined run
+        open_at = None
+        for k, w in enumerate(words):
+            for _ in range(w.count(mark)):
+                if open_at is None:
+                    open_at = k
+                else:
+                    if sum(len(x) + 1 for x in words[open_at:k + 1]) <= SHORT_RUN:
+                        bad.update(range(open_at + 1, k + 1))
+                    open_at = None
+    depth, open_at = 0, None         # inside a short bracket (a reference)
+    for k, w in enumerate(words):
+        for c in w:
+            if c in "([":
+                if depth == 0:
+                    open_at = k
+                depth += 1
+            elif c in ")]" and depth:
+                depth -= 1
+                if depth == 0 and open_at is not None:
+                    if sum(len(x) + 1 for x in words[open_at:k + 1]) <= SHORT_RUN:
+                        bad.update(range(open_at + 1, k + 1))
+                    open_at = None
+    for k in range(1, len(words)):   # a note marker stays with the word before it, [^x]: with its note
+        if _MARKER_WORD.match(words[k]) and not words[k].endswith(":"):
+            bad.add(k)
+        if _MARKER_WORD.match(words[k - 1]) and words[k - 1].endswith(":"):
+            bad.add(k)
+    return bad
+
+
+def _cut_kind(words: list[str], k: int) -> int:
+    """What ends before gap k: 2 a sentence, 1 a clause, 0 neither."""
+    j = k - 1
+    while j > 0 and _MARKER_WORD.match(words[j]) and not words[j].endswith(":"):
+        j -= 1                       # "word.[^3]" and "word. [^3]": the marker follows the full stop
+    w = _MARKER_WORD.sub("", words[j]) if j != k - 1 else words[j]
+    w = re.sub(r"(\[\^[^\]\s\[]{1,6}\])+$", "", w) or w
+    if _CUT_SENTENCE.search(w):
+        if w.endswith(":") and k < len(words) and _MARKER_WORD.match(words[k - 1]) is None and len(w) <= 1:
+            return 0
+        return 0 if _ABBREV.search(w) else 2
+    return 1 if _CUT_CLAUSE.search(w) else 0
+
+
+def split_boxes(text: str, weights: list[float]) -> list[str]:
+    """Share one paragraph's translation among the boxes it is set in. Each
+    box gets about its share of the text (weights: the boxes' room), but a
+    cut is moved to the end of a sentence when one lies within reach (about
+    a third of the smaller of the two boxes, and both stay within about a third
+    of their share), else to the end of a clause (a fifth), else it falls
+    between the two words nearest the share.
+    **bold** and __underline__ that run over a cut are closed and opened
+    again, so every box is right on its own."""
+    if len(weights) <= 1:
+        return [text]
+    words = text.split(" ")
+    if len(words) < 2:
+        return [text] + [""] * (len(weights) - 1)
+    total = sum(weights) or 1.0
+    n = len(text)
+    pos = [0]
+    for w in words:
+        pos.append(pos[-1] + len(w) + 1)
+    bad = _no_cut(words)
+    kinds = {k: _cut_kind(words, k) for k in range(1, len(words)) if k not in bad}
+    cuts, start, acc = [], 0, 0.0
+    for i, wt in enumerate(weights[:-1]):
+        acc += wt
+        target = n * acc / total
+        small = n * min(wt, weights[i + 1]) / total
+        reach = {2: 0.3 * small + 12, 1: 0.18 * small + 6, 0: float("inf")}
+        room = n * wt / total                   # what this box would hold by its share
+        left = len(weights) - 1 - (i + 1)       # cuts still to come: leave them a word each
+        best, best_score = None, None
+        for k in range(start + 1, len(words) - left):
+            kind = kinds.get(k)
+            if kind is None:
+                continue
+            d = abs(pos[k] - target)
+            got = pos[k] - pos[start]
+            nxt = n * (acc + weights[i + 1]) / total - pos[k]     # what is left for the next box
+            nroom = n * weights[i + 1] / total
+            if d > reach[kind] or not 0.65 * room - 8 <= got <= 1.35 * room + 8 \
+                    or not 0.65 * nroom - 8 <= nxt <= 1.35 * nroom + 8:
+                kind = 0                         # too far from the box's share: no better than any word gap
+            score = (-kind, d)
+            # a sentence end in reach wins over a clause end, a clause end over a word gap; then the nearest
+            if best_score is None or score < best_score:
+                best, best_score = k, score
+        if best is None:                         # every gap is barred (one long bold run): cut by share after all
+            best = min(len(words) - left - 1, max(start + 1, min(range(start + 1, len(words)),
+                                                                  key=lambda k: abs(pos[k] - target), default=start + 1)))
+            best = max(best, min(start + 1, len(words)))
+        cuts.append(best)
+        start = best
+    pieces, a = [], 0
+    for k in cuts:
+        pieces.append(" ".join(words[a:k]))
+        a = k
+    pieces.append(" ".join(words[a:]))
+    out, carry = [], []
+    for piece in pieces:                         # markup balanced in every box
+        piece = "".join(carry) + piece
+        carry = []
+        for m in MARKUP:
+            if piece.count(m) % 2:
+                piece = piece + m
+                carry.append(m)
+        out.append(piece.strip())
+    return out
 
 
 def _tr_path(work: Path, stem: str) -> Path:
@@ -639,7 +826,8 @@ _sleep = None  # tests put a fake here; None: time.sleep
 
 def translate(work: Path, provider: str = "anthropic", src: str | None = None, tgt: str = "Hebrew",
               notes: str = "", style: str | None = None, glossaries=(), chunk_chars: int | None = None,
-              edit_pass: bool = False, audit_pass: bool = False, progress=None, only=None, **kw) -> list[str]:
+              edit_pass: bool = False, audit_pass: bool = False, progress=None, only=None,
+              only_paras: dict | None = None, **kw) -> list[str]:
     """Translate every page that has no finished translation yet, in book
     order. Returns the pages still missing (e.g. with the manual provider,
     the page whose answer is awaited and everything after it).
@@ -663,7 +851,12 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
     there: finished pages are written, and the finished requests of the
     page under way are kept on disk and used when translating goes on.
     only: page names; other pages without a translation are left for later
-    (a page translated again from the app's "Paragraphs to look at")."""
+    (a page translated again from the app's "Paragraphs to look at").
+    only_paras: {page: paragraph ids}: of these translated pages only these
+    paragraphs are translated again (after a term of the word list was
+    changed: terms.retranslate); every other paragraph of the page keeps
+    its translation and its flags. A paragraph that is the rest of one from
+    the page before is asked for under that page and paragraph."""
     from . import styles
     from .styles import packs
     sty = styles.get(style)
@@ -725,6 +918,10 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
     state = _state(work, sty.id)
     sys_prompt = sty.system(src, tgt)
     before = Before()
+    vocab = chk.vocabulary(())    # the words of the book's translation so far: tells a garbled word from a rare one
+    if only_paras:
+        only_paras = {st: set(ps) for st, ps in only_paras.items() if ps and is_done(work, st)}
+        only = set(only or ()) | set(only_paras)
     missing = []
     failed: dict[str, str] = {}  # item id -> why no translation could be had (this page)
 
@@ -772,7 +969,8 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             return got
         got, new_terms = reply_parts(ans)
         got = {k: v for k, v in got.items() if k in {i["id"] for i in items}}
-        if merge_terms(terms, new_terms, stem.split("~")[0], fixed):
+        other: list = []
+        if merge_terms(terms, new_terms, stem.split("~")[0], fixed, other) or other:
             save_glossary(work, terms)
         lost = [i for i in items if not i.get("keep") and i["id"] not in got]
         if lost and retry:
@@ -780,12 +978,19 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             got.update(ask(lost, after, stem, retry=False))
         return got
 
+    def why_of(i, text) -> list[str]:
+        """What the free check finds wrong (check.py), and the terms a
+        person set in the word list that this translation does not follow."""
+        from . import terms as _terms
+        return chk.check(i["text"], text, tgt, conv, vocab) + [
+            _terms.reason(t) for t in _terms.not_followed(terms, nt.strip(i["text"]), text)]
+
     def looks_wrong(items, got) -> dict[str, list[str]]:
-        """item id -> what the free check found (check.py); nothing: fine."""
+        """item id -> what the free check found; nothing: fine."""
         out = {}
         for i in items:
             if not i.get("keep") and i["id"] in got:
-                why = chk.check(i["text"], got[i["id"]], tgt, conv)
+                why = why_of(i, got[i["id"]])
                 if why:
                     out[i["id"]] = why
         return out
@@ -807,7 +1012,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             except (ValueError, RuntimeError) as e:
                 print(f"  {name}: {i['id']}: {e}", flush=True)
                 continue
-            if isinstance(new, str) and len(chk.check(i["text"], new, tgt, conv)) < len(why):
+            if isinstance(new, str) and len(why_of(i, new)) < len(why):
                 got[i["id"]] = new
 
     def mend_markers(items, got) -> dict[str, list[str]]:
@@ -836,7 +1041,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             if i["id"] not in got:
                 why = ["not translated: " + failed.get(i["id"], "the model left it out")]
             else:
-                why = chk.check(i["text"], got[i["id"]], tgt, conv)
+                why = chk.check(i["text"], got[i["id"]], tgt, conv, vocab)
             if why:
                 where = f"part {i['part']}: " if "part" in i else ""
                 page_flags.setdefault(i["_pid"], []).extend(where + w for w in why)
@@ -880,15 +1085,22 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                 print(f"  {name}: check skipped ({e})", flush=True)
 
     for k, (stem, lay) in enumerate(pages):
+        sel = (only_paras or {}).get(stem)       # only these paragraphs of a translated page, or None
         if is_done(work, stem):
             # context for the next page: this page's last translated paragraphs
             pj = work / "translations" / f"{stem}.paras.json"
             done = read_json(pj)
             if isinstance(done, dict):
-                for para in lay["paragraphs"]:
+                vocab.update(chk.vocabulary(v for q, v in done.items() if isinstance(v, str)
+                                            and not (sel and q in sel)))
+                first = next((i for i, para in enumerate(lay["paragraphs"]) if sel and para["id"] in sel), None)
+                for i, para in enumerate(lay["paragraphs"]):
+                    if first is not None and i >= first:
+                        break       # what comes after a paragraph asked for again is not "before" it
                     if para["id"] in done and done[para["id"]]:
                         before.add(stream_key(lay, para), role_of(lay, para), para_text(lay, para), done[para["id"]])
-            continue
+            if not sel:
+                continue
         if missing and (only is None or stem not in only):
             # translate in order: a later page needs the earlier ones as context
             missing.append(stem)
@@ -902,6 +1114,8 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
         for para in lay["paragraphs"]:
             if f"{stem}/{para['id']}" in continued:
                 continue  # its translation came with the page before
+            if sel is not None and para["id"] not in sel:
+                continue  # keeps the translation it has
             kind = para_kind(lay, para)
             if kind == "skip":
                 continue
@@ -926,6 +1140,8 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                     it["part"] = f"{j + 1} of {len(parts)}"
                 items.append(it)
             units.append((para["id"], ch))
+        if not units and sel is not None:
+            continue
         if not units:
             kept = {k2: v for k2, v in _load_tr(work, stem).items() if k2 != "_partial"}
             write_json(_tr_path(work, stem), kept)
@@ -997,6 +1213,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             for it in chunk:
                 if not it.get("keep") and it["id"] in got:
                     before.add(it["_stream"], it["role"], it["text"], got[it["id"]])
+            vocab.update(chk.vocabulary(v for v in got.values() if isinstance(v, str)))
             if sty.first_glosses:
                 _note_glosses(state, sty, got.values())
                 write_json(work / "style_state.json", state, indent=None)
@@ -1020,7 +1237,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                 continue
             pieces = [(s, sid) for s, q in ch for sid in pmap[(s, q)]["segs"]]
             segs = [_seg_index(byname[s])[sid] for s, sid in pieces]
-            parts = flow.split_text(text, [_weight(sg) for sg in segs])
+            parts = split_boxes(text, [_weight(sg) for sg in segs])
             for (s, sid), part in zip(pieces, parts):
                 per_page.setdefault(s, {})[sid] = part
             for s, q in ch:
@@ -1046,7 +1263,16 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             write_json(pj, cur)
         for name in api_answers:  # the page is written: its answers are not needed again
             forget_answer(work, name)
+        if sel is not None:      # the other paragraphs of the page keep their flags
+            old_flags = chk.load_flags(work).get(stem, {})
+            page_flags = {**{q: w for q, w in old_flags.items() if q not in sel}, **page_flags}
         chk.set_page_flags(work, stem, page_flags)
+        try:
+            from . import terms as _terms
+            _terms.note_pages(work, {stem, *per_page_paras}, pages, links, terms,
+                              fresh={stem: {pid for pid, _ in units}})
+        except Exception as e:  # noqa: BLE001 - the count of a term's uses never stops a translation
+            print(f"  {stem}: the word list's uses were not counted ({e})", flush=True)
         if page_flags:
             print(f"  {stem}: {len(page_flags)} paragraphs to look at (work/audit/flags.json)", flush=True)
         many = f" in {len(chunks)} requests" if len(chunks) > 1 else ""

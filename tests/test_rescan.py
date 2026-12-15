@@ -90,35 +90,61 @@ def test_unclear_spot_typed(tmp_path, package):
     assert not [e for e in jobs.rescan_report(b)["rescan"] if e["action"] == "unclear"]
 
 
-def test_ai_reads_only_the_crop(tmp_path, package, monkeypatch):
+def _fake_ai(monkeypatch, says, sent=None):
     from preserved_translations.providers import llm
-    sent = []
 
     def fake_init(self, backend="anthropic", model=None, **kw):
         self.model = model
 
     def fake_read(self, png, prompt):
-        sent.append(png)
-        return "The priests entered from the east"
+        if sent is not None:
+            sent.append(png)
+        return says
     monkeypatch.setattr(llm.LLM, "__init__", fake_init)
     monkeypatch.setattr(llm.LLM, "read_image", fake_read)
+
+
+def test_ai_reads_only_the_crop_and_is_used_when_borne_out(tmp_path, package, monkeypatch):
+    """The AI model's reading goes through the judge: our own OCR, close
+    up, read each of its words (in one model's reading or the other's), so
+    the AI model only chose between what was read, and its text is used."""
+    from preserved_translations import spots
+    sent = []
+    _fake_ai(monkeypatch, "The priests entered from", sent)
+    monkeypatch.setattr(spots, "read_engine",
+                        lambda crop, heb: ["The priests enlered frorn", "Tbe pr1ests entered from"])
     b = _book_with_spot(tmp_path, package)
     jobs.check_pages(b, quiet=True)
     r = jobs.read_spots_with_ai(b, "anthropic", model="claude-opus-5-5")
-    assert r == {"read": 1, "left": 0}
+    assert r == {"read": 1, "left": 0, "suggested": 0}
     crop = Image.open(__import__("io").BytesIO(sent[0]))
     assert crop.height < 200     # one spot, never the page
     seg = json.loads((b.work / "layout" / "p001.json").read_text())["segments"][-1]
-    assert seg["fixed_by"] == "ai" and seg["text"].startswith("The priests")
+    assert seg["fixed_by"] == "auto: AI model" and seg["text"] == "The priests entered from"
+
+
+def test_ai_reading_alone_is_only_a_suggestion(tmp_path, package, monkeypatch):
+    """No reader that only reads bears the AI model's words out: nothing is
+    written, the person is still asked, with the reading offered."""
+    from preserved_translations import spots
+    _fake_ai(monkeypatch, "The priests entered from the east")
+    monkeypatch.setattr(spots, "read_engine", lambda crop, heb: ["Tbe pr1ests enlered"])
+    b = _book_with_spot(tmp_path, package)
+    jobs.check_pages(b, quiet=True)
+    assert jobs.read_spots_with_ai(b, "anthropic") == {"read": 0, "left": 1, "suggested": 1}
+    seg = json.loads((b.work / "layout" / "p001.json").read_text())["segments"][-1]
+    assert not seg.get("fixed_by") and seg["text"] == "Tbe pr1ests enlered frorn"
+    e = next(e for e in jobs.rescan_report(b)["rescan"] if e["action"] == "unclear")
+    assert {"text": "The priests entered from the east", "by": "AI model"} in spots.suggestions_for(b, e)
 
 
 def test_ai_unreadable_stays_for_the_person(tmp_path, package, monkeypatch):
-    from preserved_translations.providers import llm
-    monkeypatch.setattr(llm.LLM, "__init__", lambda self, *a, **k: None)
-    monkeypatch.setattr(llm.LLM, "read_image", lambda self, png, prompt: "UNREADABLE")
+    from preserved_translations import spots
+    _fake_ai(monkeypatch, "UNREADABLE")
+    monkeypatch.setattr(spots, "read_engine", lambda crop, heb: [])
     b = _book_with_spot(tmp_path, package)
     jobs.check_pages(b, quiet=True)
-    assert jobs.read_spots_with_ai(b, "anthropic") == {"read": 0, "left": 1}
+    assert jobs.read_spots_with_ai(b, "anthropic") == {"read": 0, "left": 1, "suggested": 0}
 
 
 def test_ai_names_a_decorated_first_letter(tmp_path, package, monkeypatch):

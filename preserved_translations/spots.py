@@ -19,6 +19,15 @@ person connected, only if they turned that on):
   so the person picks one or types the text: they are asked only about what
   no reader could settle.
 
+Single unclear words (the engine's "unclear_words") go the same way, word
+by word (resolve_words): first the readers on this computer (the second
+line reader HeOCR, which is not Tesseract, then our OCR close up), then
+the web readers of the chain. A word is settled when a reader that is not
+an AI model read the same letters as OCR and the word list knows the word
+(or that reader is sure, or a second reader read it so too); it is changed
+only to a word the word list knows, in place of one it does not know. An
+AI model's word counts only where such a reader read the same.
+
 Only the small crop of a spot leaves the computer, never a page.
 """
 from __future__ import annotations
@@ -34,7 +43,11 @@ from pathlib import Path
 
 DICTA_URL = "https://segmentserver.dicta.org.il/ocr/"
 READERS = ("dicta", "google", "engine", "ai")
-NAMES = {"dicta": "Dicta OCR", "google": "Google Vision", "engine": "our OCR, close up", "ai": "AI model"}
+NAMES = {"dicta": "Dicta OCR", "google": "Google Vision", "engine": "our OCR, close up", "ai": "AI model",
+         "heocr": "second reader"}
+WORD_READERS = ("heocr", "engine", "dicta", "google", "ai")   # single words: this computer's readers first
+WORD_SURE = 0.90      # the second reader's least sure letter of a word it is "sure" of (0-1)
+WEB_WORDS = 200       # at most this many words (the least sure) go to web readers and the AI model
 _NIQQUD = re.compile(r"[֑-ׇ]")
 _STRIP = "()[],.;:\"'׳״!?-–—*"
 
@@ -204,6 +217,15 @@ def load_suggestions(work: Path) -> dict:
 
 
 def resolve(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -> dict:
+    """The unclear spots (resolve_spots), then the single unclear words
+    (resolve_words), through the readers of `chain`. Returns what
+    resolve_spots returns, with "words": what resolve_words returns."""
+    r = resolve_spots(book, chain, ai, **ai_kw)
+    r["words"] = resolve_words(book, chain, ai, **ai_kw)
+    return r
+
+
+def resolve_spots(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -> dict:
     """Try the readers in `chain` on every unclear spot of the book; settle
     the spots they agree on, keep suggestions for the rest.
     Returns {"settled": n, "left": n, "by": {reader: n}}."""
@@ -278,3 +300,288 @@ def resolve(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -> dict
 def suggestions_for(book, entry: dict) -> list[dict]:
     from . import jobs
     return load_suggestions(book.work).get(jobs.item_id(entry) + ":" + entry.get("seg", ""), [])
+
+
+# --- single unclear words ------------------------------------------------------------
+_QUOTE = str.maketrans({"״": '"', "“": '"', "”": '"', "„": '"', "׳": "'", "’": "'", "‘": "'"})
+_MARKS = re.compile("[\"'־-]")
+
+
+def _letters(t: str) -> str:
+    """The letters and digits of a word: no points, quote marks or stops."""
+    return "".join(ch for ch in _NIQQUD.sub("", t) if ch.isalnum())
+
+
+def word_at(reading: list[str], ctx: list[str], k: int) -> int | None:
+    """Which word of READING (a reader's words for a stretch of a line)
+    stands where word K of CTX (the same stretch as OCR read it) stands;
+    None when the two cannot be laid side by side there: the reader split or
+    joined words, or the words beside it differ too."""
+    a, b = [_letters(t) for t in ctx], [_letters(t) for t in reading]
+    for op, i1, i2, j1, j2 in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if not i1 <= k < i2:
+            continue
+        if op == "equal":
+            return j1 + k - i1
+        if op == "replace" and i2 - i1 == j2 - j1 <= 2 and len(a) > 1:
+            left = (i1 == 0 and j1 == 0) or (i1 > 0 and j1 > 0)        # held by the same word on each side,
+            right = (i2 == len(a) and j2 == len(b)) or (i2 < len(a) and j2 < len(b))   # or by the line's end
+            got = reading[j1 + k - i1]
+            x, y = a[k], _letters(got)
+            if left and right and x and y and SequenceMatcher(None, x, y, autojunk=False).ratio() >= 0.5:
+                return j1 + k - i1
+        return None
+    return None
+
+
+def split_at(reading: list[str], ctx: list[str], k: int) -> str | None:
+    """The two words of READING that stand, with the same letters, where
+    OCR read the one word K of CTX (it ran two words together)."""
+    a, b = [_letters(t) for t in ctx], [_letters(t) for t in reading]
+    for op, i1, i2, j1, j2 in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if op == "replace" and i1 <= k < i2:
+            for j in range(j1, j2 - 1):
+                if a[k] and a[k] == b[j] + b[j + 1]:
+                    return f"{reading[j]} {reading[j + 1]}"
+    return None
+
+
+def word_in(reading: list[str], ctx: list[str], k: int) -> str | None:
+    i = word_at(reading, ctx, k)
+    return None if i is None else reading[i]
+
+
+def _window(ln: dict, ws: list[dict], wi: int, n: int = 2) -> tuple[int, int]:
+    """Words a..b (inclusive) of the line: word WI with up to N whole words
+    each side whose places are known."""
+    a = b = wi
+    while a > 0 and wi - a < n and ws[a - 1]["x0"] is not None:
+        a -= 1
+    while b < len(ws) - 1 and b - wi < n and ws[b + 1]["x0"] is not None:
+        b += 1
+    return a, b
+
+
+def _known(text: str, lex: dict | None, seen: dict[str, int], book: bool = True) -> bool:
+    """Does the word list know this word (book=True: or was it read three
+    times in the book)? A word with a quote mark inside (an abbreviation) is
+    not one the word list can vouch for."""
+    c = _core(text)
+    if len(c) < 2:
+        return False
+    if lex is not None and '"' not in c.translate(_QUOTE) and "'" not in c.translate(_QUOTE):
+        from sefer_ocr import lexicon
+        if lex.get(c, 0) >= lexicon.MIN_COUNT:
+            return True
+    return book and seen.get(c.lower(), 0) >= 3
+
+
+def judge_word(ocr: str, readings: list[tuple[str, str, bool]], lex: dict | None,
+               seen: dict[str, int]) -> tuple[str, str] | None:
+    """One unclear word: the text to put there, as (text, reader), or None
+    to ask the person. readings: (reader, its word, is it sure).
+
+    * A reader that is not an AI model and not our own OCR again read the
+      same letters as OCR, and the word list knows the word, or that reader
+      is sure, or one more reader read the same: OCR's word stands as read,
+      with its points. Where a sure reader differs from OCR only in a quote
+      mark (', " or a hyphen for one), the reader's marks are taken.
+    * Such a reader read another word that the word list knows where it does
+      not know OCR's, and that reader is sure or one more reader read the
+      same: its word is put there.
+    * An AI model's word counts as the one more reader only where a reader
+      that is not an AI model read the same letters: it never brings a word
+      of its own. Our own OCR close up counts as the one more reader, never
+      as the first (it errs where the page's OCR erred).
+    Everything else is left for the person, the readings as suggestions."""
+    mine = _letters(ocr)
+    if not mine:
+        return None
+    by: dict[str, list[tuple[str, str, bool]]] = {}
+    for who, t, sure in readings:
+        if t and _letters(t) and " " not in t:
+            by.setdefault(_letters(t), []).append((who, t, sure))
+    for letters, rs in sorted(by.items(), key=lambda kv: kv[0] != mine):
+        first = next((r for r in rs if r[0] not in ("ai", "engine")), None)
+        if first is None:
+            continue
+        who, t, sure = first
+        more = len({r[0] for r in rs}) >= 2
+        if letters == mine:
+            if _known(ocr, lex, seen) or sure or more:
+                t = t.translate(_QUOTE)
+                if sure and not _NIQQUD.search((ocr + t).replace("־", "")) and _MARKS.sub("", t) == _MARKS.sub("", ocr.translate(_QUOTE)):
+                    return t, who
+                return ocr, who
+            continue
+        if abs(len(letters) - len(mine)) > 2 or SequenceMatcher(None, letters, mine, autojunk=False).ratio() < 0.5:
+            continue                             # not this word: something beside it, or a word run together
+        if (sure or more) and _known(t, lex, seen) and not _known(ocr, lex, seen, book=False):
+            t = t.translate(_QUOTE)
+            return (t if _NIQQUD.search(ocr) else _NIQQUD.sub("", t)), who
+    return None
+
+
+class _WordReaders:
+    """The readers of single words for one book; each reads a stretch of
+    the line round the word and gives back its word for the place."""
+
+    def __init__(self, book, hebrew: bool, ai: str, ai_kw: dict):
+        self.book, self.hebrew, self.ai, self.ai_kw = book, hebrew, ai, ai_kw
+        self.heocr = None
+        self.lines: dict[tuple, list[dict]] = {}
+        self.page: tuple | None = None            # (key, layout, image)
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def close(self) -> None:
+        if self.page:
+            self.page[2].close()
+        self.tmp.cleanup()
+
+    def at(self, e: dict):
+        """(line, its words, the page's picture) of an unclear word."""
+        from PIL import Image
+        from sefer_ocr import layout as L
+        key = e["where"]["key"]
+        if not self.page or self.page[0] != key:
+            if self.page:
+                self.page[2].close()
+            lay = json.loads((self.book.work / "layout" / f"{key}.json").read_text(encoding="utf-8"))
+            self.page = (key, lay, Image.open(self.book.work / "pages" / lay.get("image", "")))
+        sg = next(x for x in self.page[1]["segments"] if x.get("id") == e["seg"])
+        ln = sg["lines"][e["line"]]
+        return ln, L.line_words(ln) or [], self.page[2]
+
+    def crop(self, e: dict) -> tuple[Path, list[str], int]:
+        """The word with two whole words each side, cut from the page: the
+        file, what OCR read there, and the word's place among them."""
+        ln, ws, im = self.at(e)
+        a, b = _window(ln, ws, e["word"])
+        x0, y0, x1, y1 = ln["bbox"]
+        h = max(8, y1 - y0)
+        xs = [ws[i][k] for i in range(a, b + 1) for k in ("x0", "x1")]
+        box = (max(0, min(xs) - h // 4), max(0, y0 - h // 3), min(im.width, max(xs) + h // 4),
+               min(im.height, y1 + h // 3))
+        f = Path(self.tmp.name) / "word.png"
+        im.crop(box).convert("L").save(f)
+        return f, [ws[i]["text"] for i in range(a, b + 1)], e["word"] - a
+
+    def read(self, who: str, e: dict) -> list[tuple[str, str, bool]]:
+        if who == "heocr":
+            if not self.hebrew:
+                return []
+            from sefer_ocr import second
+            if self.heocr is None:
+                if not second.available():
+                    raise RuntimeError("onnxruntime is not installed")
+                self.heocr = second.Reader()
+            ln, ws, im = self.at(e)
+            k = (e["where"]["key"], e["seg"], e["line"])
+            if k not in self.lines:
+                self.lines[k] = self.heocr.read_line(im, ln["bbox"])
+            got = self.lines[k]
+            mine, theirs = [w["text"] for w in ws], [w["s"] for w in got]
+            i = word_at(theirs, mine, e["word"])
+            if i is None:
+                two = split_at(theirs, mine, e["word"])
+                return [(who, two, False)] if two else []     # two words: only ever a suggestion
+            return [(who, got[i]["s"], got[i]["p"] >= WORD_SURE)]
+        f, ctx, k = self.crop(e)
+        if who == "dicta":
+            texts = [read_dicta(f, self.hebrew)]
+        elif who == "google":
+            texts = [read_google(f, self.hebrew)]
+        elif who == "engine":
+            texts = read_engine(f, self.hebrew)
+        else:
+            texts = [read_ai(f, self.hebrew, self.ai, **self.ai_kw)]
+        out = []
+        for t in texts:
+            w = word_in(t.split(), ctx, k) if t else None
+            if w:
+                out.append((who, w, False))
+        return out
+
+
+def resolve_words(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -> dict:
+    """Try the readers on every single unclear word of the book before the
+    person is asked. The readers on this computer come first (the second
+    reader, our OCR close up); the web readers of CHAIN and the AI model see
+    only what those left, and at most the WEB_WORDS least sure words. Of a
+    word only its stretch of the line is sent (the word with two words each
+    side). Returns {"settled": n, "changed": n, "left": n, "by": {reader: n}}."""
+    from sefer_ocr import lexicon
+    from sefer_ocr.retakes import book_words
+    from . import jobs
+    chain = list(chain) if chain is not None else list(WORD_READERS)
+    order = [r for r in WORD_READERS if r in chain and (r != "ai" or ai)]
+    words = jobs.unclear_words(book, limit=None)
+    if not words:
+        return {"settled": 0, "changed": 0, "left": 0, "by": {}}
+    hebrew = jobs.is_hebrew_letters(book)
+    lex = lexicon.load() if hebrew else None
+    seen = book_words(book.work)
+    sugg = load_suggestions(book.work)
+    by_conf = sorted(words, key=lambda e: e["conf"] if e["conf"] is not None else 100)
+    web_ok = {jobs.item_id(e) for e in by_conf[:WEB_WORDS]}
+    rd = _WordReaders(book, hebrew, ai, ai_kw)
+    failed: set[str] = set()
+    picks: list[tuple[dict, str, str]] = []
+    try:
+        for e in words:
+            readings: list[tuple[str, str, bool]] = []
+            pick = None
+            for who in order:
+                if who in failed or (who in ("dicta", "google", "ai") and jobs.item_id(e) not in web_ok):
+                    continue
+                try:
+                    readings += rd.read(who, e)
+                except (KeyError, IndexError, StopIteration, ValueError):
+                    break                        # the page was read again since: the word is not there
+                except Exception as err:  # noqa: BLE001 - offline, refused, no key, not installed
+                    failed.add(who)
+                    print(f"{NAMES[who]} could not be used ({type(err).__name__}); going on without it", flush=True)
+                    continue
+                pick = judge_word(e["ocr"], readings, lex, seen)
+                if pick:
+                    break
+            sid = jobs.item_id(e)
+            if pick:
+                picks.append((e, pick[0], pick[1]))
+                sugg.pop(sid, None)
+                continue
+            opts, had = [], {e["ocr"]}
+            for who, t, sure in sorted(readings, key=lambda r: (r[0] in ("ai", "engine"), not r[2])):
+                t = t.translate(_QUOTE)
+                if t not in had:
+                    had.add(t)
+                    opts.append({"text": t, "by": NAMES[who], "ocr": e["ocr"]})
+            if opts:
+                sugg[sid] = opts[:3]
+            else:
+                sugg.pop(sid, None)
+    finally:
+        rd.close()
+    # settled last and from the end of each line backwards, so the places of the words still to do hold
+    by, changed, settled = {}, 0, 0
+    for e, text, who in sorted(picks, key=lambda p: (p[0]["where"]["key"], p[0]["seg"], p[0]["line"], -p[0]["word"])):
+        if not jobs.fix_word(book, e, text, f"auto: {NAMES[who]}", recheck=False):
+            continue
+        settled += 1
+        changed += text != e["ocr"]
+        by[who] = by.get(who, 0) + 1
+        if text != e["ocr"]:
+            print(f"image {e['where']['image']}: {NAMES[who]} read “{e['ocr']}” as “{text}”", flush=True)
+    p = suggestions_path(book.work)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(sugg, ensure_ascii=False, indent=1), encoding="utf-8")
+    left = jobs.word_count(book)
+    print(f"unclear words: {settled} settled without asking you ({changed} changed), {left} left", flush=True)
+    return {"settled": settled, "changed": changed, "left": left, "by": by}
+
+
+def word_suggestions(book, entry: dict) -> list[dict]:
+    """What other readers read for an unclear word they could not settle."""
+    from . import jobs
+    return [s for s in load_suggestions(book.work).get(jobs.item_id(entry), [])
+            if isinstance(s, dict) and s.get("ocr") == entry.get("ocr")]

@@ -263,7 +263,8 @@ class SettingsDialog(QDialog):
                         "our own OCR close up, then by the AI model below if you turn it on. A reading of real "
                         "words that two readers agree on, or that is close to what OCR read, is used; you are "
                         "asked only about the rest, with the readings offered as suggestions. Only the small "
-                        "crop of a spot is sent, never a page. Dicta's service is free for non-commercial use.")
+                        "crop of a spot is sent, never a page. Dicta's service is free for non-commercial use. "
+                        "Single unclear words are tried first by a second reader on this computer.")
         chnote.setWordWrap(True)
         fr.addRow(QLabel("<b>Unclear spots</b>"))
         fr.addRow(self.sp_dicta)
@@ -852,6 +853,8 @@ class Main(BookMenu, QMainWindow):
         self.b_ai = QPushButton("Try other readers")
         self.b_word_ok = QPushButton("It is right")
         self.b_word_ok.setToolTip("The word is printed as OCR read it. It is taken off the list.")
+        self.b_word_use = QPushButton()
+        self.b_word_use.setToolTip("Another reader read the boxed word this way. Use it if that is what is printed.")
         self.crop = QLabel()
         self.crop.setAlignment(Qt.AlignCenter)
         self.crop.hide()
@@ -859,7 +862,7 @@ class Main(BookMenu, QMainWindow):
                       (self.b_move, self.rescan_move), (self.b_remove, self.rescan_remove), (self.b_skip, self.rescan_skip)):
             b.clicked.connect(fn)
             rrow.addWidget(b)
-        for b, fn in ((self.b_type, self.spot_type), (self.b_word_ok, self.word_ok),
+        for b, fn in ((self.b_word_use, self.word_use), (self.b_type, self.spot_type), (self.b_word_ok, self.word_ok),
                       (self.b_close, self.spot_photo), (self.b_ai, self.spot_ai)):
             b.clicked.connect(fn)
             rrow.insertWidget(rrow.count() - 1, b)
@@ -1126,7 +1129,12 @@ class Main(BookMenu, QMainWindow):
         if not new:
             self.vflat_row.hide()
             return
-        self.vflat_lbl.setText(f"<b>{len(new)} new photo(s)</b> in this book's vFlat folder.")
+        try:        # looked at as they arrive, without OCR: a blurred photo is named while the book is still open
+            quick = vflat.quick_text(vflat.quick_check(b))
+        except Exception:  # noqa: BLE001 - a photo still being written
+            quick = ""
+        self.vflat_lbl.setText(f"<b>{len(new)} new photo(s)</b> in this book's vFlat folder."
+                               + (f" <span style='color:#b00020'>{quick}</span>" if quick else ""))
         self.b_vflat.setEnabled(self.thread is None)
         self.vflat_row.show()
 
@@ -1205,8 +1213,8 @@ class Main(BookMenu, QMainWindow):
         from .. import spots
         for i, e in enumerate(rows):
             cells = (icons.get(e["action"], "•"),) + jobs.row_cells(e)
-            if e["action"] == "unclear":
-                sg = spots.suggestions_for(b, e)
+            if e["action"] in ("unclear", "word"):
+                sg = spots.suggestions_for(b, e) if e["action"] == "unclear" else spots.word_suggestions(b, e)
                 if sg:
                     cells = cells[:3] + (cells[3] + f". Other readers suggest: “{sg[0]['text'][:50]}”"
                                          + (f" (+{len(sg) - 1} more)" if len(sg) > 1 else ""),)
@@ -1237,6 +1245,15 @@ class Main(BookMenu, QMainWindow):
         for w in (self.b_type, self.b_close, self.b_ai):
             w.setVisible(spot)
             w.setEnabled(not busy)
+        self.b_ai.setVisible(spot or word)
+        sugg = []
+        if word and self.book():
+            from .. import spots
+            sugg = spots.word_suggestions(self.book(), e)
+        self.b_word_use.setVisible(bool(sugg))
+        self.b_word_use.setEnabled(not busy)
+        if sugg:
+            self.b_word_use.setText(f"Use “{sugg[0]['text']}”")
         self.b_type.setVisible(spot or word)
         self.b_type.setText("Type the word…" if word else "Type the text…")
         self.b_word_ok.setVisible(word)
@@ -1450,23 +1467,58 @@ class Main(BookMenu, QMainWindow):
         if 0 <= row < len(self._rows):                # stay at the same place: the next word
             self.rescan_table.selectRow(row)
 
+    def _ask_same(self, e, text: str, n: int) -> bool:
+        """OCR read N more unclear words just like this one: the same answer for them?"""
+        right = text == e.get("ocr")
+        box = QMessageBox(QMessageBox.Question, "Unclear word",
+                          f"OCR read “{e.get('ocr', '')}” the same way in {n} more place{'s' if n > 1 else ''}. "
+                          + ("Mark them right too?" if right else f"Put “{text}” there too?"), parent=self)
+        yes = box.addButton(f"{'Mark' if right else 'Fix'} {n} more like this", QMessageBox.YesRole)
+        box.addButton("Only this one", QMessageBox.NoRole)
+        box.exec()
+        return box.clickedButton() is yes
+
+    def _word_fix(self, e, text: str):
+        """Set one unclear word; when OCR read other unclear words just the
+        same way, offer the same answer for them."""
+        b = self.book()
+        text = " ".join(text.split())
+        right = text == e.get("ocr")
+        how = "right as read" if right else "typed"
+        same = jobs.same_words(b, e)
+        if same and not self._ask_same(e, text, len(same)):
+            same = []
+        done, n = jobs.fix_words_like(b, e, text, how, same)
+        more = f", and {n} more like it" if n else ""
+        self._word_done(e, done, f"“{e.get('ocr', '')}” is right as read{more}." if right else
+                        f"Saved “{text}” for “{e.get('ocr', '')}” on image {e['where']['image']}{more}; "
+                        f"{'those pages' if n else 'that page'} will be translated again.")
+
     def word_type(self, e):
-        text, ok = QInputDialog.getText(
-            self, "Unclear word", f"Image {e['where']['image']}"
-            + (f", {e['where']['printed']}" if e['where'].get('printed') else "")
-            + ": type the boxed word as printed.", text=e.get("ocr", ""))
+        from .. import spots
+        sugg = [s["text"] for s in spots.word_suggestions(self.book(), e)]
+        label = (f"Image {e['where']['image']}" + (f", {e['where']['printed']}" if e['where'].get('printed') else "")
+                 + ": type the boxed word as printed.")
+        if sugg:
+            text, ok = QInputDialog.getItem(self, "Unclear word", label + " Other readers' readings are in the list.",
+                                            [e.get("ocr", "")] + sugg, 0, True)
+        else:
+            text, ok = QInputDialog.getText(self, "Unclear word", label, text=e.get("ocr", ""))
         if ok and text.strip():
-            same = " ".join(text.split()) == e.get("ocr")
-            done = jobs.fix_word(self.book(), e, text, "right as read" if same else "typed")
-            self._word_done(e, done, f"“{e.get('ocr', '')}” is right as read." if same else
-                            f"Saved “{' '.join(text.split())}” for “{e.get('ocr', '')}” on image "
-                            f"{e['where']['image']}; that page will be translated again.")
+            self._word_fix(e, text)
+
+    def word_use(self):
+        """The first reading another reader gave for the word."""
+        from .. import spots
+        e = self._entry()
+        sugg = spots.word_suggestions(self.book(), e) if e and e["action"] == "word" else []
+        if sugg:
+            self._word_fix(e, sugg[0]["text"])
 
     def word_ok(self):
         e = self._entry()
         if e and e["action"] == "word":
-            done = jobs.fix_word(self.book(), e, e.get("ocr", ""), "right as read")
-            self._word_done(e, done, f"“{e.get('ocr', '')}” is right as read.")
+            self._word_fix(e, e.get("ocr", ""))
 
     def spot_type(self):
         e = self._entry()
@@ -1519,9 +1571,17 @@ class Main(BookMenu, QMainWindow):
         self.st.apply_spot_env()
 
         def done(r):
-            self.say(f"Unclear spots: {r['settled']} settled without asking you"
-                     + (" (" + ", ".join(f"{spots.NAMES[k]} {v}" for k, v in r["by"].items()) + ")" if r["by"] else "")
-                     + f"; {r['left']} left for you.")
+            w = r.get("words") or {}
+            said = []
+            if r["settled"] or r["left"]:
+                said.append(f"Unclear spots: {r['settled']} settled without asking you"
+                            + (" (" + ", ".join(f"{spots.NAMES[k]} {v}" for k, v in r["by"].items()) + ")"
+                               if r["by"] else "") + f"; {r['left']} left for you.")
+            if w.get("settled") or w.get("left"):
+                said.append(f"Unclear words: {w['settled']} settled without asking you"
+                            + (f" ({w['changed']} changed)" if w.get("changed") else "")
+                            + f"; {w['left']} left for you.")
+            self.say(" ".join(said) or "No unclear spots or words.")
             self.show_rescan(b)
             if then:
                 then()
@@ -1763,7 +1823,8 @@ class Main(BookMenu, QMainWindow):
                 self.start("AI reads decorated first letters", jobs.read_initials_with_ai, b,
                            self.st.initial_reader, then=lambda r: after(result), **self.st.initial_kwargs())
                 return
-            if b and self.st.spot_chain and any(e["action"] == "unclear" for e in jobs.rescan_report(b)["rescan"]):
+            rep = jobs.rescan_report(b) if b and self.st.spot_chain else {}
+            if rep and (any(e["action"] == "unclear" for e in rep["rescan"]) or rep.get("unclear_words")):
                 self._resolve_spots(b, then=lambda: then and then(result))
             elif then:
                 then(result)

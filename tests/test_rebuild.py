@@ -644,3 +644,60 @@ def test_facing_edition_from_flow_pages(tmp_path):
     assert doc.xref_get_key(cat, "PageLayout")[1] == "/TwoPageLeft"
     assert "R2L" in doc.xref_get_key(cat, "ViewerPreferences")[1]
     assert json.loads((tmp_path / "facing.json").read_text(encoding="utf-8"))["openings"] == rep["openings"]
+
+
+def test_facing_trim_follows_the_shape_of_the_photographed_pages():
+    from preserved_translations.rebuild import flow as FL
+    one = lambda w, h, x=None: FL.facing_trim([{"image": "a", "x": x or [0, w]}], {"a": (w, h)})  # noqa: E731
+    assert one(1000, 1500) == "6x9 in"
+    assert one(1401, 1979) == "A5"                       # of the sizes shaped like it, the one nearest 6x9
+    assert one(2800, 1979, [0, 1400]) == "A5"            # a photo of two pages: each half is a page
+    assert one(1200, 1700) in ("A5", "14x21 cm", "12x17 cm", "17x24 cm")
+    assert one(1000, 1300) == "8.5x11 in" or one(1000, 1300) in FL.FACING_TRIMS
+    assert FL.facing_trim([], {}) == "6x9 in" and FL.facing_trim([{"image": "b", "x": [0, 9]}], {}) == "6x9 in"
+
+
+def test_facing_edition_marks_footnote_lines_and_carries_the_original_text(tmp_path):
+    """A footnote set at the foot of a translated page marks its own lines
+    on the original opposite; the original pages can be searched."""
+    import pymupdf
+    from PIL import Image, ImageDraw
+    from preserved_translations.rebuild import flow as FL
+    work, models = _facing_work(tmp_path)
+    stem, m = models[0]
+    notes = [dict(_flow_item("f1", "הערה א", role="footnote", stream="0:n", level=9, y=1300)),
+             dict(_flow_item("f2", "הערה ב", role="footnote", stream="0:n", level=9, y=1380))]
+    m["items"] += notes
+    im = Image.open(work / "pages" / "001.png")
+    d = ImageDraw.Draw(im)
+    for it in notes:
+        x0, y0, x1, y1 = it["lines"][0]["bbox"]
+        d.rectangle([x0, y0 + 8, x1, y1 - 8], fill=(40, 40, 40))
+    im.save(work / "pages" / "001.png")
+    tr = json.loads((work / "translations" / "001.json").read_text(encoding="utf-8"))
+    tr["s1"] = "A long[^1] paragraph that goes on and on. " + tr["s1"] + " Its last[^2] words."
+    tr["f1"], tr["f2"] = "[^1]: The first note.", "[^2]: The second note."
+    (work / "translations" / "001.json").write_text(json.dumps(tr), encoding="utf-8")
+    (work / "layout").mkdir()
+    (work / "layout" / "001.json").write_text(json.dumps({
+        "image": "001.png", "size": [1000, 1500], "direction": "rtl", "streams": [{"id": "0:0", "page": 0}],
+        "segments": [{"id": "s1", "kind": "text", "stream": "0:0", "bbox": [100, 200, 900, 270], "text": "שורה ראשונה",
+                      "lines": [{"bbox": [100, 200, 900, 230], "text": "שורה ראשונה"},
+                                {"bbox": [100, 240, 900, 270], "text": "שורה שנייה"}]}]}), encoding="utf-8")
+    rep = FL.facing_edition(work, models, None, F.FONT_SETS["seforim"], tmp_path / "facing.pdf", progress=lambda *a: None)
+    assert rep["trim"] == "6x9 in" and rep["footnotes"] == 2
+    doc = pymupdf.open(tmp_path / "facing.pdf")
+    n17 = rep["most_pages_for_one"]
+    assert n17 >= 2 and "The first note." in doc[1].get_text() and "The second note." in doc[2 * n17 - 1].get_text()
+    row = lambda y: 18 + y * 612 / 1500                                         # noqa: E731  (the picture on its page)
+    first, last = _blue_rows(doc[0]), _blue_rows(doc[2 * (n17 - 1)])
+    in_ = lambda rows, y0, y1: sum(1 for r in rows if row(y0) - 1 <= r <= row(y1) + 1)   # noqa: E731
+    assert in_(first, 1300, 1330) >= 8 and in_(first, 1380, 1410) == 0          # note 1 beside the first page only
+    assert in_(last, 1380, 1410) >= 8 and in_(last, 1300, 1330) == 0            # note 2 beside the last
+    # the original's own text lies over its picture, each time the page is shown
+    for j in range(n17):
+        page = doc[2 * j]
+        found = page.search_for("ראשונה")
+        assert "שנייה" in page.get_text() and found
+        assert all(row(190) < r.y0 < r.y1 < row(245) and 30 < r.x0 < r.x1 < 240 for r in found)   # at the line's left end
+    assert not doc[2 * n17].get_text().strip()                                    # page 18 has no layout here

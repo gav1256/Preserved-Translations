@@ -81,7 +81,12 @@ Rules:
    Torah terms kept or translated, pronunciation, added references). Follow
    them in every paragraph, inside quoted verses too, so that every part of
    the book reads the same; a glossary entry or "book.house_rules" still wins.
-9. Write natural, scholarly {tgt} as used in works of this kind.{extra}
+9. Write natural, scholarly {tgt} as used in works of this kind, and say
+   what the source says and no more: a word the {tgt} sentence needs in
+   order to be read (a verb or noun the terse source leaves unsaid) goes in
+   [square brackets]; an explanation, a reason, a number or a describing
+   word the source does not state ("immediately", "ten", "deep") is not
+   added at all. A quotation the source cuts short stays cut short.{extra}
 
 Answer with ONLY a JSON object:
 {{"translations": {{"<paragraph id>": "<translation>", ...}},

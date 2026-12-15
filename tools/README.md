@@ -80,6 +80,10 @@ judge's answers are kept in `~/.cache/preserved-translations/translation-eval` (
    own switches; `--convention divine_name=g-d --convention names=english` sets the book's conventions
    (the default is what the app gives a new book). `--noise 0.03` sends the text as a scan might be read (no vowel points, 3% of the letters
    swapped for a look-alike, lost, or a word broken); `--strip-points` only takes the points off.
+   `--markers` plants note markers in every passage the way the page reader marks them (a raised numeral
+   about every 22 words) and reports how they come back: in the translation as sent, put back by the
+   program, in order, how far from their place, at the end of a clause where they closed one.
+   `--lang-hints` gives the Gemara passages the paragraph language the page reader finds (`lang: Aramaic`).
    `--profile model` lets the app ask for the book profile itself (one more request per passage; the
    default gives title and genre from Sefaria). A translation is kept per configuration and passage
    and a judge's answer per request, so a second run costs only what changed; `--fresh` asks again.
@@ -108,9 +112,13 @@ judge's answers are kept in `~/.cache/preserved-translations/translation-eval` (
 | `refs added` | references the translation gives that the source does not (count per passage, not scored) |
 | `conv` | paragraphs that keep the book's conventions (`book.json` "conventions": no "God" in a book that writes Hashem, no "Moses" in one that writes Moshe); not scored |
 | `lead` | paragraphs that do not open in Hebrew letters (lead words of a commentary translated); not scored |
+| `garbled` | words that are not words, per passage: half in Hebrew letters, two run together, a small word twice (`check.garbled_words`); not scored |
 | `chrF`, `chrF++` | closeness to the published translation: a trend line only (some published versions are elucidated and two to four times as long) |
 | `mqm`, `err/1000w` | the judge: 100 less weighted errors per 100 source words; weighted errors per 1000 source words (minor 1, major 5, critical 10) |
 | `overall` | mean of `det`, `mqm` (when judged) and `consistency` |
+
+The judge sometimes lists a point and says in the same breath that it is no error; such entries are not
+counted (`parse_errors`).
 
 Known limits: each passage is its own little book, so `consistency` measures the prompt's conventions,
 not the book glossary; a judge of the same model family as the translator is lenient with it (use

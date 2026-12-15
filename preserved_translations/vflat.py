@@ -21,6 +21,9 @@ vFlat's servers or the phone.
   printed page number: a missing page is added in its place, a page the
   rescan table asked to retake is replaced, and a page already there is
   kept as a second reading of it (better-read lines are taken from it).
+- quick_check(): the new photos looked at as they arrive, without OCR:
+  one far less sharp than the book's other photos, or saved twice, is
+  named at once, while the book is still open on the table.
 """
 from __future__ import annotations
 
@@ -180,6 +183,111 @@ def new_photos(book: Book | None, folder: Path | None = None) -> list[Path]:
         return []
     seen = set(v.get("seen") or [])
     return [f for f in photos(folder) if f.name not in seen]
+
+
+# --- new photos looked at as they arrive (no OCR) --------------------------------
+BLURRED = 0.4          # a photo under this share of the book's usual sharpness looks blurred
+QUICK_REF = 12         # photos the book already has that give its usual sharpness
+_quick: dict[tuple, tuple] = {}      # (path, size, time) -> (sharpness, hash of the bytes)
+
+
+def sharpness(photo: Path, height: int = 1600, tile: int = 64) -> float | None:
+    """How sharp the print of a photo is, without reading it: the variance
+    of the Laplacian over the squares that hold print, with the contrast
+    taken out and every photo scaled to one height, so photos of one book
+    compare. About 0.4-0.6 for a sharp page; a photo out of focus or moved
+    gets under half of that. None: no print found (a blank page, a picture)."""
+    import cv2
+    import numpy as np
+    try:
+        g = cv2.imdecode(np.fromfile(str(photo), np.uint8), cv2.IMREAD_GRAYSCALE)
+    except OSError:
+        return None
+    if g is None or g.shape[0] < 200 or g.shape[1] < 200:
+        return None
+    k = height / g.shape[0]
+    g = cv2.resize(g, (max(8, int(g.shape[1] * k)), height), interpolation=cv2.INTER_AREA).astype(np.float32)
+    lap = cv2.Laplacian(g, cv2.CV_32F)
+    vals = []
+    for y in range(0, g.shape[0] - tile + 1, tile):
+        for x in range(0, g.shape[1] - tile + 1, tile):
+            sd = float(g[y:y + tile, x:x + tile].std())
+            if sd >= 25:
+                vals.append(float(lap[y:y + tile, x:x + tile].var()) / sd ** 2)
+    return float(np.median(vals)) if len(vals) >= 12 else None
+
+
+def _looked(p: Path) -> tuple | None:
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    return _quick.get((str(p), st.st_size, st.st_mtime_ns))
+
+
+def _look(p: Path) -> tuple | None:
+    import hashlib
+    try:
+        st = p.stat()
+        k = (str(p), st.st_size, st.st_mtime_ns)
+        if k not in _quick:
+            _quick[k] = (sharpness(p), hashlib.sha1(p.read_bytes()).hexdigest())
+        return _quick[k]
+    except OSError:
+        return None
+
+
+def quick_check(book: Book | None, budget: int = 8) -> list[dict]:
+    """The new photos in the book's vFlat folder that should be taken again,
+    found without OCR as they arrive: [{"photo": file name, "number":
+    vFlat's number, "what": "blurred" | "same", "as": the other photo's
+    number}]. blurred: under BLURRED of the usual sharpness of the book's
+    photos (the median of the new ones and the last QUICK_REF it has);
+    same: the very same picture as another photo of the folder. At most
+    BUDGET photos are measured per call (a twentieth of a second each); the
+    rest wait for the next call, so the window never stands still."""
+    new = new_photos(book)
+    if not new:
+        return []
+    folder = new[0].parent
+    names = {f.name for f in new}
+    old = [f for f in photos(folder) if f.name not in names][-QUICK_REF:]
+    for f in new + old:
+        if budget <= 0:
+            break
+        if _looked(f) is None:
+            _look(f)
+            budget -= 1
+    got = {f: _looked(f) for f in new + old}
+    vals = sorted(v[0] for v in got.values() if v and v[0] is not None)
+    usual = vals[len(vals) // 2] if len(vals) >= 5 else None
+    by_hash: dict[str, Path] = {}
+    out = []
+    for f in old + new:
+        v = got.get(f)
+        if not v:
+            continue
+        first = by_hash.setdefault(v[1], f)
+        if f.name not in names:
+            continue
+        if first is not f:
+            out.append({"photo": f.name, "number": photo_number(f), "what": "same", "as": photo_number(first)})
+        elif usual and v[0] is not None and v[0] < BLURRED * usual:
+            out.append({"photo": f.name, "number": photo_number(f), "what": "blurred"})
+    return out
+
+
+def quick_text(found: list[dict]) -> str:
+    """quick_check's findings in a line for the person ('' when none)."""
+    blurred = [str(d["number"] or d["photo"]) for d in found if d["what"] == "blurred"]
+    same = [f"{d['number'] or d['photo']} (as {d['as']})" for d in found if d["what"] == "same"]
+    parts = []
+    if blurred:
+        parts.append(f"Photo{'s' if len(blurred) > 1 else ''} {', '.join(blurred[:8])}{'…' if len(blurred) > 8 else ''} "
+                     f"look{'' if len(blurred) > 1 else 's'} blurred: take {'them' if len(blurred) > 1 else 'it'} again.")
+    if same:
+        parts.append(f"Saved twice: {', '.join(same[:8])}{'…' if len(same) > 8 else ''}.")
+    return " ".join(parts)
 
 
 # --- printed page numbers ------------------------------------------------------

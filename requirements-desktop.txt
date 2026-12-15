@@ -4,3 +4,4 @@ mcp>=1.10         # MCP server for the Claude / ChatGPT desktop apps
 openai>=1.40      # local models (Ollama, LM Studio), xAI, Gemini, OpenRouter, OpenAI
 keyring>=25       # API keys in the system keychain
 platformdirs>=4
+onnxruntime>=1.17 # optional: the second line reader (HeOCR) that settles unclear words on this computer; the app runs without it

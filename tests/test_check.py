@@ -221,3 +221,31 @@ def test_conventions_only_for_hebrew_into_english_of_a_type_without_its_own(tmp_
     assert T.default_conventions(STYLES["general"], "French", "English") == {}
     assert T.default_conventions(STYLES["general"], "English", "Hebrew") == {}
     assert T.default_conventions(STYLES["shiurim"], "Hebrew", "English") == {}   # its house style fixes them
+
+
+# ---------------------------------------------------------------- garbled words
+
+def test_garbled_words_are_seen():
+    from preserved_translations.check import garbled_words, vocabulary
+    assert "half in Hebrew letters: 'bulמוס'" in garbled_words("One seized by bulמוס is fed")[0]
+    assert "run together: 'andwith' (and with?)" in garbled_words("he speaks arrogantly andwith pride")[0]
+    assert "'tobe' (to be?)" in garbled_words("the World to Come, tobe sated there")[0]
+    assert "written twice: 'the the'" in garbled_words("He gave the the Torah")[0]
+    # a rare word with a small word in front of one the book uses elsewhere
+    book = vocabulary(["the kingdom of the priests and the kingdom of heaven"])
+    assert garbled_words("thekingdom is his", book) and not garbled_words("thekingdom is his")
+    assert check(HE, EN.replace("until morning.", "until morning andwith it.")) != []
+
+
+def test_real_words_are_not_garbled():
+    from preserved_translations.check import garbled_words, vocabulary
+    book = vocabulary(["other able land give have other able land give have hold holds self ever"] * 3)
+    ok = ("Another notable island: he withholds nothing and forgives. Into the house, onto the roof, therefore "
+          "today he will behave. Whenever she herself said that that was so, he had had enough. It is in Inbar. "
+          "The anashim and the nashim came; **Bereishit.** In the beginning [^3] of the Torah (to wit, to all).")
+    assert garbled_words(ok, book) == [] and garbled_words(ok) == []
+    assert check(HE, EN) == []
+    # Hebrew quoted beside English is not a mixed word
+    assert garbled_words('the word אמון (amon) and "bereishit" בראשית, R. יוחנן-like') == []
+    # a word the book writes elsewhere is a word, whatever it looks like
+    assert garbled_words("andwith", vocabulary(["andwith"])) == []
