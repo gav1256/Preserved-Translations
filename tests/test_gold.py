@@ -255,7 +255,7 @@ def test_quote_marks_taken_book_wide(tmp_path, package, monkeypatch):
 
 def test_quote_marks_leave_translated_pages_and_follow_the_record(tmp_path, package, monkeypatch):
     b = _hebrew_book(tmp_path, package, monkeypatch)
-    (b.work / "translations" / "p001.json").write_text("{}")
+    (b.work / "translations" / "p001.json").write_text("{}", encoding="utf-8")
     assert spots.quote_marks(b)["pages"] == 0                                    # translated: left as it is
     (b.work / "translations" / "p001.json").unlink()
     # the person found two of the marks wrong: the rule is off for this book
