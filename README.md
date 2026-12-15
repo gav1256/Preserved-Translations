@@ -171,6 +171,15 @@ type the word as printed, or press *It is right*. Only that word changes
 (`word_fixes` on the line; noted in `work/rescan/history.jsonl` and put back
 if the page is read again). A word that is right as read keeps the page's
 translation.
+Before you are asked, each word is read again by other readers (the
+second line reader on this computer, our OCR close up, then the web readers
+chosen in Settings; of a word only its stretch of the line is sent). A word
+is settled without you when a reader that is not an AI model read the same
+letters and the word list knows the word; it is changed only to a known word
+in place of an unknown one. An AI model's word is only ever a suggestion
+unless such a reader read the same. What is left shows the readings (*Use
+"…"*). After you answer one word, the other unclear words OCR read the same
+way can take the same answer (*Fix 4 more like this*).
 
 **The language, from the pages themselves.** Once a book is read, the reader
 says what it is written in from all its text (`work/language.json`) and what
@@ -304,7 +313,11 @@ stays as photographed and the translation beside it is set as running text
 at a reading size (11 pt, the flowing edition's type, footnotes at the foot
 of the page). The run starts anew at each printed page. A translation longer
 than its page goes on over further pages; the original is repeated beside
-each one, with a thin line in the margin at the lines that page translates.
+each one, with a thin line in the margin at the lines that page translates
+(a footnote at the foot of the page marks its own lines). The page size
+follows the shape of the photographed pages, so both pages of an opening
+match, and the original pages carry their OCR text, so the PDF can be
+searched in both languages.
 
 ### Clean rebuild, and the flowing edition of a translation
 

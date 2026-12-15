@@ -853,6 +853,8 @@ class Main(BookMenu, QMainWindow):
         self.b_ai = QPushButton("Try other readers")
         self.b_word_ok = QPushButton("It is right")
         self.b_word_ok.setToolTip("The word is printed as OCR read it. It is taken off the list.")
+        self.b_word_use = QPushButton()
+        self.b_word_use.setToolTip("Another reader read the boxed word this way. Use it if that is what is printed.")
         self.crop = QLabel()
         self.crop.setAlignment(Qt.AlignCenter)
         self.crop.hide()
@@ -860,7 +862,7 @@ class Main(BookMenu, QMainWindow):
                       (self.b_move, self.rescan_move), (self.b_remove, self.rescan_remove), (self.b_skip, self.rescan_skip)):
             b.clicked.connect(fn)
             rrow.addWidget(b)
-        for b, fn in ((self.b_type, self.spot_type), (self.b_word_ok, self.word_ok),
+        for b, fn in ((self.b_word_use, self.word_use), (self.b_type, self.spot_type), (self.b_word_ok, self.word_ok),
                       (self.b_close, self.spot_photo), (self.b_ai, self.spot_ai)):
             b.clicked.connect(fn)
             rrow.insertWidget(rrow.count() - 1, b)
@@ -1127,7 +1129,12 @@ class Main(BookMenu, QMainWindow):
         if not new:
             self.vflat_row.hide()
             return
-        self.vflat_lbl.setText(f"<b>{len(new)} new photo(s)</b> in this book's vFlat folder.")
+        try:        # looked at as they arrive, without OCR: a blurred photo is named while the book is still open
+            quick = vflat.quick_text(vflat.quick_check(b))
+        except Exception:  # noqa: BLE001 - a photo still being written
+            quick = ""
+        self.vflat_lbl.setText(f"<b>{len(new)} new photo(s)</b> in this book's vFlat folder."
+                               + (f" <span style='color:#b00020'>{quick}</span>" if quick else ""))
         self.b_vflat.setEnabled(self.thread is None)
         self.vflat_row.show()
 
@@ -1239,6 +1246,14 @@ class Main(BookMenu, QMainWindow):
             w.setVisible(spot)
             w.setEnabled(not busy)
         self.b_ai.setVisible(spot or word)
+        sugg = []
+        if word and self.book():
+            from .. import spots
+            sugg = spots.word_suggestions(self.book(), e)
+        self.b_word_use.setVisible(bool(sugg))
+        self.b_word_use.setEnabled(not busy)
+        if sugg:
+            self.b_word_use.setText(f"Use “{sugg[0]['text']}”")
         self.b_type.setVisible(spot or word)
         self.b_type.setText("Type the word…" if word else "Type the text…")
         self.b_word_ok.setVisible(word)
@@ -1491,6 +1506,14 @@ class Main(BookMenu, QMainWindow):
             text, ok = QInputDialog.getText(self, "Unclear word", label, text=e.get("ocr", ""))
         if ok and text.strip():
             self._word_fix(e, text)
+
+    def word_use(self):
+        """The first reading another reader gave for the word."""
+        from .. import spots
+        e = self._entry()
+        sugg = spots.word_suggestions(self.book(), e) if e and e["action"] == "word" else []
+        if sugg:
+            self._word_fix(e, sugg[0]["text"])
 
     def word_ok(self):
         e = self._entry()

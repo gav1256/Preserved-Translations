@@ -174,3 +174,45 @@ def test_sync_replaces_a_page_to_retake(tmp_path, monkeypatch):
     assert [(n, k) for _, n, k in res["replaced"]] == [(2, "p002")]
     assert not (b.work / "layout" / "p002.json").exists()      # read again on the next 'Read pages'
     assert b.upload_names()["p002"] == f"{NAME} - 4.jpg"
+
+
+# --- new photos looked at as they arrive (no OCR) -----------------------------------------
+def _text_photo(path, n, blur=0.0):
+    from PIL import ImageFilter
+    from .conftest import make_page
+    make_page(path.with_suffix(".png"), n)
+    im = Image.open(path.with_suffix(".png")).convert("RGB")
+    if blur:
+        im = im.filter(ImageFilter.GaussianBlur(blur))
+    im.save(path, quality=90)
+    path.with_suffix(".png").unlink()
+
+
+def test_new_photos_are_looked_at_as_they_arrive(tmp_path):
+    root = tmp_path / "VFlat_Scans"
+    d = root / f"{DEV} - {NAME}"
+    d.mkdir(parents=True)
+    for i in range(1, 5):
+        _text_photo(d / f"{NAME} - {i}.jpg", i)
+    lib = Library(tmp_path / "lib")
+    b = vflat.import_book(lib, d)
+    assert vflat.quick_check(b) == []                          # nothing new
+    sharp = vflat.sharpness(d / f"{NAME} - 1.jpg")
+    assert sharp and sharp > 0.2
+    _text_photo(d / f"{NAME} - 5.jpg", 5)
+    _text_photo(d / f"{NAME} - 6.jpg", 6, blur=2.5)             # out of focus
+    _text_photo(d / f"{NAME} - 7.jpg", 7)
+    (d / f"{NAME} - 8.jpg").write_bytes((d / f"{NAME} - 7.jpg").read_bytes())   # saved twice
+    assert vflat.sharpness(d / f"{NAME} - 6.jpg") < 0.4 * sharp
+    found = vflat.quick_check(b)
+    assert found == [{"photo": f"{NAME} - 6.jpg", "number": 6, "what": "blurred"},
+                     {"photo": f"{NAME} - 8.jpg", "number": 8, "what": "same", "as": 7}]
+    assert vflat.quick_text(found) == "Photo 6 looks blurred: take it again. Saved twice: 8 (as 7)."
+    assert vflat.quick_text([]) == ""
+    # a few at a time: what is not measured yet is not judged
+    vflat._quick.clear()
+    assert vflat.quick_check(b, budget=2) == []
+    assert len(vflat._quick) == 2 and len(vflat.quick_check(b, budget=20)) == 2
+    blank = d / f"{NAME} - 9.jpg"
+    Image.new("RGB", (800, 1100), "white").save(blank)
+    assert vflat.sharpness(blank) is None and len(vflat.quick_check(b)) == 2    # no print: not called blurred

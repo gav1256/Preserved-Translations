@@ -356,7 +356,7 @@ def test_window_offers_the_same_fix_for_words_read_alike(tmp_path, package, monk
         row = [r["action"] for r in w._rows].index("word")
         assert "Other readers suggest: “the”" in w.rescan_table.item(row, 3).text()
         w.rescan_table.selectRow(row)
-        assert not w.b_ai.isHidden()
+        assert not w.b_ai.isHidden() and w.b_word_use.text() == "Use “the”" and not w.b_word_use.isHidden()
         asked = []
         items = []
         monkeypatch.setattr(QInputDialog, "getItem", lambda *a, **k: (items.append(a[3]) or "the", True))
@@ -366,6 +366,7 @@ def test_window_offers_the_same_fix_for_words_read_alike(tmp_path, package, monk
         assert not [r for r in w._rows if r["action"] == "word"]
         for sid in ("s1", "s4", "s5"):
             assert _seg(b, sid)["text"] == LINE
+        assert w.b_word_use.isHidden()
     finally:
         w.vflat_timer.stop()
         w.close()
