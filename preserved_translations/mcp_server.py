@@ -39,7 +39,9 @@ and printed page; they may not be able to rescan, so carry on translating.
 read_pages reads a batch at a time: call it again until none is left, and say
 how far it is. Before translating a Hebrew book into English, show the person
 names_and_terms and ask if they want a change. After translating, show
-paragraphs_to_look_at. book_overview says where a book stands in one
+paragraphs_to_look_at and words_to_look_at (change a word everywhere with
+change_word). readers_record says how often each reader was right by the
+person's own answers. book_overview says where a book stands in one
 call. Other editions (clean rebuilt pages, the flowing
 edition, facing pages, the website) come from make_outputs; backup_book saves
 the whole book as one file."""
@@ -232,14 +234,111 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
     @server.tool()
     def word_list(book_id: str, find: str = "") -> str:
         """The book's word list (glossary): each name or term as the book
-        prints it and the one way the translation writes it. find: only lines
-        that hold this text. At most 300 lines are returned."""
+        prints it and the one way the translation writes it; once pages are
+        translated also "uses" (paragraphs that have the word), "kept" (how
+        many of them have this wording) and "also_written" (other wordings
+        the translator proposed, with how often). find: only lines that hold
+        this text. At most 300 lines are returned."""
         from . import terms
-        rows = terms.list_terms(lib.get(book_id))
+        rows = terms.list_with_usage(lib.get(book_id))
         f = find.strip().lower()
         hits = [t for t in rows if not f or f in f"{t.get('source', '')} {t.get('target', '')} {t.get('note', '')}".lower()]
-        out = [{k: t[k] for k in ("source", "target", "note") if t.get(k)} for t in hits[:300]]
+        out = []
+        for t in hits[:300]:
+            row = {k: t[k] for k in ("source", "target", "note") if t.get(k)}
+            if t.get("uses"):
+                row.update(uses=t["uses"], kept=t["kept"])
+            if t.get("variants"):
+                row["also_written"] = [{"target": v["target"], "times": v.get("n", 1)} for v in t["variants"][:5]]
+            out.append(row)
         return json.dumps({"words": len(rows), "shown": len(out), "list": out}, ensure_ascii=False)
+
+    @server.tool()
+    def words_to_look_at(book_id: str) -> str:
+        """Words of the word list the person should look at, the most pressing
+        first: the translator also wrote the word another way, or paragraphs
+        that have the word do not have the list's wording. Each: the word, its
+        wording now, uses and kept, also_written, why, and (when a change is
+        worth offering) "suggest" with "cost": paragraphs replaced at once and
+        paragraphs to translate again. Show them to the person; change a word
+        with change_word only on their word."""
+        from . import terms
+        b = lib.get(book_id)
+        offers = {terms._norm(c["source"]): c for c in terms.suggestions(b)}
+        out = []
+        for c in terms.conflicts(b)[:60]:
+            c = offers.get(terms._norm(c["source"]), c)
+            row = {"source": c["source"], "target": c["target"], "set_by": c["by"], "uses": c["uses"],
+                   "kept": c["kept"], "why": c["why"],
+                   "also_written": [{"target": v["target"], "times": v.get("n", 1)} for v in c["variants"][:5]],
+                   "not_followed_in": c["missed"][:20]}
+            if c.get("cost"):
+                row["suggest"] = c["suggest"]
+                row["cost"] = {"replaced_at_once": c["cost"]["in_place"], "to_translate_again": c["cost"]["again"],
+                               "requests_about": c["cost"]["pages"]}
+            out.append(row)
+        return json.dumps(out, ensure_ascii=False, indent=1) if out else "No words to look at."
+
+    @server.tool()
+    def change_word(book_id: str, source: str, target: str, note: str = "") -> str:
+        """Change how a word of the word list is written, in the pages already
+        translated too: the new wording is put in place of the old one wherever
+        the old one stands as written (no model), and the answer lists the
+        paragraphs that have the word and still not its wording
+        ("to_translate_again": translate each of those pages again with
+        translate_page_again, or leave them: they are in paragraphs_to_look_at).
+        Only on the person's word. For a word not in the list, or to remove
+        one, use set_word."""
+        from . import terms
+        b = lib.get(book_id)
+        if len(source) > 200 or len(target) > 200 or len(note) > 400 or not target.strip():
+            return "Not saved: give the word and its new wording (200 letters at most)."
+        if not any(terms._norm(t["source"]) == terms._norm(source) for t in terms.list_terms(b)):
+            return f"{source!r} is not in the word list: add it with set_word."
+        r = quiet(terms.change_term, b, source, target, note)
+        return json.dumps({"was": r["old"], "now": " ".join(target.split()),
+                           "replaced": {"paragraphs": r["replaced"]["paragraphs"], "places": r["replaced"]["places"],
+                                        "pages": r["replaced"]["pages"]},
+                           "to_translate_again": r["to_translate_again"][:80]}, ensure_ascii=False)
+
+    @server.tool()
+    def readers_record(book_id: str) -> str:
+        """How often each reader was right in this book, by the person's own
+        answers for unclear words and spots, and what that changed in what is
+        settled without asking ("lines": sentences to show the person). Also
+        "to_check": how many words were settled without asking and not
+        checked yet, with a sample of up to 10 (page key, spot, line, word,
+        the word as settled, what OCR read, the line around it). Ask the
+        person about each and call check_settled_word."""
+        from . import gold
+        b = lib.get(book_id)
+        rep = gold.report(b)
+        left = gold.settled_words(b)
+        smp = [{"page_key": e["where"]["key"], "spot": e["seg"], "line": e["line"], "word": e["word"],
+                "settled_as": e["ocr"], "ocr_read": e["was"], "in_line": jobs.word_context(b, e)}
+               for e in gold.sample(b, 10)]
+        return json.dumps({"lines": rep["lines"] or ["No record yet. It starts with the person's first answers."],
+                           "changed": rep["policy"], "to_check": len(left), "sample": smp},
+                          ensure_ascii=False, indent=1)
+
+    @server.tool()
+    def check_settled_word(book_id: str, page_key: str, spot: str, line: int, word: int, text: str = "") -> str:
+        """The person looked at a word that was settled without asking (from
+        readers_record "sample"): text empty = it is right; otherwise the word
+        as the person says it is printed (never your own guess). It counts in
+        the record of the rule that settled it."""
+        from . import gold
+        b = lib.get(book_id)
+        e = next((e for e in gold.settled_words(b) if e["where"]["key"] == page_key and e["seg"] == spot
+                  and e["line"] == line and e["word"] == word), None)
+        if e is None:
+            return "No such settled word: see readers_record."
+        text = " ".join(text.split())
+        if len(text) > 60:
+            return "Not saved: give the one word printed there."
+        if not quiet(gold.check_settled, b, e, text or None):
+            return "Not saved: the page was read again since. See readers_record."
+        return "Noted as right." if not text or text == e["ocr"] else "Saved. The page will be translated again."
 
     @server.tool()
     def set_word(book_id: str, source: str, target: str = "", note: str = "") -> str:

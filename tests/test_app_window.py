@@ -84,7 +84,8 @@ def test_names_and_terms(window, tmp_path, monkeypatch):
     b = w.book()
     assert w.b_conv.isEnabled() and "Moshe or Moses" in w.b_conv.toolTip()
     dlg = A.ConventionsDialog(b.title, jobs.book_conventions(b), w)
-    assert list(dlg.boxes) == ["divine_name", "names", "places", "terms", "pronunciation", "references"]
+    assert list(dlg.boxes) == ["divine_name", "names", "places", "terms", "pronunciation", "references",
+                               "supplied_words"]
     assert [bx.currentData() for bx in dlg.boxes.values()] == list(DEFAULT_CONVENTIONS.values())
     assert dlg.chosen() == DEFAULT_CONVENTIONS
     dlg.show()

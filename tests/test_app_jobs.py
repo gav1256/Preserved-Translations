@@ -49,7 +49,8 @@ def test_choices_made_before_the_first_translation_are_kept_and_sent(tmp_path, m
     assert jobs.book_conventions(b) == DEFAULT_CONVENTIONS       # what a new book would start with
     jobs.set_conventions(b, dict(DEFAULT_CONVENTIONS, divine_name="g-d", places="hebrew", references=""))
     assert json.loads((b.work / "book.json").read_text(encoding="utf-8")) == {"conventions": {
-        "divine_name": "g-d", "names": "hebrew", "places": "hebrew", "terms": "hebrew", "pronunciation": "sephardi"}}
+        "divine_name": "g-d", "names": "hebrew", "places": "hebrew", "terms": "hebrew", "pronunciation": "sephardi",
+        "supplied_words": "brackets"}}
     fake = use(monkeypatch, Fake())
     assert jobs.translate_book(b, "openai") == []
     sent = fake.calls[-1][1]["book"]["conventions"]

@@ -255,18 +255,26 @@ class SettingsDialog(QDialog):
         self.sp_dicta.setChecked("dicta" not in off)
         self.sp_google = QCheckBox("Google Vision (with the key above)")
         self.sp_google.setChecked("google" not in off)
+        self.sp_heocr = QCheckBox("Second reader on this computer (Hebrew)")
+        self.sp_heocr.setChecked("heocr" not in off)
+        self.sp_heocr.setToolTip("A reader that is not our OCR, run on this computer; nothing is sent. Tried first "
+                                 "on unclear spots and words. It also reads every line once for quote marks OCR "
+                                 "missed (a few seconds a page).")
         self.sp_first = QComboBox()
         for name, label in (("dicta", "Dicta"), ("google", "Google Vision"), ("engine", "Our OCR, close up")):
             self.sp_first.addItem(label, name)
         self.sp_first.setCurrentIndex(max(0, self.sp_first.findData(st.data.get("spot_first", "dicta"))))
-        chnote = QLabel("Unclear spots (often headings in a display typeface) are read again by these, then by "
+        chnote = QLabel("Unclear spots (often headings in a display typeface) are read again by the second "
+                        "reader on this computer, by these, then by "
                         "our own OCR close up, then by the AI model below if you turn it on. A reading of real "
                         "words that two readers agree on, or that is close to what OCR read, is used; you are "
                         "asked only about the rest, with the readings offered as suggestions. Only the small "
                         "crop of a spot is sent, never a page. Dicta's service is free for non-commercial use. "
-                        "Single unclear words are tried first by a second reader on this computer.")
+                        "Single unclear words go the same way. What is settled without asking follows your "
+                        "own answers in each book (Book → Readers' record).")
         chnote.setWordWrap(True)
         fr.addRow(QLabel("<b>Unclear spots</b>"))
+        fr.addRow(self.sp_heocr)
         fr.addRow(self.sp_dicta)
         fr.addRow(self.sp_google)
         fr.addRow("Try first", self.sp_first)
@@ -429,7 +437,8 @@ class SettingsDialog(QDialog):
         self.st.data["english_ocr"] = "google" if self.gocr.isChecked() else "tesseract"
         self.st.data["page_workers"] = self.page_workers.value()
         self.st.data["spot_reader"] = self.spot_backend.currentData() if self.spots.isChecked() else ""
-        self.st.data["spot_off"] = [n for n, cb in (("dicta", self.sp_dicta), ("google", self.sp_google))
+        self.st.data["spot_off"] = [n for n, cb in (("heocr", self.sp_heocr), ("dicta", self.sp_dicta),
+                                                    ("google", self.sp_google))
                                     if not cb.isChecked()]
         self.st.data["spot_first"] = self.sp_first.currentData()
         self.st.data["spot_model"] = self.spot_model.text().strip()
@@ -610,6 +619,8 @@ class ConventionsDialog(QDialog):
             for val, text in choices.items():
                 box.addItem(text, val)
             cur = str(self.conv.get(key) or "").strip()
+            if key == "supplied_words" and not cur:
+                cur = "brackets"                    # a book begun before this choice: brackets, as it was told
             if cur and cur.lower() not in choices:  # a sentence of the person's own, written into book.json
                 box.addItem("Your own wording: " + (cur if len(cur) <= 50 else cur[:50] + "…"), cur)
             box.addItem("No rule (the translator decides)", "")
@@ -1205,8 +1216,10 @@ class Main(BookMenu, QMainWindow):
             head += (f" Unclear words ({n_words}): single words OCR was not sure of. Look at each one, type it "
                      "as printed or say it is right."
                      + (f" The {len(words)} least sure are shown." if n_words > len(words) else ""))
+        from .. import gold
+        record = gold.report(b)["lines"][:1] if words else []      # the rest: Book → Readers' record
         self.rescan_lbl.setText(f"<b>{b.title}</b>: {head}{nums}"
-                                + ("<br>" + "<br>".join(notes) if notes else ""))
+                                + ("<br>" + "<br>".join(notes + record) if notes or record else ""))
         icons = {"add": "➕", "retake": "📷", "move": "↕", "remove": "✂", "unclear": "✎", "word": "✎", "check": "🔍",
                  "number": "#", "order": "⇄", "done": "✓"}
         self.rescan_table.setRowCount(len(rows))
@@ -1581,6 +1594,9 @@ class Main(BookMenu, QMainWindow):
                 said.append(f"Unclear words: {w['settled']} settled without asking you"
                             + (f" ({w['changed']} changed)" if w.get("changed") else "")
                             + f"; {w['left']} left for you.")
+            q = (r.get("quotes") or {}).get("changed", 0)
+            if q:
+                said.append(f"Quote marks: {q} taken from the second reader.")
             self.say(" ".join(said) or "No unclear spots or words.")
             self.show_rescan(b)
             if then:

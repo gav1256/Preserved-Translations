@@ -330,6 +330,63 @@ def conflicts(book, recount: bool = False) -> list[dict]:
     return out
 
 
+SUGGEST_TIMES = 3      # another rendering proposed this often is offered as the word's rendering
+
+
+def switch_cost(book, source: str, new: str) -> dict:
+    """What changing a term's rendering to NEW would take, before anything
+    is changed: {"paragraphs": translated paragraphs whose source has the
+    term, "in_place": those where the old rendering stands as written and
+    is simply replaced (no model), "again": those left to translate again,
+    "pages": the pages those are on (about one request each)}."""
+    from . import translate as T
+    work = _work(book)
+    k = _norm(source)
+    term = next((t for t in list_terms(book) if _norm(t["source"]) == k), None)
+    out = {"paragraphs": 0, "in_place": 0, "again": 0, "pages": 0}
+    if term is None or not _clean(new):
+        return out
+    olds = [a.strip() for a in re.split(r"\s*(?:/|;)\s*", re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", term.get("target") or ""))
+            if a.strip()]
+    pages = T.load_pages(work)
+    again = set()
+    for stem, pid, src, text in _units(work, pages, T.links_of(work, pages)):
+        hit = T.terms_in([term], src)
+        if not hit or not _sure(term, hit[0][1]):
+            continue
+        out["paragraphs"] += 1
+        if T.rendered(new, text):
+            continue
+        swapped, n = _swap(text, olds, _clean(new))
+        if n and T.rendered(new, swapped):
+            out["in_place"] += 1
+        else:
+            out["again"] += 1
+            again.add(stem)
+    out["pages"] = len(again)
+    return out
+
+
+def suggestions(book, recount: bool = False) -> list[dict]:
+    """Word-list changes to offer the person, from the book's own record:
+    a term for which the translator proposed the same other rendering
+    SUGGEST_TIMES times or more, or whose rendering under half of the
+    paragraphs that have it keep (four uses at least) while another
+    rendering was proposed. Each is the term's conflicts() row with
+    "suggest" (the rendering to change to) and "cost" (switch_cost: shown
+    before the change is made)."""
+    out = []
+    for c in conflicts(book, recount):
+        best = c["variants"][0] if c["variants"] else None
+        if not best:
+            continue
+        often = int(best.get("n", 0)) >= SUGGEST_TIMES
+        unkept = c["uses"] >= 4 and c["kept"] * 2 < c["uses"]
+        if often or unkept:
+            out.append({**c, "suggest": best["target"], "cost": switch_cost(book, c["source"], best["target"])})
+    return out
+
+
 def affected(book, source: str, loose: bool = False) -> list[dict]:
     """[{"page", "para"}]: the translated paragraphs whose source has this
     term and whose translation does not have its rendering in the word

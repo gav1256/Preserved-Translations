@@ -42,12 +42,14 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 DICTA_URL = "https://segmentserver.dicta.org.il/ocr/"
-READERS = ("dicta", "google", "engine", "ai")
+READERS = ("heocr", "dicta", "google", "engine", "ai")   # "heocr" runs on this computer and is tried first
 NAMES = {"dicta": "Dicta OCR", "google": "Google Vision", "engine": "our OCR, close up", "ai": "AI model",
          "heocr": "second reader"}
 WORD_READERS = ("heocr", "engine", "dicta", "google", "ai")   # single words: this computer's readers first
 WORD_SURE = 0.90      # the second reader's least sure letter of a word it is "sure" of (0-1)
 WEB_WORDS = 200       # at most this many words (the least sure) go to web readers and the AI model
+LOOSE = ("changed-sure", "same-unsure")   # rules of judge_word not in use until a book's record turns them on (gold.py)
+QUOTE_SURE = 0.90     # quote marks all through the book: the second reader's least sure letter of the word
 _NIQQUD = re.compile(r"[֑-ׇ]")
 _STRIP = "()[],.;:\"'׳״!?-–—*"
 
@@ -115,6 +117,27 @@ def read_engine(crop: Path, hebrew: bool) -> list[str]:
     return out
 
 
+def read_heocr(book, entry: dict, reader=None) -> str:
+    """The second line reader (HeOCR, on this computer; not Tesseract) on an
+    unclear spot: each line of the box read from the page's picture, the
+    lines joined. "" when the box has no lines or it read nothing."""
+    from PIL import Image
+    from sefer_ocr import second
+    lay = json.loads((book.work / "layout" / f"{entry['where']['key']}.json").read_text(encoding="utf-8"))
+    sg = next((x for x in lay.get("segments", []) if x.get("id") == entry.get("seg")), None)
+    lines = [ln for ln in (sg or {}).get("lines", []) if ln.get("bbox")]
+    if not lines:
+        return ""
+    reader = reader or second.Reader()
+    out = []
+    with Image.open(book.work / "pages" / lay.get("image", "")) as im:
+        for ln in lines:
+            t = " ".join(w["s"] for w in reader.read_line(im, ln["bbox"]))
+            if t:
+                out.append(t)
+    return " ".join(out).translate(_QUOTE)
+
+
 def read_ai(crop: Path, hebrew: bool, backend: str, **kw) -> str:
     from .jobs import UNREADABLE, spot_prompt
     from .providers.llm import LLM
@@ -154,8 +177,9 @@ def ai_borne_out(text: str, ocr: str, readings: list[tuple[str, str]]) -> bool:
     model often writes the likely word in place of the printed one (an
     abbreviation, a rare, Aramaic or Yiddish word, a misprint), and what it
     writes is a real word, so the word list cannot catch it. Its reading
-    counts only when a reader that is not an AI model (Dicta, Google, our OCR
-    close up) read the same line (0.9 alike), and each of its words was read
+    counts only when a reader that is not an AI model (the second reader on
+    this computer, Dicta, Google, our OCR close up) read the same line (0.9
+    alike), and each of its words was read
     the same, letter for letter, by such a reader or by the page's own OCR:
     the AI model then only chooses between what the others read, and never
     brings in a word of its own."""
@@ -170,7 +194,8 @@ def ai_borne_out(text: str, ocr: str, readings: list[tuple[str, str]]) -> bool:
     return all(backed)
 
 
-def judge(ocr: str, readings: list[tuple[str, str]], lex: dict | None, seen: dict[str, int]) -> tuple[str, str] | None:
+def judge(ocr: str, readings: list[tuple[str, str]], lex: dict | None, seen: dict[str, int],
+          trust=()) -> tuple[str, str] | None:
     """The reading to use, as (text, reader), or None to ask the person.
     Used: a reading of the same line (close to what OCR read) with clearly
     more real words than OCR's; or a reading two readers agree on that is
@@ -178,7 +203,9 @@ def judge(ocr: str, readings: list[tuple[str, str]], lex: dict | None, seen: dic
     own text (it was right, only unsure). An AI model's reading is used only
     when the other readers bear out each word of it (ai_borne_out), and it
     counts as the second reader for another reader's text only when it read
-    just the same words."""
+    just the same words. trust: readers whose record in this book (gold.py:
+    the person's own answers) lets their reading of the same line stand
+    alone, when it has no fewer real words than OCR's."""
     ko = known_share(ocr, lex, seen)
     scored = sorted(((known_share(t, lex, seen), i, who, t) for i, (who, t) in enumerate(readings) if t),
                     key=lambda s: (-s[0], s[1]))
@@ -195,6 +222,8 @@ def judge(ocr: str, readings: list[tuple[str, str]], lex: dict | None, seen: dic
         if i not in usable or abs(len(_words(t)) - n_ocr) > 1:
             continue                              # words lost, or junk read beside the spot; an AI's own words
         if k >= max(0.75, ko + 0.2) and _sim(t, ocr) >= 0.5:
+            return t, who
+        if who in trust and who not in ("ai", "engine") and k >= ko and _sim(t, ocr) >= 0.5:
             return t, who
         # a second reader that read nearly the same; an AI model only when it read just the same
         # (where it differs it may have written the likely word, which bears nothing out)
@@ -218,10 +247,14 @@ def load_suggestions(work: Path) -> dict:
 
 def resolve(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -> dict:
     """The unclear spots (resolve_spots), then the single unclear words
-    (resolve_words), through the readers of `chain`. Returns what
-    resolve_spots returns, with "words": what resolve_words returns."""
+    (resolve_words), through the readers of `chain`, then the quote marks
+    of the pages not yet translated (quote_marks). Returns what
+    resolve_spots returns, with "words": what resolve_words returns and
+    "quotes": what quote_marks returns."""
     r = resolve_spots(book, chain, ai, **ai_kw)
     r["words"] = resolve_words(book, chain, ai, **ai_kw)
+    if chain is None or "heocr" in chain:
+        r["quotes"] = quote_marks(book)
     return r
 
 
@@ -232,7 +265,9 @@ def resolve_spots(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
     from sefer_ocr import lexicon
     from sefer_ocr.retakes import book_words
     from . import jobs
-    chain = [r for r in (chain or ["dicta", "google", "engine", "ai"]) if r in READERS]
+    from . import gold
+    chain = [r for r in (chain or ["heocr", "dicta", "google", "engine", "ai"]) if r in READERS]
+    chain.sort(key=lambda r: r != "heocr")      # what runs on this computer and is not our own OCR goes first
     if not ai:
         chain = [r for r in chain if r != "ai"]
     rep = jobs.rescan_report(book)
@@ -243,7 +278,12 @@ def resolve_spots(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
     hebrew = src == "Hebrew"
     lex = lexicon.load() if hebrew else None
     seen = book_words(book.work)
+    if not hebrew:
+        chain = [r for r in chain if r != "heocr"]
     sugg = load_suggestions(book.work)
+    trust = set(gold.book_policy(book)["trust"])
+    store = gold.load_readings(book.work)
+    heocr = None
     failed: set[str] = set()                   # a reader that can't be reached is not tried again
     settled, by = 0, {}
     for e in spots:
@@ -256,7 +296,14 @@ def resolve_spots(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
             if who in failed:
                 continue
             try:
-                if who == "dicta":
+                if who == "heocr":
+                    if heocr is None:
+                        from sefer_ocr import second
+                        if not second.available():
+                            raise RuntimeError("onnxruntime is not installed")
+                        heocr = second.Reader()
+                    got = [read_heocr(book, e, heocr)]
+                elif who == "dicta":
                     got = [read_dicta(crop, hebrew)]
                 elif who == "google":
                     got = [read_google(crop, hebrew)]
@@ -269,13 +316,16 @@ def resolve_spots(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
                 print(f"{NAMES[who]} could not be used ({type(err).__name__}); going on without it", flush=True)
                 continue
             readings += [(who, t) for t in got if t]
-            pick = judge(e.get("ocr", ""), readings, lex, seen)
+            pick = judge(e.get("ocr", ""), readings, lex, seen, trust)
             if pick:
                 break
         where = e["where"]
+        rid = f"spot:{where['key']}:{e['seg']}"
         if pick:
             text, who = pick
-            jobs.set_spot_text(book, where["key"], e["seg"], text, f"auto: {NAMES[who]}")
+            store.pop(rid, None)
+            jobs.set_spot_text(book, where["key"], e["seg"], text, f"auto: {NAMES[who]}",
+                               extra={"readings": [list(r) for r in readings]})
             settled += 1
             by[who] = by.get(who, 0) + 1
             sugg.pop(jobs.item_id(e) + ":" + e["seg"], None)
@@ -288,6 +338,9 @@ def resolve_spots(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
                     opts.append({"text": t, "by": NAMES[who]})
             if opts:
                 sugg[jobs.item_id(e) + ":" + e["seg"]] = opts[:4]
+            if readings:
+                store[rid] = {"r": [list(r) for r in readings]}
+    gold.save_readings(book.work, store)
     p = suggestions_path(book.work)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(sugg, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -305,6 +358,8 @@ def suggestions_for(book, entry: dict) -> list[dict]:
 # --- single unclear words ------------------------------------------------------------
 _QUOTE = str.maketrans({"״": '"', "“": '"', "”": '"', "„": '"', "׳": "'", "’": "'", "‘": "'"})
 _MARKS = re.compile("[\"'־-]")
+_QMARKS = re.compile("[\"']")
+_HEB = re.compile("[א-ת]")
 
 
 def _letters(t: str) -> str:
@@ -377,7 +432,7 @@ def _known(text: str, lex: dict | None, seen: dict[str, int], book: bool = True)
 
 
 def judge_word(ocr: str, readings: list[tuple[str, str, bool]], lex: dict | None,
-               seen: dict[str, int]) -> tuple[str, str] | None:
+               seen: dict[str, int], policy: dict | None = None) -> tuple[str, str] | None:
     """One unclear word: the text to put there, as (text, reader), or None
     to ask the person. readings: (reader, its word, is it sure).
 
@@ -393,7 +448,24 @@ def judge_word(ocr: str, readings: list[tuple[str, str, bool]], lex: dict | None
       that is not an AI model read the same letters: it never brings a word
       of its own. Our own OCR close up counts as the one more reader, never
       as the first (it errs where the page's OCR erred).
-    Everything else is left for the person, the readings as suggestions."""
+    Everything else is left for the person, the readings as suggestions.
+
+    policy (gold.policy: this book's record of the person's own answers):
+    "off" names rules that settled words wrongly here, and are not used;
+    "on" names the rules of LOOSE that proved right here: "changed-sure" (a
+    sure reader's other word though the word list does not know it, where
+    it does not know OCR's either) and "same-unsure" (the same letters by
+    one reader that is not sure)."""
+    got = judge_word_rule(ocr, readings, lex, seen, policy)
+    return got[:2] if got else None
+
+
+def judge_word_rule(ocr: str, readings: list[tuple[str, str, bool]], lex: dict | None, seen: dict[str, int],
+                    policy: dict | None = None) -> tuple[str, str, str] | None:
+    """judge_word, with the rule that settled the word as the third item:
+    "same-known", "same-two", "same-sure", "marks", "changed", or one of
+    LOOSE."""
+    on, off = set((policy or {}).get("on") or ()), set((policy or {}).get("off") or ())
     mine = _letters(ocr)
     if not mine:
         return None
@@ -408,17 +480,26 @@ def judge_word(ocr: str, readings: list[tuple[str, str, bool]], lex: dict | None
         who, t, sure = first
         more = len({r[0] for r in rs}) >= 2
         if letters == mine:
-            if _known(ocr, lex, seen) or sure or more:
+            rules = [r for ok, r in ((_known(ocr, lex, seen), "same-known"), (more, "same-two"), (sure, "same-sure"),
+                                     ("same-unsure" in on, "same-unsure")) if ok and r not in off]
+            if rules:
                 t = t.translate(_QUOTE)
-                if sure and not _NIQQUD.search((ocr + t).replace("־", "")) and _MARKS.sub("", t) == _MARKS.sub("", ocr.translate(_QUOTE)):
-                    return t, who
-                return ocr, who
+                if sure and "marks" not in off and t != ocr.translate(_QUOTE) and marks_kept(ocr, t) \
+                        and not _NIQQUD.search((ocr + t).replace("־", "")) \
+                        and _MARKS.sub("", t) == _MARKS.sub("", ocr.translate(_QUOTE)):
+                    return t, who, "marks"
+                return ocr, who, rules[0]
             continue
         if abs(len(letters) - len(mine)) > 2 or SequenceMatcher(None, letters, mine, autojunk=False).ratio() < 0.5:
             continue                             # not this word: something beside it, or a word run together
+        rule = None
         if (sure or more) and _known(t, lex, seen) and not _known(ocr, lex, seen, book=False):
+            rule = "changed"
+        elif sure and "changed-sure" in on and not _known(ocr, lex, seen, book=False):
+            rule = "changed-sure"
+        if rule and rule not in off:
             t = t.translate(_QUOTE)
-            return (t if _NIQQUD.search(ocr) else _NIQQUD.sub("", t)), who
+            return (t if _NIQQUD.search(ocr) else _NIQQUD.sub("", t)), who, rule
     return None
 
 
@@ -513,6 +594,7 @@ def resolve_words(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
     from sefer_ocr import lexicon
     from sefer_ocr.retakes import book_words
     from . import jobs
+    from . import gold
     chain = list(chain) if chain is not None else list(WORD_READERS)
     order = [r for r in WORD_READERS if r in chain and (r != "ai" or ai)]
     words = jobs.unclear_words(book, limit=None)
@@ -522,11 +604,13 @@ def resolve_words(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
     lex = lexicon.load() if hebrew else None
     seen = book_words(book.work)
     sugg = load_suggestions(book.work)
+    pol = gold.policy(book.work, lex, seen) if gold.notes(book.work) else None
+    store = {k: v for k, v in gold.load_readings(book.work).items() if not k.startswith("word:")}
     by_conf = sorted(words, key=lambda e: e["conf"] if e["conf"] is not None else 100)
     web_ok = {jobs.item_id(e) for e in by_conf[:WEB_WORDS]}
     rd = _WordReaders(book, hebrew, ai, ai_kw)
     failed: set[str] = set()
-    picks: list[tuple[dict, str, str]] = []
+    picks: list[tuple[dict, str, str, dict]] = []
     try:
         for e in words:
             readings: list[tuple[str, str, bool]] = []
@@ -542,14 +626,16 @@ def resolve_words(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
                     failed.add(who)
                     print(f"{NAMES[who]} could not be used ({type(err).__name__}); going on without it", flush=True)
                     continue
-                pick = judge_word(e["ocr"], readings, lex, seen)
+                pick = judge_word_rule(e["ocr"], readings, lex, seen, pol)
                 if pick:
                     break
             sid = jobs.item_id(e)
             if pick:
-                picks.append((e, pick[0], pick[1]))
+                picks.append((e, pick[0], pick[1], {"rule": pick[2], "readings": [list(r) for r in readings]}))
                 sugg.pop(sid, None)
                 continue
+            if readings:
+                store[sid] = {"ocr": e["ocr"], "r": [list(r) for r in readings]}
             opts, had = [], {e["ocr"]}
             for who, t, sure in sorted(readings, key=lambda r: (r[0] in ("ai", "engine"), not r[2])):
                 t = t.translate(_QUOTE)
@@ -564,8 +650,10 @@ def resolve_words(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
         rd.close()
     # settled last and from the end of each line backwards, so the places of the words still to do hold
     by, changed, settled = {}, 0, 0
-    for e, text, who in sorted(picks, key=lambda p: (p[0]["where"]["key"], p[0]["seg"], p[0]["line"], -p[0]["word"])):
-        if not jobs.fix_word(book, e, text, f"auto: {NAMES[who]}", recheck=False):
+    gold.save_readings(book.work, store)
+    for e, text, who, extra in sorted(picks, key=lambda p: (p[0]["where"]["key"], p[0]["seg"], p[0]["line"],
+                                                            -p[0]["word"])):
+        if not jobs.fix_word(book, e, text, f"auto: {NAMES[who]}", recheck=False, extra=extra):
             continue
         settled += 1
         changed += text != e["ocr"]
@@ -585,3 +673,129 @@ def word_suggestions(book, entry: dict) -> list[dict]:
     from . import jobs
     return [s for s in load_suggestions(book.work).get(jobs.item_id(entry), [])
             if isinstance(s, dict) and s.get("ocr") == entry.get("ocr")]
+
+
+# --- quote marks all through the book ------------------------------------------------
+
+
+def marks_kept(ocr: str, reading: str) -> bool:
+    """May the reader's quote marks stand in place of OCR's? It may add a
+    mark, read ' for " (or the other way), or read one mark where OCR has
+    two in a row; it may not take a mark away: on the 7 real Pninei pages
+    every one of 20 marks added or changed was as printed, and every one of
+    4 taken away was printed after all (a faint mark the reader lost)."""
+    one = re.sub("[\"']{2,}", lambda m: m.group(0)[-1], ocr.translate(_QUOTE))
+    return len(_QMARKS.findall(reading.translate(_QUOTE))) >= len(_QMARKS.findall(one))
+
+
+def quotes_path(work: Path) -> Path:
+    return Path(work) / "rescan" / "quotes.json"
+
+
+def quote_candidates(ws: list[dict], got: list[dict], sure: float = QUOTE_SURE) -> list[tuple[int, str]]:
+    """(word of the line, its text with the second reader's quote marks) for
+    the words of one line where the second reader read the same letters,
+    is sure of them, and differs from OCR only in a quote mark (' or "): a
+    mark OCR missed, put in, or read as the other. Words with vowel points
+    are left alone (the reader's points are a matter of their own)."""
+    a, b = [_letters(w["text"]) for w in ws], [_letters(w["s"]) for w in got]
+    out = []
+    for op, i1, i2, j1, j2 in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if op != "equal":
+            continue
+        for i, j in zip(range(i1, i2), range(j1, j2)):
+            o, t = ws[i]["text"].translate(_QUOTE), got[j]["s"].translate(_QUOTE)
+            if t == o or got[j]["p"] < sure or not a[i] or ws[i].get("x0") is None:
+                continue
+            if _NIQQUD.search(o + t) or not _HEB.search(o) or _QMARKS.sub("", t) != _QMARKS.sub("", o) \
+                    or not marks_kept(o, t):
+                continue
+            out.append((i, t))
+    return out
+
+
+def quote_marks(book, sure: float = QUOTE_SURE, write: bool = True, progress=None) -> dict:
+    """Quote marks book-wide. OCR often drops or mistakes the ' of an
+    abbreviation or the marks round a quoted word, on words it is otherwise
+    sure of, so nothing lists them. The second line reader (HeOCR, on this
+    computer) reads every line of the pages not yet translated; where it
+    read the same letters, is sure, and differs only in a quote mark, its
+    marks are taken (noted in history.jsonl as "auto: second reader", rule
+    "quotes", so they are put back after a re-read and can be checked with
+    the other settled words). Unclear words still on the person's list,
+    words already settled, running heads and page numbers are left alone.
+    A page is read once (work/rescan/quotes.json). Not run where the book's
+    record turned the rule off (gold.py).
+    Returns {"changed": words, "pages": pages read, "lines": n} (and
+    "found": the words, as rows like the unclear words' with "new", when
+    write is False)."""
+    from PIL import Image
+    from sefer_ocr import layout as L
+    from sefer_ocr import rescan, second
+    from . import gold, jobs
+    out = {"changed": 0, "pages": 0, "lines": 0}
+    if not jobs.is_hebrew_letters(book) or not second.available() or not (book.work / "layout").is_dir():
+        return out
+    if write and "quotes" in gold.book_policy(book)["off"]:
+        return out
+    try:
+        done = json.loads(quotes_path(book.work).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        done = {}
+    listed = {(e["where"]["key"], e["seg"], e["line"], e["word"]) for e in jobs.unclear_words(book, limit=None)}
+    todo = []
+    for lp in sorted((book.work / "layout").glob("*.json")):
+        key = lp.stem
+        stamp = jobs._page_stamp(book, key)
+        if (write and done.get(key) == stamp and stamp) or (book.work / "translations" / f"{key}.json").exists():
+            continue
+        todo.append((lp, key, stamp))
+    if not todo:
+        return out
+    reader = second.Reader()
+    found = []
+    for n, (lp, key, stamp) in enumerate(todo):
+        if progress:
+            progress(n, len(todo), key)
+        try:
+            lay = json.loads(lp.read_text(encoding="utf-8"))
+            im = Image.open(book.work / "pages" / lay.get("image", ""))
+        except (OSError, ValueError):
+            continue
+        picks = []
+        with im:
+            for sg in lay.get("segments", []):
+                if sg.get("role") in ("head", "foot", "pageno") or sg.get("fixed_by") or not sg.get("id") \
+                        or sg.get("kind") == "keep":
+                    continue
+                for li, ln in enumerate(sg.get("lines", [])):
+                    ws = L.line_words(ln)
+                    if not ws or not ln.get("bbox") or not _HEB.search(ln.get("text") or ""):
+                        continue
+                    out["lines"] += 1
+                    for wi, t in quote_candidates(ws, reader.read_line(im, ln["bbox"]), sure):
+                        if (key, sg["id"], li, wi) in listed or rescan._fixed_word(ln, ws[wi]):
+                            continue
+                        picks.append({"action": "word", "where": {"key": key, "image": lay.get("image", "")},
+                                      "seg": sg["id"], "line": li, "word": wi, "ocr": ws[wi]["text"],
+                                      "bbox": L.word_box(ln, ws[wi]), "line_bbox": list(ln["bbox"]), "new": t})
+        out["pages"] += 1
+        for e in picks:
+            if write:
+                try:
+                    rescan.set_word(book.work, key, e["seg"], e["line"], e["word"], e["new"], "auto: second reader")
+                except KeyError:
+                    continue
+                jobs.note_word(book, e, e["new"], "auto: second reader", {"rule": "quotes"})
+            found.append(e)
+            out["changed"] += 1
+        if write and stamp:
+            done[key] = stamp
+    if write:
+        quotes_path(book.work).parent.mkdir(parents=True, exist_ok=True)
+        quotes_path(book.work).write_text(json.dumps(done), encoding="utf-8")
+        if out["changed"]:
+            print(f"quote marks: {out['changed']} taken from the second reader on {out['pages']} pages", flush=True)
+    else:
+        out["found"] = found
+    return out
