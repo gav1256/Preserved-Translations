@@ -305,6 +305,16 @@ class ReadersDialog(QDialog):
         row.addWidget(self.settled, 1)
         row.addWidget(self.b_check)
         v.addLayout(row)
+        prow = QHBoxLayout()
+        self.plain = QLabel()
+        self.plain.setWordWrap(True)
+        self.b_plain = QPushButton("Offer them again")
+        self.b_plain.setToolTip("You said these words are right as read, so the book stopped offering them a quote "
+                                "mark. This brings the offers back.")
+        self.b_plain.clicked.connect(self.offer_again)
+        prow.addWidget(self.plain, 1)
+        prow.addWidget(self.b_plain)
+        v.addLayout(prow)
         bb = QDialogButtonBox(QDialogButtonBox.Close)
         bb.rejected.connect(self.reject)
         bb.accepted.connect(self.accept)
@@ -329,6 +339,17 @@ class ReadersDialog(QDialog):
         self.settled.setText(f"{what} settled without asking, not checked yet." if n else "Nothing settled to check.")
         self.b_check.setEnabled(bool(n))
         self.b_check.setText(f"Check {min(10, n)} of them" if n else "Check")
+        from .. import spots
+        plain = sorted(spots.plain_words(self.book))
+        self.plain.setText("Not offered with a quote mark any more (you said they are right as read): "
+                           + ", ".join(plain[:12]) + ("…" if len(plain) > 12 else "") + ".")
+        self.plain.setVisible(bool(plain))
+        self.b_plain.setVisible(bool(plain))
+
+    def offer_again(self):
+        from .. import spots
+        spots.offer_again(self.book)
+        self.fill()
 
     def ask(self, e: dict) -> str | None:
         """One settled word shown in its line (or a settled spot, cut from

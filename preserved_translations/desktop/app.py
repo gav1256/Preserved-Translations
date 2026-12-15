@@ -1228,7 +1228,7 @@ class Main(BookMenu, QMainWindow):
                      if len(twins) == 1 else
                      f" Running heads read two ways ({len(twins)}): one answer each mends every page.")
         elif twins:
-            head += (f" Running heads to look at ({len(twins)}): read two ways, misread or in pieces; one answer "
+            head += (f" Running heads to look at ({len(twins)}): read two ways, misread, in pieces or with boxes to drop; one answer "
                      "each mends every page.")
         if words:
             shown = sum(len(r.get("group") or [r]) for r in words)
@@ -1283,6 +1283,8 @@ class Main(BookMenu, QMainWindow):
         self.b_twin.setEnabled(not busy)
         if twin:
             self.b_twin.setText("Is it printed whole?…" if e["twin"].get("kind") == "whole" else
+                                "Drop these boxes?…" if e["twin"].get("kind") == "signs" else
+                                "Split it in two?…" if e["twin"].get("kind") == "double" else
                                 "Is it the same word?…" if len(e["twin"]["words"]) == 1 else "Which is printed?…")
         self.b_group.setVisible(group)
         self.b_group.setEnabled(not busy)
@@ -1315,7 +1317,7 @@ class Main(BookMenu, QMainWindow):
             from .ask_dialogs import pixmap
             t = e["twin"]
             pm = pixmap(next((x for x in (heads.place_picture(b, pl) for f in t["forms"] for pl in f["places"][:6])
-                              if x is not None), None) if t.get("kind") == "whole" else
+                              if x is not None), None) if t.get("kind") in ("whole", "signs", "double") else
                         heads.picture(b, t, (t.get("like") or t["words"])[0] if len(t["words"]) == 1
                                       else t["words"][0]), 900, 44)
             if pm is not None:
@@ -1543,14 +1545,17 @@ class Main(BookMenu, QMainWindow):
         text = " ".join(text.split())
         right = text == e.get("ocr")
         how = "right as read" if right else "typed"
+        from .. import spots
         same = jobs.same_words(b, e)
         if same and not self._ask_same(e, text, len(same)):
             same = []
+        plain = spots.plain_words(b)
         done, n = jobs.fix_words_like(b, e, text, how, same)
         more = f", and {n} more like it" if n else ""
-        self._word_done(e, done, f"“{e.get('ocr', '')}” is right as read{more}." if right else
-                        f"Saved “{text}” for “{e.get('ocr', '')}” on image {e['where']['image']}{more}; "
-                        f"{'those pages' if n else 'that page'} will be translated again.")
+        self._word_done(e, done, (f"“{e.get('ocr', '')}” is right as read{more}." if right else
+                                  f"Saved “{text}” for “{e.get('ocr', '')}” on image {e['where']['image']}{more}; "
+                                  f"{'those pages' if n else 'that page'} will be translated again.")
+                        + spots.stopped_text(spots.plain_words(self.book()) - plain))
 
     def word_type(self, e):
         from .. import spots
@@ -1573,7 +1578,8 @@ class Main(BookMenu, QMainWindow):
         if not e or e["action"] != "twin" or not b:
             return
         t = e["twin"]
-        if t.get("kind") == "whole":                 # a head in pieces: (forms to put whole, forms to leave)
+        if t.get("kind") in ("whole", "signs", "double"):
+            # a head in pieces, boxes of one sign, two heads in one box: (forms to mend, forms to leave)
             if ask is not None:
                 got = ask(t)
             else:
@@ -1582,8 +1588,8 @@ class Main(BookMenu, QMainWindow):
                 got = dlg.answer if dlg.exec() else None
             if got is None:
                 return
-            r = heads.answer_whole(b, t, got[0], got[1])
-            self.say(heads.said(r, t["head"]) if got[0] else "Left as they are. Not asked again.")
+            r = heads.answer_forms(b, t, got[0], got[1])
+            self.say(heads.said_forms(t, r, got[0]))
             self.show_rescan(self.book())
             return
         if ask is not None:
@@ -1621,12 +1627,16 @@ class Main(BookMenu, QMainWindow):
         if not got:
             return
         text, how, entries = got
-        n = jobs.fix_group(b, entries, text, how)
+        from .ask_dialogs import GROUP_SHOWN
+        plain = spots.plain_words(b)
+        # a place shown and set aside: the word is not the same everywhere, so the offers go on
+        n = jobs.fix_group(b, entries, text, how, teach=len(entries) >= min(len(e["group"]), GROUP_SHOWN))
         ocr = e.get("core") or e.get("ocr", "")
-        self._word_done(e, bool(n), f"“{ocr}” is right as read in {n} place{'' if n == 1 else 's'}."
-                        if how == "right as read" else
-                        f"Saved “{text}” for “{ocr}” in {n} place{'' if n == 1 else 's'}; "
-                        f"{'that page' if n == 1 else 'those pages'} will be translated again.")
+        self._word_done(e, bool(n), (f"“{ocr}” is right as read in {n} place{'' if n == 1 else 's'}."
+                                     if how == "right as read" else
+                                     f"Saved “{text}” for “{ocr}” in {n} place{'' if n == 1 else 's'}; "
+                                     f"{'that page' if n == 1 else 'those pages'} will be translated again.")
+                        + spots.stopped_text(spots.plain_words(self.book()) - plain))
 
     def word_use(self):
         """The first reading another reader gave for the word."""

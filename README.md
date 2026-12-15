@@ -200,7 +200,8 @@ places…* shows each cut from its page with the word boxed and a tick; untick
 any that differs and give one answer for the rest (a bracket or comma beside
 the word stays as it is in each place). In **Learn**, the
 page's unclear words are boxed in red on the page itself: click one to mark
-it right, take a reader's reading, or type it.
+it right, take a reader's reading, or type it; for a word read the same
+elsewhere, *Look at the N places of this word…* opens the same window.
 
 **Your answers are the measure (Book → Readers' record…).** Each word or spot
 you answer is kept with what every reader read there. From that the app
@@ -227,7 +228,10 @@ taken away. On 7 Pninei Simcha pages: 25 marks, all as printed.
 A word this book writes with a mark nearly always (`עמ'`, `רש"י`: its own
 spelling, counted over the book) that stands without one gets the mark where
 the second reader read it at all; otherwise it is listed with the unclear
-words, the book's spelling as the suggestion.
+words, the book's spelling as the suggestion. When you say such a word is right
+as read in two places (and gave it the mark in none: `מאז`, "since", beside
+the book's `מא"ז`), it is not offered again in this book; *Book → Readers'
+record* lists these words and can bring the offers back.
 
 **Running heads.** A head is the same few words on many pages, and OCR often
 misreads its display type (on the 607 pages of one book it read the title
@@ -267,6 +271,27 @@ page, with a tick. One answer joins the boxes into one with the whole head
 pages read later. Translated pages keep their translation. On that book: 21
 answers in all mended the heads of 285 pages; `פניני שמחה` went from 292
 pages to 435.
+
+**Two heads in one box, and boxes of one sign.** When the questions above are
+answered, two smaller ones follow, each asked once. *Split it in two?* shows
+the boxes that read two heads of the book as one line (the part's head and the
+book's name, side by side); on "yes" each becomes two boxes, cut where the
+space between the two stands on a page near by. *Drop these boxes?* shows the
+boxes among the heads that read one sign or letter (`₪`, `א`, a dot) on pages
+that have a whole head: ornaments and specks read as print, which would be
+drawn and translated like a head. Each sign has a tick and pictures of its
+places; take the tick off where the sign is printed (a dash in a heading). A
+digit or letter is offered only on a page whose page number has a box of its
+own, so no page number is lost. Both answers are kept for pages read later;
+the dropped boxes are kept in `work/rescan/head_dropped.jsonl`.
+
+**Pages read after your answers.** Once you have answered for a book's heads,
+a head on a page read later that is a letter or two from a head the book has
+all through, standing in that head's place, is mended without asking; so is a
+new misreading of a head word you already answered for. Never a word the word
+list knows (`שמחים` beside `שמחה`), never a head that comes back on several
+pages. Each is listed under *Book → Readers' record → Check 10 of them*,
+and the rule is turned off for the book if your checks show it wrong.
 
 **Update this book (Book menu).** A book read by an older version gets the
 newer repairs without any page being read again: quote marks of abbreviations

@@ -302,3 +302,38 @@ def test_word_groups_through_the_chat_tools(tmp_path, package):
     assert "word_groups" not in got and len(got["words"]) == 2
     from preserved_translations import gold
     assert len(gold.entries(b.work)) == 3                                  # each place: the person's own answer
+
+
+def test_signs_and_double_heads_through_the_chat_tools(tmp_path):
+    from .test_heads import PN, SH, _boxes, _double_book, _heads_of
+    b = _double_book(tmp_path)
+    _boxes(b, "p002", [(SH, 520, 800), (PN, 300, 500), ("-", 950, 960)])
+    call = caller(mcp_server.build(Library(tmp_path / "lib")))
+    (t,) = json.loads(call("head_twins", book_id=b.id))
+    (f,) = t["two_heads_in_one_box"]
+    assert t["twin"] == "double" and f["form"] == f"{SH} {PN}" and f["heads"] == [SH, PN] and f["pages"] == 2
+    assert "forms listed" in call("answer_head_twin", book_id=b.id, twin="double")
+    assert "split into its two heads on 2 pages" in call("answer_head_twin", book_id=b.id, twin="double",
+                                                         same_word=[f["form"]])
+    assert _heads_of(b, "p004") == [SH, PN]
+    (t,) = json.loads(call("head_twins", book_id=b.id))
+    assert t["twin"] == "signs" and t["boxes_of_one_sign"] == [{"form": "-", "pages": 1, "first_page": "p002"}]
+    assert "1 box of one sign dropped" in call("answer_head_twin", book_id=b.id, twin="signs", same_word=[" - "])
+    assert _heads_of(b, "p002") == [SH, PN]
+    assert call("head_twins", book_id=b.id) == "No running head is read two ways."
+
+
+def test_right_as_read_for_every_place_stops_the_offer_through_chat(tmp_path, package):
+    from preserved_translations import spots
+    from .test_heads import _offers_book
+    b = _offers_book(tmp_path, package)
+    call = caller(mcp_server.build(Library(tmp_path / "lib")))
+    (g,) = json.loads(call("unclear_spots", book_id=b.id))["word_groups"]
+    first, rest = g["where"][0], g["where"][1:]
+    args = {k: first[k] for k in ("page_key", "spot", "line", "word")}
+    places = [{k: x[k] for k in ("page_key", "spot", "line", "word")} for x in rest]
+    said = call("fix_unclear_word", book_id=b.id, text="pg", places=places[:1], **args)     # two of the four places
+    assert said.startswith("Kept as read in 2 places") and "not offered" not in said
+    assert spots.plain_words(Library(tmp_path / "lib").get(b.id)) == set()
+    said = call("fix_unclear_word", book_id=b.id, text="pg", places=places[2:], **{**args, **places[1]})
+    assert "“pg” is not offered with a quote mark again in this book" in said

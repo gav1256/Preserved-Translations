@@ -425,6 +425,57 @@ class LearnWindow(QMainWindow):
             main.show_rescan(self.library_book)  # the main window's list follows
         return ok
 
+    def word_group(self, e: dict) -> dict | None:
+        """The row of the main window's list that holds this boxed word
+        with the other places OCR read it the same way (jobs.word_rows),
+        this place first; None for a word read so only here."""
+        from .. import jobs
+        me = jobs.item_id(e)
+        try:
+            rows = jobs.word_rows(self.library_book, limit=None)
+        except (OSError, ValueError, KeyError):
+            return None
+        for r in rows:
+            g = r.get("group") or []
+            mine = next((x for x in g if jobs.item_id(x) == me), None)
+            if mine is not None:
+                return {**r, **mine, "group": [mine] + [x for x in g if x is not mine], "core": r["core"],
+                        "core_offer": r.get("core_offer", "")}
+        return None
+
+    def group_ask(self, e: dict, ask=None) -> int:
+        """The places of one unclear word together (the window the main
+        list opens), from a boxed word on the page: one answer for the
+        ticked ones. ask(row) stands in for the window (tests): (text,
+        how, entries) or None. Returns how many places took the answer."""
+        from .. import jobs, spots
+        row, b = self.word_group(e), self.library_book
+        if row is None:
+            return 0
+        from .ask_dialogs import GROUP_SHOWN
+        if ask is not None:
+            got = ask(row)
+        else:
+            from .ask_dialogs import WordGroupDialog
+            sugg = spots.word_suggestions(b, row)
+            dlg = WordGroupDialog(b, row, self, suggestion=sugg[0]["text"] if sugg else "")
+            got = dlg.answer if dlg.exec() else None
+        if not got:
+            return 0
+        text, how, entries = got
+        plain = spots.plain_words(b)
+        n = jobs.fix_group(b, entries, text, how, teach=len(entries) >= min(len(row["group"]), GROUP_SHOWN))
+        self.said = ((f"“{row['core']}” is right as read in {n} place{'' if n == 1 else 's'}." if how == "right as read"
+                      else f"Saved “{text}” for “{row['core']}” in {n} place{'' if n == 1 else 's'}.")
+                     + spots.stopped_text(spots.plain_words(b) - plain))
+        self.show_page()                        # words of this page may have changed: read them anew
+        main = self.parent()
+        if main is not None and hasattr(main, "show_rescan"):
+            main.show_rescan(b)
+            if hasattr(main, "say"):
+                main.say(self.said)
+        return n
+
     def mark_clicked(self, k: int):
         from PySide6.QtGui import QCursor
         from PySide6.QtWidgets import QInputDialog, QMenu
@@ -434,8 +485,12 @@ class LearnWindow(QMainWindow):
         menu = QMenu(self)
         acts = {menu.addAction(label): text for label, text in self.word_choices(e)}
         typ = menu.addAction("Type the word…")
+        row = self.word_group(e)
+        grp = menu.addAction(f"Look at the {len(row['group'])} places of this word…") if row else None
         got = menu.exec(QCursor.pos())
-        if got is typ:
+        if grp is not None and got is grp:
+            self.group_ask(e)
+        elif got is typ:
             text, ok = QInputDialog.getText(self, "Unclear word", "Type the boxed word as printed.", text=e["ocr"])
             if ok and text.strip():
                 self.fix_mark(e, text)

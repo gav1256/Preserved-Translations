@@ -54,6 +54,7 @@ RULES = {  # each rule of spots.judge_word, as the person reads it
     "quotes-list": "a quote mark on a word this book writes with one",
     "spots": "an unclear spot the readers agreed on",
     "heads": "a running head, by the words the book's heads share",
+    "head-known": "a running head a letter or two from a head the book has all through",
 }
 
 
