@@ -867,8 +867,8 @@ class Main(BookMenu, QMainWindow):
         self.b_word_use = QPushButton()
         self.b_word_use.setToolTip("Another reader read the boxed word this way. Use it if that is what is printed.")
         self.b_twin = QPushButton("Which is printed?…")
-        self.b_twin.setToolTip("The running head was read two ways, one letter apart, on many pages. "
-                               "See both in print and answer once: every page is mended.")
+        self.b_twin.setToolTip("The running head was read two ways (or misread, or in pieces) on many pages. "
+                               "See it in print and answer once: every page is mended.")
         self.b_group = QPushButton()
         self.b_group.setToolTip("OCR read this word the same way in several places. See them together and give "
                                 "one answer; untick any place that differs.")
@@ -1223,10 +1223,13 @@ class Main(BookMenu, QMainWindow):
         n_words = jobs.word_count(b, rep) if words else 0
         head = (f"pages to rescan ({len(todo)}). Photograph these again and drop the photos here; the rest "
                 "of the book is kept." if todo or not (words or twins) else "no pages to rescan.")
-        if twins:
+        if twins and all(len(r["twin"].get("words") or []) > 1 for r in twins):
             head += (f" Running head read two ways ({len(twins)}): one answer mends every page."
                      if len(twins) == 1 else
                      f" Running heads read two ways ({len(twins)}): one answer each mends every page.")
+        elif twins:
+            head += (f" Running heads to look at ({len(twins)}): read two ways, misread or in pieces; one answer "
+                     "each mends every page.")
         if words:
             shown = sum(len(r.get("group") or [r]) for r in words)
             grouped = sum(1 for r in words if r.get("group"))
@@ -1278,6 +1281,9 @@ class Main(BookMenu, QMainWindow):
         word = act == "word" and not group
         self.b_twin.setVisible(twin)
         self.b_twin.setEnabled(not busy)
+        if twin:
+            self.b_twin.setText("Is it printed whole?…" if e["twin"].get("kind") == "whole" else
+                                "Is it the same word?…" if len(e["twin"]["words"]) == 1 else "Which is printed?…")
         self.b_group.setVisible(group)
         self.b_group.setEnabled(not busy)
         if group:
@@ -1307,7 +1313,11 @@ class Main(BookMenu, QMainWindow):
         if twin and b:
             from .. import heads
             from .ask_dialogs import pixmap
-            pm = pixmap(heads.picture(b, e["twin"], e["twin"]["words"][0]), 900, 44)
+            t = e["twin"]
+            pm = pixmap(next((x for x in (heads.place_picture(b, pl) for f in t["forms"] for pl in f["places"][:6])
+                              if x is not None), None) if t.get("kind") == "whole" else
+                        heads.picture(b, t, (t.get("like") or t["words"])[0] if len(t["words"]) == 1
+                                      else t["words"][0]), 900, 44)
             if pm is not None:
                 self.crop.setPixmap(pm)
                 self.crop.show()
@@ -1562,17 +1572,35 @@ class Main(BookMenu, QMainWindow):
         e, b = self._entry(), self.book()
         if not e or e["action"] != "twin" or not b:
             return
+        t = e["twin"]
+        if t.get("kind") == "whole":                 # a head in pieces: (forms to put whole, forms to leave)
+            if ask is not None:
+                got = ask(t)
+            else:
+                from .ask_dialogs import HeadWholeDialog
+                dlg = HeadWholeDialog(b, t, self)
+                got = dlg.answer if dlg.exec() else None
+            if got is None:
+                return
+            r = heads.answer_whole(b, t, got[0], got[1])
+            self.say(heads.said(r, t["head"]) if got[0] else "Left as they are. Not asked again.")
+            self.show_rescan(self.book())
+            return
         if ask is not None:
-            printed = ask(e["twin"])
+            got = ask(t)                             # the word, or (word, readings like it, readings apart)
         else:
             from .ask_dialogs import HeadTwinDialog
-            dlg = HeadTwinDialog(b, e["twin"], self)
-            printed = dlg.printed if dlg.exec() else None
+            dlg = HeadTwinDialog(b, t, self)
+            got = (dlg.printed, dlg.like, dlg.apart) if dlg.exec() else None
+        if got is None:
+            return
+        printed, like, apart = got if isinstance(got, tuple) else (got, [], [])
         if printed is None:
             return
-        r = heads.answer(b, e["twin"], printed)
+        r = heads.answer(b, t, printed, like, apart)
         b = self.book()                              # the answer is in book.json now
-        self.say(heads.said(r, printed))
+        self.say(heads.said(r, printed) if printed or len(t["words"]) > 1 else
+                 "Noted: they are other heads. Not asked again.")
         self.show_rescan(b)
 
     def group_ask(self, *_, ask=None):

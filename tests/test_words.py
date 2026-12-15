@@ -380,10 +380,11 @@ def test_chat_tools_fix_words_read_alike(tmp_path, package):
     b = _book_with_words(tmp_path, package, bad=((1, 4, "tbe", 12), (4, 4, "tbe", 18)))
     jobs.check_pages(b, quiet=True)
     call = caller(mcp_server.build(Library(tmp_path / "lib")))
-    w = json.loads(call("unclear_spots", book_id=b.id))["words"][0]
-    assert w["same"] == 1 and w["suggestions"] == []
-    args = {k: w[k] for k in ("page_key", "spot", "line", "word")}
-    said = call("fix_unclear_word", book_id=b.id, text="the", **args)
+    got = json.loads(call("unclear_spots", book_id=b.id))
+    (g,) = got["word_groups"]                    # read the same in two places: one entry, not two words
+    assert got["words"] == [] and g["ocr_read"] == "tbe" and g["places"] == 2 and len(g["where"]) == 2
+    args = {k: g["where"][0][k] for k in ("page_key", "spot", "line", "word")}
+    said = call("fix_unclear_word", book_id=b.id, text="the", **args)      # one place only, as before
     assert said.startswith("Saved") and "1 more" in said and "also_same" in said
     w = json.loads(call("unclear_spots", book_id=b.id))["words"][0]
     assert w["same"] == 0

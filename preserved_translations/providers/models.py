@@ -30,6 +30,38 @@ FALLBACK: dict[str, list[str]] = {
                    "anthropic/claude-haiku-5.5", "openai/gpt-6.3-astra", "google/gemini-4-neon", "x-ai/grok-4.7"],
 }
 
+# What the translation eval measured for a model (tools/eval_translation.py; round 11, December 2026:
+# 54 held-out passages of Chumash with Rashi, Mishnah, Gemara, Midrash, halacha, mussar and responsa,
+# 14,600 Hebrew words, every error list made by a second model). "usd_per_1000_words": what translating
+# cost at list prices, per 1000 words of the Hebrew; "errors": judged errors against the default model's
+# (1.0). One line a person can read stands under "note": for the model picker, beside the model's name.
+# Nothing here chooses a model.
+MEASURED: dict[str, dict] = {
+    "claude-opus-5-5": {
+        "usd_per_1000_words": 0.24, "errors": 1.0,
+        "note": "The most careful reader in our test. About $0.25 for 1000 Hebrew words."},
+    "claude-sonnet-5-5": {
+        "usd_per_1000_words": 0.12, "errors": (1.0, 2.0),
+        "note": "Half the cost of Opus (about $0.12 for 1000 Hebrew words). In our test it made between as "
+                "many errors as Opus and twice as many, depending on which model checked the work."},
+    "claude-haiku-5-5": {
+        "usd_per_1000_words": 0.014, "errors": 3.0,
+        "note": "A twentieth of the cost of Opus (about $0.015 for 1000 Hebrew words), with three times the "
+                "errors in our test, one in four of them a changed meaning. For a first look at a book, "
+                "not for a translation to print."},
+}
+
+
+def note(model: str | None) -> str:
+    """What our own test found for this model, in one or two sentences; ""
+    for a model that was not tested. An id with a service's prefix or a
+    date at its end (anthropic/claude-haiku-5.5, claude-haiku-5-5-20261001)
+    is the same model."""
+    mid = (model or "").split("/")[-1].lower().replace(".", "-")
+    mid = re.sub(r"-\d{6,}$", "", mid)
+    return (MEASURED.get(mid) or {}).get("note", "")
+
+
 # a service's own "always the latest" alias, when it has one
 ALIAS = {"gemini": "gemini-pro-latest", "openrouter": "openrouter/auto"}
 

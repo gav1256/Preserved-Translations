@@ -4,6 +4,7 @@
   {
    "ref": "Rashi on Genesis 1:1",
    "genre": "chumash_rashi",
+   "split": "tune",
    "hash": "1d58f56644e7b72a",
    "paragraphs": 3,
    "he_letters": 1282,
@@ -14,56 +15,9 @@
    "en_licence": "Public Domain"
   },
   {
-   "ref": "Rashi on Genesis 12:1-2",
-   "genre": "chumash_rashi",
-   "hash": "441e1766fd45074b",
-   "paragraphs": 6,
-   "he_letters": 650,
-   "en_chars": 2185,
-   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "he_licence": "Public Domain",
-   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "en_licence": "Public Domain"
-  },
-  {
-   "ref": "Rashi on Genesis 22:1-2",
-   "genre": "chumash_rashi",
-   "hash": "e86413158ffea7f2",
-   "paragraphs": 7,
-   "he_letters": 922,
-   "en_chars": 3147,
-   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "he_licence": "Public Domain",
-   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "en_licence": "Public Domain"
-  },
-  {
-   "ref": "Rashi on Genesis 28:10-11",
-   "genre": "chumash_rashi",
-   "hash": "685feba7d5312f6c",
-   "paragraphs": 8,
-   "he_letters": 873,
-   "en_chars": 3193,
-   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "he_licence": "Public Domain",
-   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "en_licence": "Public Domain"
-  },
-  {
-   "ref": "Rashi on Genesis 37:1-2",
-   "genre": "chumash_rashi",
-   "hash": "ba4c498dda11ec1d",
-   "paragraphs": 5,
-   "he_letters": 1455,
-   "en_chars": 4885,
-   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "he_licence": "Public Domain",
-   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "en_licence": "Public Domain"
-  },
-  {
    "ref": "Rashi on Exodus 1:1-7",
    "genre": "chumash_rashi",
+   "split": "tune",
    "hash": "15176a343501a222",
    "paragraphs": 3,
    "he_letters": 331,
@@ -74,44 +28,9 @@
    "en_licence": "Public Domain"
   },
   {
-   "ref": "Rashi on Exodus 12:2",
-   "genre": "chumash_rashi",
-   "hash": "f72f2f3863dddbeb",
-   "paragraphs": 2,
-   "he_letters": 362,
-   "en_chars": 1453,
-   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "he_licence": "Public Domain",
-   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "en_licence": "Public Domain"
-  },
-  {
-   "ref": "Rashi on Exodus 20:1-2",
-   "genre": "chumash_rashi",
-   "hash": "65c436622800182e",
-   "paragraphs": 5,
-   "he_letters": 858,
-   "en_chars": 3420,
-   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "he_licence": "Public Domain",
-   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "en_licence": "Public Domain"
-  },
-  {
-   "ref": "Rashi on Exodus 21:1",
-   "genre": "chumash_rashi",
-   "hash": "3997d5b76d2c8011",
-   "paragraphs": 3,
-   "he_letters": 512,
-   "en_chars": 2116,
-   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "he_licence": "Public Domain",
-   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "en_licence": "Public Domain"
-  },
-  {
    "ref": "Rashi on Leviticus 1:1",
    "genre": "chumash_rashi",
+   "split": "tune",
    "hash": "d90f1892e46d0dff",
    "paragraphs": 6,
    "he_letters": 1148,
@@ -122,20 +41,9 @@
    "en_licence": "Public Domain"
   },
   {
-   "ref": "Rashi on Leviticus 19:1-3",
-   "genre": "chumash_rashi",
-   "hash": "45c6302a6fbbc7cb",
-   "paragraphs": 6,
-   "he_letters": 745,
-   "en_chars": 3543,
-   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "he_licence": "Public Domain",
-   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "en_licence": "Public Domain"
-  },
-  {
    "ref": "Rashi on Numbers 13:2",
    "genre": "chumash_rashi",
+   "split": "tune",
    "hash": "f571229f72cafbe3",
    "paragraphs": 2,
    "he_letters": 307,
@@ -146,20 +54,9 @@
    "en_licence": "Public Domain"
   },
   {
-   "ref": "Rashi on Numbers 20:1-2",
-   "genre": "chumash_rashi",
-   "hash": "294a39d61b27dce0",
-   "paragraphs": 4,
-   "he_letters": 275,
-   "en_chars": 1365,
-   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann -- corrected vocalization",
-   "he_licence": "Public Domain",
-   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "en_licence": "Public Domain"
-  },
-  {
    "ref": "Rashi on Deuteronomy 1:1",
    "genre": "chumash_rashi",
+   "split": "tune",
    "hash": "001de1c9cb98d2f7",
    "paragraphs": 8,
    "he_letters": 840,
@@ -170,32 +67,9 @@
    "en_licence": "Public Domain"
   },
   {
-   "ref": "Rashi on Deuteronomy 6:4-5",
-   "genre": "chumash_rashi",
-   "hash": "db5df1ec1c8a51b8",
-   "paragraphs": 5,
-   "he_letters": 496,
-   "en_chars": 1909,
-   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "he_licence": "Public Domain",
-   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "en_licence": "Public Domain"
-  },
-  {
-   "ref": "Rashi on Deuteronomy 32:1-2",
-   "genre": "chumash_rashi",
-   "hash": "59df59f8f2a6a526",
-   "paragraphs": 8,
-   "he_letters": 825,
-   "en_chars": 2917,
-   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "he_licence": "Public Domain",
-   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
-   "en_licence": "Public Domain"
-  },
-  {
    "ref": "Ramban on Genesis 1:1:1",
    "genre": "chumash_rashi",
+   "split": "tune",
    "hash": "f922603776dcd8ad",
    "paragraphs": 1,
    "he_letters": 2113,
@@ -208,6 +82,7 @@
   {
    "ref": "Ramban on Exodus 20:2:1",
    "genre": "chumash_rashi",
+   "split": "tune",
    "hash": "a0ff5b84b78f2e17",
    "paragraphs": 1,
    "he_letters": 363,
@@ -220,6 +95,7 @@
   {
    "ref": "Ibn Ezra on Genesis 1:1",
    "genre": "chumash_rashi",
+   "split": "tune",
    "hash": "edac8781e49518a6",
    "paragraphs": 2,
    "he_letters": 832,
@@ -232,6 +108,7 @@
   {
    "ref": "Sforno on Genesis 1:1-2",
    "genre": "chumash_rashi",
+   "split": "tune",
    "hash": "0a04819d494441f5",
    "paragraphs": 8,
    "he_letters": 1450,
@@ -244,6 +121,7 @@
   {
    "ref": "Genesis 22:1-12",
    "genre": "chumash_rashi",
+   "split": "tune",
    "hash": "09aaac26e68f126e",
    "paragraphs": 12,
    "he_letters": 774,
@@ -256,6 +134,7 @@
   {
    "ref": "Exodus 20:1-14",
    "genre": "chumash_rashi",
+   "split": "held",
    "hash": "57d419b14f2cf28d",
    "paragraphs": 14,
    "he_letters": 659,
@@ -268,6 +147,7 @@
   {
    "ref": "Deuteronomy 6:4-15",
    "genre": "chumash_rashi",
+   "split": "held",
    "hash": "3d074210357510ad",
    "paragraphs": 12,
    "he_letters": 540,
@@ -278,8 +158,152 @@
    "en_licence": "CC-BY-NC"
   },
   {
+   "ref": "Rashi on Genesis 12:1-2",
+   "genre": "chumash_rashi",
+   "split": "held",
+   "hash": "441e1766fd45074b",
+   "paragraphs": 6,
+   "he_letters": 650,
+   "en_chars": 2185,
+   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "he_licence": "Public Domain",
+   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "en_licence": "Public Domain"
+  },
+  {
+   "ref": "Rashi on Exodus 12:2",
+   "genre": "chumash_rashi",
+   "split": "held",
+   "hash": "f72f2f3863dddbeb",
+   "paragraphs": 2,
+   "he_letters": 362,
+   "en_chars": 1453,
+   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "he_licence": "Public Domain",
+   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "en_licence": "Public Domain"
+  },
+  {
+   "ref": "Rashi on Leviticus 19:1-3",
+   "genre": "chumash_rashi",
+   "split": "held",
+   "hash": "45c6302a6fbbc7cb",
+   "paragraphs": 6,
+   "he_letters": 745,
+   "en_chars": 3543,
+   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "he_licence": "Public Domain",
+   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "en_licence": "Public Domain"
+  },
+  {
+   "ref": "Rashi on Numbers 20:1-2",
+   "genre": "chumash_rashi",
+   "split": "held",
+   "hash": "294a39d61b27dce0",
+   "paragraphs": 4,
+   "he_letters": 275,
+   "en_chars": 1365,
+   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann -- corrected vocalization",
+   "he_licence": "Public Domain",
+   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "en_licence": "Public Domain"
+  },
+  {
+   "ref": "Rashi on Deuteronomy 6:4-5",
+   "genre": "chumash_rashi",
+   "split": "held",
+   "hash": "db5df1ec1c8a51b8",
+   "paragraphs": 5,
+   "he_letters": 496,
+   "en_chars": 1909,
+   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "he_licence": "Public Domain",
+   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "en_licence": "Public Domain"
+  },
+  {
+   "ref": "Rashi on Genesis 22:1-2",
+   "genre": "chumash_rashi",
+   "split": "held",
+   "hash": "e86413158ffea7f2",
+   "paragraphs": 7,
+   "he_letters": 922,
+   "en_chars": 3147,
+   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "he_licence": "Public Domain",
+   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "en_licence": "Public Domain"
+  },
+  {
+   "ref": "Rashi on Exodus 20:1-2",
+   "genre": "chumash_rashi",
+   "split": "held",
+   "hash": "65c436622800182e",
+   "paragraphs": 5,
+   "he_letters": 858,
+   "en_chars": 3420,
+   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "he_licence": "Public Domain",
+   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "en_licence": "Public Domain"
+  },
+  {
+   "ref": "Rashi on Deuteronomy 32:1-2",
+   "genre": "chumash_rashi",
+   "split": "held",
+   "hash": "59df59f8f2a6a526",
+   "paragraphs": 8,
+   "he_letters": 825,
+   "en_chars": 2917,
+   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "he_licence": "Public Domain",
+   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "en_licence": "Public Domain"
+  },
+  {
+   "ref": "Rashi on Genesis 28:10-11",
+   "genre": "chumash_rashi",
+   "split": "held",
+   "hash": "685feba7d5312f6c",
+   "paragraphs": 8,
+   "he_letters": 873,
+   "en_chars": 3193,
+   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "he_licence": "Public Domain",
+   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "en_licence": "Public Domain"
+  },
+  {
+   "ref": "Rashi on Exodus 21:1",
+   "genre": "chumash_rashi",
+   "split": "held",
+   "hash": "3997d5b76d2c8011",
+   "paragraphs": 3,
+   "he_letters": 512,
+   "en_chars": 2116,
+   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "he_licence": "Public Domain",
+   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "en_licence": "Public Domain"
+  },
+  {
+   "ref": "Rashi on Genesis 37:1-2",
+   "genre": "chumash_rashi",
+   "split": "held",
+   "hash": "ba4c498dda11ec1d",
+   "paragraphs": 5,
+   "he_letters": 1455,
+   "en_chars": 4885,
+   "he_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "he_licence": "Public Domain",
+   "en_version": "Pentateuch with Rashi's commentary by M. Rosenbaum and A.M. Silbermann, 1929-1934",
+   "en_licence": "Public Domain"
+  },
+  {
    "ref": "Mishnah Berakhot 1",
    "genre": "mishnah",
+   "split": "tune",
    "hash": "bdae48506bd67a59",
    "paragraphs": 5,
    "he_letters": 1180,
@@ -292,6 +316,7 @@
   {
    "ref": "Mishnah Peah 1",
    "genre": "mishnah",
+   "split": "tune",
    "hash": "cb68e463c777ac83",
    "paragraphs": 6,
    "he_letters": 758,
@@ -304,6 +329,7 @@
   {
    "ref": "Mishnah Shabbat 7",
    "genre": "mishnah",
+   "split": "tune",
    "hash": "d596989b5a343a1f",
    "paragraphs": 4,
    "he_letters": 978,
@@ -316,6 +342,7 @@
   {
    "ref": "Mishnah Pesachim 10",
    "genre": "mishnah",
+   "split": "tune",
    "hash": "4cdb7523d295681c",
    "paragraphs": 7,
    "he_letters": 1466,
@@ -328,6 +355,7 @@
   {
    "ref": "Mishnah Yoma 8",
    "genre": "mishnah",
+   "split": "tune",
    "hash": "06d2aa90b9ebacba",
    "paragraphs": 9,
    "he_letters": 1409,
@@ -340,6 +368,7 @@
   {
    "ref": "Mishnah Sukkah 1",
    "genre": "mishnah",
+   "split": "tune",
    "hash": "da410b64355126d1",
    "paragraphs": 11,
    "he_letters": 1425,
@@ -352,6 +381,7 @@
   {
    "ref": "Mishnah Rosh Hashanah 1",
    "genre": "mishnah",
+   "split": "tune",
    "hash": "587a9536c4bc198e",
    "paragraphs": 9,
    "he_letters": 1329,
@@ -364,6 +394,7 @@
   {
    "ref": "Mishnah Megillah 1",
    "genre": "mishnah",
+   "split": "tune",
    "hash": "f398b4c2a557be79",
    "paragraphs": 9,
    "he_letters": 1487,
@@ -376,6 +407,7 @@
   {
    "ref": "Mishnah Ketubot 1",
    "genre": "mishnah",
+   "split": "tune",
    "hash": "e9523a739fac685d",
    "paragraphs": 10,
    "he_letters": 1400,
@@ -388,6 +420,7 @@
   {
    "ref": "Mishnah Kiddushin 1",
    "genre": "mishnah",
+   "split": "tune",
    "hash": "3b2866498ce6e344",
    "paragraphs": 9,
    "he_letters": 1343,
@@ -400,6 +433,7 @@
   {
    "ref": "Mishnah Bava Kamma 1",
    "genre": "mishnah",
+   "split": "held",
    "hash": "8d7d0583b2eeb6ba",
    "paragraphs": 4,
    "he_letters": 785,
@@ -412,6 +446,7 @@
   {
    "ref": "Mishnah Bava Metzia 1",
    "genre": "mishnah",
+   "split": "held",
    "hash": "b3c1d3dc836d8dae",
    "paragraphs": 8,
    "he_letters": 1347,
@@ -424,6 +459,7 @@
   {
    "ref": "Mishnah Bava Batra 1",
    "genre": "mishnah",
+   "split": "held",
    "hash": "45fdad8053e38647",
    "paragraphs": 6,
    "he_letters": 1371,
@@ -436,6 +472,7 @@
   {
    "ref": "Mishnah Sanhedrin 4",
    "genre": "mishnah",
+   "split": "held",
    "hash": "5b808c87150d152e",
    "paragraphs": 4,
    "he_letters": 1221,
@@ -448,6 +485,7 @@
   {
    "ref": "Mishnah Makkot 1",
    "genre": "mishnah",
+   "split": "held",
    "hash": "6bf6d41c500fc648",
    "paragraphs": 6,
    "he_letters": 1434,
@@ -460,6 +498,7 @@
   {
    "ref": "Pirkei Avot 1",
    "genre": "mishnah",
+   "split": "held",
    "hash": "d16c55ac9afc983d",
    "paragraphs": 16,
    "he_letters": 1493,
@@ -470,20 +509,9 @@
    "en_licence": "CC-BY"
   },
   {
-   "ref": "Pirkei Avot 3",
-   "genre": "mishnah",
-   "hash": "70975d9c2bfbe56e",
-   "paragraphs": 7,
-   "he_letters": 1417,
-   "en_chars": 3750,
-   "he_version": "Torat Emet 357",
-   "he_licence": "CC-BY-NC",
-   "en_version": "Mishnah Yomit by Dr. Joshua Kulp",
-   "en_licence": "CC-BY"
-  },
-  {
    "ref": "Mishnah Zevachim 5",
    "genre": "mishnah",
+   "split": "held",
    "hash": "a678950ed745e955",
    "paragraphs": 8,
    "he_letters": 1447,
@@ -496,6 +524,7 @@
   {
    "ref": "Mishnah Middot 2",
    "genre": "mishnah",
+   "split": "held",
    "hash": "709b19f8ab433112",
    "paragraphs": 4,
    "he_letters": 879,
@@ -508,6 +537,7 @@
   {
    "ref": "Mishnah Kelim 1",
    "genre": "mishnah",
+   "split": "held",
    "hash": "300d7524f7363d1c",
    "paragraphs": 8,
    "he_letters": 1488,
@@ -520,6 +550,7 @@
   {
    "ref": "Mishnah Niddah 1",
    "genre": "mishnah",
+   "split": "held",
    "hash": "0abd7e4ab209f988",
    "paragraphs": 7,
    "he_letters": 986,
@@ -532,6 +563,7 @@
   {
    "ref": "Mishnah Eduyot 1",
    "genre": "mishnah",
+   "split": "held",
    "hash": "5f500b86e9a2ad65",
    "paragraphs": 9,
    "he_letters": 1352,
@@ -542,8 +574,22 @@
    "en_licence": "CC-BY"
   },
   {
+   "ref": "Pirkei Avot 3",
+   "genre": "mishnah",
+   "split": "held",
+   "hash": "70975d9c2bfbe56e",
+   "paragraphs": 7,
+   "he_letters": 1417,
+   "en_chars": 3750,
+   "he_version": "Torat Emet 357",
+   "he_licence": "CC-BY-NC",
+   "en_version": "Mishnah Yomit by Dr. Joshua Kulp",
+   "en_licence": "CC-BY"
+  },
+  {
    "ref": "Berakhot 2a",
    "genre": "gemara",
+   "split": "tune",
    "hash": "7f6bbc9c8c2649ce",
    "paragraphs": 14,
    "he_letters": 1001,
@@ -554,32 +600,9 @@
    "en_licence": "CC-BY-NC"
   },
   {
-   "ref": "Berakhot 10a",
-   "genre": "gemara",
-   "hash": "953b0ef3065d0749",
-   "paragraphs": 19,
-   "he_letters": 1462,
-   "en_chars": 7871,
-   "he_version": "William Davidson Edition - Vocalized Aramaic",
-   "he_licence": "CC-BY-NC",
-   "en_version": "William Davidson Edition - English",
-   "en_licence": "CC-BY-NC"
-  },
-  {
-   "ref": "Berakhot 26b",
-   "genre": "gemara",
-   "hash": "8ed0f5c2cd3bd2f3",
-   "paragraphs": 13,
-   "he_letters": 1377,
-   "en_chars": 7006,
-   "he_version": "William Davidson Edition - Vocalized Aramaic",
-   "he_licence": "CC-BY-NC",
-   "en_version": "William Davidson Edition - English",
-   "en_licence": "CC-BY-NC"
-  },
-  {
    "ref": "Shabbat 21b",
    "genre": "gemara",
+   "split": "tune",
    "hash": "419a5734b9eb2779",
    "paragraphs": 10,
    "he_letters": 1432,
@@ -590,20 +613,9 @@
    "en_licence": "CC-BY-NC"
   },
   {
-   "ref": "Shabbat 31a",
-   "genre": "gemara",
-   "hash": "fb85f77de953183b",
-   "paragraphs": 6,
-   "he_letters": 1299,
-   "en_chars": 4278,
-   "he_version": "William Davidson Edition - Vocalized Aramaic",
-   "he_licence": "CC-BY-NC",
-   "en_version": "William Davidson Edition - English",
-   "en_licence": "CC-BY-NC"
-  },
-  {
    "ref": "Eruvin 13b",
    "genre": "gemara",
+   "split": "tune",
    "hash": "83127e183b64c13e",
    "paragraphs": 12,
    "he_letters": 1351,
@@ -616,6 +628,7 @@
   {
    "ref": "Pesachim 116a",
    "genre": "gemara",
+   "split": "tune",
    "hash": "22f798fc170ea2c8",
    "paragraphs": 13,
    "he_letters": 1416,
@@ -628,6 +641,7 @@
   {
    "ref": "Yoma 85b",
    "genre": "gemara",
+   "split": "tune",
    "hash": "ebb2e13f56f851c5",
    "paragraphs": 9,
    "he_letters": 1461,
@@ -640,6 +654,7 @@
   {
    "ref": "Sukkah 2a",
    "genre": "gemara",
+   "split": "tune",
    "hash": "965c8fec3ed8e51b",
    "paragraphs": 14,
    "he_letters": 1009,
@@ -652,6 +667,7 @@
   {
    "ref": "Taanit 23a",
    "genre": "gemara",
+   "split": "tune",
    "hash": "ea872802cf760d3b",
    "paragraphs": 9,
    "he_letters": 1376,
@@ -664,6 +680,7 @@
   {
    "ref": "Megillah 14a",
    "genre": "gemara",
+   "split": "tune",
    "hash": "ac177c05c757aa93",
    "paragraphs": 13,
    "he_letters": 1365,
@@ -676,6 +693,7 @@
   {
    "ref": "Ketubot 2a",
    "genre": "gemara",
+   "split": "tune",
    "hash": "d8c3782f19643c74",
    "paragraphs": 11,
    "he_letters": 1007,
@@ -688,6 +706,7 @@
   {
    "ref": "Kiddushin 29a",
    "genre": "gemara",
+   "split": "tune",
    "hash": "fa8294272a727631",
    "paragraphs": 16,
    "he_letters": 1482,
@@ -700,6 +719,7 @@
   {
    "ref": "Gittin 55b",
    "genre": "gemara",
+   "split": "held",
    "hash": "1ce42f8e5e49cf10",
    "paragraphs": 15,
    "he_letters": 1409,
@@ -712,6 +732,7 @@
   {
    "ref": "Sotah 14a",
    "genre": "gemara",
+   "split": "held",
    "hash": "60658b3a3c8771e3",
    "paragraphs": 9,
    "he_letters": 1345,
@@ -724,6 +745,7 @@
   {
    "ref": "Bava Kamma 2a",
    "genre": "gemara",
+   "split": "held",
    "hash": "937fbfe2c7c19512",
    "paragraphs": 10,
    "he_letters": 681,
@@ -736,6 +758,7 @@
   {
    "ref": "Bava Metzia 59b",
    "genre": "gemara",
+   "split": "held",
    "hash": "6343609f2b7bb6cf",
    "paragraphs": 9,
    "he_letters": 1411,
@@ -748,6 +771,7 @@
   {
    "ref": "Bava Batra 21a",
    "genre": "gemara",
+   "split": "held",
    "hash": "6e1009d5a0d7b1f2",
    "paragraphs": 13,
    "he_letters": 1481,
@@ -760,6 +784,7 @@
   {
    "ref": "Sanhedrin 37a",
    "genre": "gemara",
+   "split": "held",
    "hash": "1f104fa5b33195b9",
    "paragraphs": 12,
    "he_letters": 1453,
@@ -772,6 +797,7 @@
   {
    "ref": "Makkot 23b",
    "genre": "gemara",
+   "split": "held",
    "hash": "fae644672382fed8",
    "paragraphs": 11,
    "he_letters": 1341,
@@ -784,6 +810,7 @@
   {
    "ref": "Avodah Zarah 3a",
    "genre": "gemara",
+   "split": "held",
    "hash": "5a3861de93128ff7",
    "paragraphs": 11,
    "he_letters": 1443,
@@ -796,6 +823,7 @@
   {
    "ref": "Chullin 7a",
    "genre": "gemara",
+   "split": "held",
    "hash": "25ae96b280af1dee",
    "paragraphs": 14,
    "he_letters": 1314,
@@ -808,6 +836,7 @@
   {
    "ref": "Menachot 29b",
    "genre": "gemara",
+   "split": "held",
    "hash": "b730ba6c86c4a7bf",
    "paragraphs": 11,
    "he_letters": 1406,
@@ -820,6 +849,7 @@
   {
    "ref": "Niddah 30b",
    "genre": "gemara",
+   "split": "held",
    "hash": "058c935e85bf1eea",
    "paragraphs": 18,
    "he_letters": 1417,
@@ -832,6 +862,7 @@
   {
    "ref": "Rosh Hashanah 16a",
    "genre": "gemara",
+   "split": "held",
    "hash": "306dc011456e596e",
    "paragraphs": 13,
    "he_letters": 1471,
@@ -844,6 +875,7 @@
   {
    "ref": "Chagigah 14b",
    "genre": "gemara",
+   "split": "held",
    "hash": "5bc2681ad2e4dc32",
    "paragraphs": 7,
    "he_letters": 1448,
@@ -854,8 +886,48 @@
    "en_licence": "CC-BY-NC"
   },
   {
+   "ref": "Berakhot 10a",
+   "genre": "gemara",
+   "split": "held",
+   "hash": "953b0ef3065d0749",
+   "paragraphs": 19,
+   "he_letters": 1462,
+   "en_chars": 7871,
+   "he_version": "William Davidson Edition - Vocalized Aramaic",
+   "he_licence": "CC-BY-NC",
+   "en_version": "William Davidson Edition - English",
+   "en_licence": "CC-BY-NC"
+  },
+  {
+   "ref": "Shabbat 31a",
+   "genre": "gemara",
+   "split": "held",
+   "hash": "fb85f77de953183b",
+   "paragraphs": 6,
+   "he_letters": 1299,
+   "en_chars": 4278,
+   "he_version": "William Davidson Edition - Vocalized Aramaic",
+   "he_licence": "CC-BY-NC",
+   "en_version": "William Davidson Edition - English",
+   "en_licence": "CC-BY-NC"
+  },
+  {
+   "ref": "Berakhot 26b",
+   "genre": "gemara",
+   "split": "held",
+   "hash": "8ed0f5c2cd3bd2f3",
+   "paragraphs": 13,
+   "he_letters": 1377,
+   "en_chars": 7006,
+   "he_version": "William Davidson Edition - Vocalized Aramaic",
+   "he_licence": "CC-BY-NC",
+   "en_version": "William Davidson Edition - English",
+   "en_licence": "CC-BY-NC"
+  },
+  {
    "ref": "Bereshit Rabbah 1",
    "genre": "midrash",
+   "split": "tune",
    "hash": "144fffbcbe9c486f",
    "paragraphs": 2,
    "he_letters": 990,
@@ -866,32 +938,9 @@
    "en_licence": "CC-BY"
   },
   {
-   "ref": "Bereshit Rabbah 8",
-   "genre": "midrash",
-   "hash": "854d3df41a63f770",
-   "paragraphs": 1,
-   "he_letters": 1587,
-   "en_chars": 4525,
-   "he_version": "Midrash Rabbah -- TE",
-   "he_licence": "CC-BY-NC",
-   "en_version": "The Sefaria Midrash Rabbah, 2022",
-   "en_licence": "CC-BY"
-  },
-  {
-   "ref": "Bereshit Rabbah 39",
-   "genre": "midrash",
-   "hash": "055c1890d17f3d83",
-   "paragraphs": 5,
-   "he_letters": 1435,
-   "en_chars": 3618,
-   "he_version": "Midrash Rabbah -- TE",
-   "he_licence": "CC-BY-NC",
-   "en_version": "The Sefaria Midrash Rabbah, 2022",
-   "en_licence": "CC-BY"
-  },
-  {
    "ref": "Shemot Rabbah 1",
    "genre": "midrash",
+   "split": "tune",
    "hash": "dc4624205c7c7346",
    "paragraphs": 1,
    "he_letters": 2994,
@@ -904,6 +953,7 @@
   {
    "ref": "Vayikra Rabbah 1",
    "genre": "midrash",
+   "split": "tune",
    "hash": "92afaa721fe451a9",
    "paragraphs": 1,
    "he_letters": 1439,
@@ -916,6 +966,7 @@
   {
    "ref": "Bamidbar Rabbah 1",
    "genre": "midrash",
+   "split": "tune",
    "hash": "04e1453d27905f45",
    "paragraphs": 1,
    "he_letters": 857,
@@ -928,6 +979,7 @@
   {
    "ref": "Devarim Rabbah 1",
    "genre": "midrash",
+   "split": "tune",
    "hash": "e80a1bc045b1314c",
    "paragraphs": 1,
    "he_letters": 948,
@@ -940,6 +992,7 @@
   {
    "ref": "Midrash Tanchuma, Bereshit 1",
    "genre": "midrash",
+   "split": "tune",
    "hash": "53f01e64c737948a",
    "paragraphs": 7,
    "he_letters": 1246,
@@ -950,32 +1003,9 @@
    "en_licence": "CC-BY"
   },
   {
-   "ref": "Midrash Tanchuma, Noach 3",
-   "genre": "midrash",
-   "hash": "295f4ef040836f3d",
-   "paragraphs": 4,
-   "he_letters": 1365,
-   "en_chars": 3685,
-   "he_version": "Midrash Tanchuma -- Torat Emet",
-   "he_licence": "Public Domain",
-   "en_version": "Midrash Tanhuma-Yelammedenu, trans. Samuel A. Berman",
-   "en_licence": "CC-BY"
-  },
-  {
-   "ref": "Midrash Tanchuma, Lech Lecha 1",
-   "genre": "midrash",
-   "hash": "699ca608889287e6",
-   "paragraphs": 2,
-   "he_letters": 760,
-   "en_chars": 2227,
-   "he_version": "Midrash Tanchuma -- Torat Emet",
-   "he_licence": "Public Domain",
-   "en_version": "Midrash Tanhuma-Yelammedenu, trans. Samuel A. Berman",
-   "en_licence": "CC-BY"
-  },
-  {
    "ref": "Pirkei DeRabbi Eliezer 1",
    "genre": "midrash",
+   "split": "tune",
    "hash": "42c66ac41cf5c10c",
    "paragraphs": 3,
    "he_letters": 1289,
@@ -986,20 +1016,9 @@
    "en_licence": "Public Domain"
   },
   {
-   "ref": "Pirkei DeRabbi Eliezer 3",
-   "genre": "midrash",
-   "hash": "250eab068b06470e",
-   "paragraphs": 4,
-   "he_letters": 1109,
-   "en_chars": 3138,
-   "he_version": "Pirke DeRabbi Eliezer, Sefaria Vocalized Edition",
-   "he_licence": "Public Domain",
-   "en_version": "Pirke de Rabbi Eliezer, trans. Rabbi Gerald Friedlander, London, 1916",
-   "en_licence": "Public Domain"
-  },
-  {
    "ref": "Mekhilta DeRabbi Yishmael, Tractate Pischa 1",
    "genre": "midrash",
+   "split": "tune",
    "hash": "9125cf79d56af102",
    "paragraphs": 8,
    "he_letters": 1500,
@@ -1012,6 +1031,7 @@
   {
    "ref": "Sifrei Devarim 1",
    "genre": "midrash",
+   "split": "tune",
    "hash": "5585b7f78833ae33",
    "paragraphs": 6,
    "he_letters": 1486,
@@ -1022,20 +1042,9 @@
    "en_licence": "CC-BY-NC"
   },
   {
-   "ref": "Sifrei Devarim 32",
-   "genre": "midrash",
-   "hash": "90699627ea1f63e1",
-   "paragraphs": 8,
-   "he_letters": 1411,
-   "en_chars": 4214,
-   "he_version": "Sefaria Vocalized Edition",
-   "he_licence": "CC0",
-   "en_version": "Trans. by Marty Jaffee, 2015",
-   "en_licence": "CC-BY-NC"
-  },
-  {
    "ref": "Avot DeRabbi Natan 1",
    "genre": "midrash",
+   "split": "tune",
    "hash": "e0d72eb8727288d9",
    "paragraphs": 3,
    "he_letters": 1490,
@@ -1048,6 +1057,7 @@
   {
    "ref": "Eikhah Rabbah, Petichta 1",
    "genre": "midrash",
+   "split": "held",
    "hash": "47c91c92ef628e47",
    "paragraphs": 1,
    "he_letters": 681,
@@ -1060,6 +1070,7 @@
   {
    "ref": "Shir HaShirim Rabbah 1",
    "genre": "midrash",
+   "split": "held",
    "hash": "36caf72fcdd28053",
    "paragraphs": 3,
    "he_letters": 995,
@@ -1072,6 +1083,7 @@
   {
    "ref": "Kohelet Rabbah 1",
    "genre": "midrash",
+   "split": "held",
    "hash": "c472c7b04e27568c",
    "paragraphs": 1,
    "he_letters": 1445,
@@ -1084,6 +1096,7 @@
   {
    "ref": "Tanna DeBei Eliyahu Rabbah 1",
    "genre": "midrash",
+   "split": "held",
    "hash": "8f80926c61f1a965",
    "paragraphs": 1,
    "he_letters": 263,
@@ -1096,6 +1109,7 @@
   {
    "ref": "Ruth Rabbah 1",
    "genre": "midrash",
+   "split": "held",
    "hash": "22afbf769b4fb0c3",
    "paragraphs": 1,
    "he_letters": 200,
@@ -1108,6 +1122,7 @@
   {
    "ref": "Esther Rabbah 1",
    "genre": "midrash",
+   "split": "held",
    "hash": "3cfc8ed3bdc07fa2",
    "paragraphs": 2,
    "he_letters": 1273,
@@ -1118,8 +1133,87 @@
    "en_licence": "CC-BY"
   },
   {
+   "ref": "Bereshit Rabbah 8",
+   "genre": "midrash",
+   "split": "held",
+   "hash": "854d3df41a63f770",
+   "paragraphs": 1,
+   "he_letters": 1587,
+   "en_chars": 4525,
+   "he_version": "Midrash Rabbah -- TE",
+   "he_licence": "CC-BY-NC",
+   "en_version": "The Sefaria Midrash Rabbah, 2022",
+   "en_licence": "CC-BY"
+  },
+  {
+   "ref": "Midrash Tanchuma, Noach 3",
+   "genre": "midrash",
+   "split": "held",
+   "hash": "295f4ef040836f3d",
+   "paragraphs": 4,
+   "he_letters": 1365,
+   "en_chars": 3685,
+   "he_version": "Midrash Tanchuma -- Torat Emet",
+   "he_licence": "Public Domain",
+   "en_version": "Midrash Tanhuma-Yelammedenu, trans. Samuel A. Berman",
+   "en_licence": "CC-BY"
+  },
+  {
+   "ref": "Pirkei DeRabbi Eliezer 3",
+   "genre": "midrash",
+   "split": "held",
+   "hash": "250eab068b06470e",
+   "paragraphs": 4,
+   "he_letters": 1109,
+   "en_chars": 3138,
+   "he_version": "Pirke DeRabbi Eliezer, Sefaria Vocalized Edition",
+   "he_licence": "Public Domain",
+   "en_version": "Pirke de Rabbi Eliezer, trans. Rabbi Gerald Friedlander, London, 1916",
+   "en_licence": "Public Domain"
+  },
+  {
+   "ref": "Sifrei Devarim 32",
+   "genre": "midrash",
+   "split": "held",
+   "hash": "90699627ea1f63e1",
+   "paragraphs": 8,
+   "he_letters": 1411,
+   "en_chars": 4214,
+   "he_version": "Sefaria Vocalized Edition",
+   "he_licence": "CC0",
+   "en_version": "Trans. by Marty Jaffee, 2015",
+   "en_licence": "CC-BY-NC"
+  },
+  {
+   "ref": "Bereshit Rabbah 39",
+   "genre": "midrash",
+   "split": "held",
+   "hash": "055c1890d17f3d83",
+   "paragraphs": 5,
+   "he_letters": 1435,
+   "en_chars": 3618,
+   "he_version": "Midrash Rabbah -- TE",
+   "he_licence": "CC-BY-NC",
+   "en_version": "The Sefaria Midrash Rabbah, 2022",
+   "en_licence": "CC-BY"
+  },
+  {
+   "ref": "Midrash Tanchuma, Lech Lecha 1",
+   "genre": "midrash",
+   "split": "held",
+   "hash": "699ca608889287e6",
+   "paragraphs": 2,
+   "he_letters": 760,
+   "en_chars": 2227,
+   "he_version": "Midrash Tanchuma -- Torat Emet",
+   "he_licence": "Public Domain",
+   "en_version": "Midrash Tanhuma-Yelammedenu, trans. Samuel A. Berman",
+   "en_licence": "CC-BY"
+  },
+  {
    "ref": "Mishneh Torah, Foundations of the Torah 1",
    "genre": "halacha",
+   "split": "tune",
    "hash": "24a650a5ca3c4fc4",
    "paragraphs": 8,
    "he_letters": 1423,
@@ -1132,6 +1226,7 @@
   {
    "ref": "Mishneh Torah, Human Dispositions 1",
    "genre": "halacha",
+   "split": "tune",
    "hash": "121a427b3e7b3e80",
    "paragraphs": 3,
    "he_letters": 995,
@@ -1144,6 +1239,7 @@
   {
    "ref": "Mishneh Torah, Torah Study 1",
    "genre": "halacha",
+   "split": "tune",
    "hash": "7068f16c92d54b34",
    "paragraphs": 7,
    "he_letters": 1397,
@@ -1156,6 +1252,7 @@
   {
    "ref": "Mishneh Torah, Repentance 1",
    "genre": "halacha",
+   "split": "tune",
    "hash": "7aa3f353ff22edb8",
    "paragraphs": 3,
    "he_letters": 1251,
@@ -1166,20 +1263,9 @@
    "en_licence": "CC-BY-NC"
   },
   {
-   "ref": "Mishneh Torah, Repentance 3",
-   "genre": "halacha",
-   "hash": "2663992cf5521c59",
-   "paragraphs": 3,
-   "he_letters": 987,
-   "en_chars": 2398,
-   "he_version": "Torat Emet 363",
-   "he_licence": "CC-BY-NC",
-   "en_version": "Mishneh Torah, trans. by Eliyahu Touger. Jerusalem, Moznaim Pub. c1986-c2007",
-   "en_licence": "CC-BY-NC"
-  },
-  {
    "ref": "Mishneh Torah, Prayer and the Priestly Blessing 1",
    "genre": "halacha",
+   "split": "tune",
    "hash": "fb17cc48aa47e9d1",
    "paragraphs": 5,
    "he_letters": 1456,
@@ -1192,6 +1278,7 @@
   {
    "ref": "Mishneh Torah, Sabbath 1",
    "genre": "halacha",
+   "split": "tune",
    "hash": "16be4b1e3fa33f48",
    "paragraphs": 6,
    "he_letters": 1250,
@@ -1204,6 +1291,7 @@
   {
    "ref": "Mishneh Torah, Leavened and Unleavened Bread 1",
    "genre": "halacha",
+   "split": "tune",
    "hash": "04637634e6e95fca",
    "paragraphs": 7,
    "he_letters": 1291,
@@ -1216,6 +1304,7 @@
   {
    "ref": "Mishneh Torah, Gifts to the Poor 10",
    "genre": "halacha",
+   "split": "tune",
    "hash": "1e2f24e99570bed0",
    "paragraphs": 5,
    "he_letters": 1452,
@@ -1228,6 +1317,7 @@
   {
    "ref": "Mishneh Torah, Kings and Wars 11",
    "genre": "halacha",
+   "split": "tune",
    "hash": "3988ca239928f81a",
    "paragraphs": 3,
    "he_letters": 1394,
@@ -1240,6 +1330,7 @@
   {
    "ref": "Mishneh Torah, Murderer and the Preservation of Life 1",
    "genre": "halacha",
+   "split": "tune",
    "hash": "c06fe22c6d8cd859",
    "paragraphs": 8,
    "he_letters": 1451,
@@ -1252,6 +1343,7 @@
   {
    "ref": "Mishneh Torah, Reading the Shema 1",
    "genre": "halacha",
+   "split": "held",
    "hash": "d8b5984ae27e011e",
    "paragraphs": 6,
    "he_letters": 1273,
@@ -1264,6 +1356,7 @@
   {
    "ref": "Shulchan Arukh, Orach Chayim 8",
    "genre": "halacha",
+   "split": "held",
    "hash": "425a9f8219964255",
    "paragraphs": 9,
    "he_letters": 679,
@@ -1274,32 +1367,9 @@
    "en_licence": "CC-BY-SA"
   },
   {
-   "ref": "Shulchan Arukh, Orach Chayim 46",
-   "genre": "halacha",
-   "hash": "b5cae0f482c6d281",
-   "paragraphs": 8,
-   "he_letters": 1178,
-   "en_chars": 3153,
-   "he_version": "Maginei Eretz: Shulchan Aruch Orach Chaim, Lemberg, 1893",
-   "he_licence": "Public Domain",
-   "en_version": "Sefaria Community Translation",
-   "en_licence": "CC0"
-  },
-  {
-   "ref": "Shulchan Arukh, Orach Chayim 89",
-   "genre": "halacha",
-   "hash": "ca5a86948fd9f8e3",
-   "paragraphs": 7,
-   "he_letters": 1307,
-   "en_chars": 3988,
-   "he_version": "Maginei Eretz: Shulchan Aruch Orach Chaim, Lemberg, 1893",
-   "he_licence": "Public Domain",
-   "en_version": "Sefaria Community Translation",
-   "en_licence": "CC0"
-  },
-  {
    "ref": "Shulchan Arukh, Yoreh De'ah 87",
    "genre": "halacha",
+   "split": "held",
    "hash": "87353c08ee8257c3",
    "paragraphs": 5,
    "he_letters": 939,
@@ -1310,32 +1380,9 @@
    "en_licence": "CC0"
   },
   {
-   "ref": "Shulchan Arukh, Yoreh De'ah 240",
-   "genre": "halacha",
-   "hash": "a055b81126cb97fa",
-   "paragraphs": 5,
-   "he_letters": 1424,
-   "en_chars": 3667,
-   "he_version": "Ashlei Ravrevei: Shulchan Aruch Yoreh Deah, Lemberg, 1888",
-   "he_licence": "Public Domain",
-   "en_version": "Sefaria Community Translation",
-   "en_licence": "CC0"
-  },
-  {
-   "ref": "Shulchan Arukh, Yoreh De'ah 249",
-   "genre": "halacha",
-   "hash": "8bafd5a8d6a57bef",
-   "paragraphs": 12,
-   "he_letters": 1483,
-   "en_chars": 3023,
-   "he_version": "Ashlei Ravrevei: Shulchan Aruch Yoreh Deah, Lemberg, 1888",
-   "he_licence": "Public Domain",
-   "en_version": "Section on Charity, trans. Louis Feinberg. N.Y. School of Philanthropy, 1915",
-   "en_licence": "Public Domain"
-  },
-  {
    "ref": "Shulchan Arukh, Choshen Mishpat 1",
    "genre": "halacha",
+   "split": "held",
    "hash": "77580f9529bdd264",
    "paragraphs": 4,
    "he_letters": 1133,
@@ -1348,6 +1395,7 @@
   {
    "ref": "Shulchan Arukh, Even HaEzer 1",
    "genre": "halacha",
+   "split": "held",
    "hash": "65bac996123490ad",
    "paragraphs": 7,
    "he_letters": 1407,
@@ -1360,6 +1408,7 @@
   {
    "ref": "Kitzur Shulchan Arukh 1",
    "genre": "halacha",
+   "split": "held",
    "hash": "4e672e75f192310f",
    "paragraphs": 3,
    "he_letters": 1256,
@@ -1370,56 +1419,9 @@
    "en_licence": "CC-BY"
   },
   {
-   "ref": "Kitzur Shulchan Arukh 6",
-   "genre": "halacha",
-   "hash": "40051ab1483623c7",
-   "paragraphs": 2,
-   "he_letters": 1000,
-   "en_chars": 2417,
-   "he_version": "Torat Emet 357",
-   "he_licence": "CC-BY-NC",
-   "en_version": "Kitzur Shulchan Aruch, trans. Rabbi Avrohom Davis, Metsudah Pub., 1996",
-   "en_licence": "CC-BY"
-  },
-  {
-   "ref": "Kitzur Shulchan Arukh 29",
-   "genre": "halacha",
-   "hash": "6dbcb067f50315df",
-   "paragraphs": 3,
-   "he_letters": 1313,
-   "en_chars": 3575,
-   "he_version": "Torat Emet 357",
-   "he_licence": "CC-BY-NC",
-   "en_version": "Kitzur Shulchan Aruch, trans. Rabbi Avrohom Davis, Metsudah Pub., 1996",
-   "en_licence": "CC-BY"
-  },
-  {
-   "ref": "Kitzur Shulchan Arukh 72",
-   "genre": "halacha",
-   "hash": "c2e117c21b833ab8",
-   "paragraphs": 4,
-   "he_letters": 1355,
-   "en_chars": 4841,
-   "he_version": "Torat Emet 357",
-   "he_licence": "CC-BY-NC",
-   "en_version": "Kitzur Shulchan Aruch, trans. Rabbi Avrohom Davis, Metsudah Pub., 1996",
-   "en_licence": "CC-BY"
-  },
-  {
-   "ref": "Kitzur Shulchan Arukh 131",
-   "genre": "halacha",
-   "hash": "fc877b22d875007f",
-   "paragraphs": 3,
-   "he_letters": 1249,
-   "en_chars": 3532,
-   "he_version": "Torat Emet 357",
-   "he_licence": "CC-BY-NC",
-   "en_version": "Kitzur Shulchan Aruch, trans. Rabbi Avrohom Davis, Metsudah Pub., 1996",
-   "en_licence": "CC-BY"
-  },
-  {
    "ref": "Sefer HaChinukh 1",
    "genre": "halacha",
+   "split": "held",
    "hash": "5502a3bcb1040292",
    "paragraphs": 4,
    "he_letters": 593,
@@ -1430,20 +1432,9 @@
    "en_licence": "CC0"
   },
   {
-   "ref": "Sefer HaChinukh 16",
-   "genre": "halacha",
-   "hash": "97e4800b39e35099",
-   "paragraphs": 2,
-   "he_letters": 1338,
-   "en_chars": 3208,
-   "he_version": "Sefaria Vocalized Edition",
-   "he_licence": "CC0",
-   "en_version": "Sefer HaChinukh, translated by R. Francis Nataf, Sefaria 2018",
-   "en_licence": "CC0"
-  },
-  {
    "ref": "Arukh HaShulchan, Orach Chaim 1",
    "genre": "halacha",
+   "split": "held",
    "hash": "e804e265ef1af5a6",
    "paragraphs": 3,
    "he_letters": 1400,
@@ -1456,6 +1447,7 @@
   {
    "ref": "Chayei Adam, Prayer and Blessings 1",
    "genre": "halacha",
+   "split": "held",
    "hash": "1ed13882d21fa081",
    "paragraphs": 1,
    "he_letters": 2408,
@@ -1468,6 +1460,7 @@
   {
    "ref": "Ben Ish Hai, Halachot 1st Year, Bereshit",
    "genre": "halacha",
+   "split": "held",
    "hash": "433589fcc5af8211",
    "paragraphs": 3,
    "he_letters": 1260,
@@ -1478,8 +1471,139 @@
    "en_licence": "CC0"
   },
   {
+   "ref": "Mishneh Torah, Repentance 3",
+   "genre": "halacha",
+   "split": "held",
+   "hash": "2663992cf5521c59",
+   "paragraphs": 3,
+   "he_letters": 987,
+   "en_chars": 2398,
+   "he_version": "Torat Emet 363",
+   "he_licence": "CC-BY-NC",
+   "en_version": "Mishneh Torah, trans. by Eliyahu Touger. Jerusalem, Moznaim Pub. c1986-c2007",
+   "en_licence": "CC-BY-NC"
+  },
+  {
+   "ref": "Shulchan Arukh, Orach Chayim 46",
+   "genre": "halacha",
+   "split": "held",
+   "hash": "b5cae0f482c6d281",
+   "paragraphs": 8,
+   "he_letters": 1178,
+   "en_chars": 3153,
+   "he_version": "Maginei Eretz: Shulchan Aruch Orach Chaim, Lemberg, 1893",
+   "he_licence": "Public Domain",
+   "en_version": "Sefaria Community Translation",
+   "en_licence": "CC0"
+  },
+  {
+   "ref": "Shulchan Arukh, Yoreh De'ah 240",
+   "genre": "halacha",
+   "split": "held",
+   "hash": "a055b81126cb97fa",
+   "paragraphs": 5,
+   "he_letters": 1424,
+   "en_chars": 3667,
+   "he_version": "Ashlei Ravrevei: Shulchan Aruch Yoreh Deah, Lemberg, 1888",
+   "he_licence": "Public Domain",
+   "en_version": "Sefaria Community Translation",
+   "en_licence": "CC0"
+  },
+  {
+   "ref": "Kitzur Shulchan Arukh 6",
+   "genre": "halacha",
+   "split": "held",
+   "hash": "40051ab1483623c7",
+   "paragraphs": 2,
+   "he_letters": 1000,
+   "en_chars": 2417,
+   "he_version": "Torat Emet 357",
+   "he_licence": "CC-BY-NC",
+   "en_version": "Kitzur Shulchan Aruch, trans. Rabbi Avrohom Davis, Metsudah Pub., 1996",
+   "en_licence": "CC-BY"
+  },
+  {
+   "ref": "Sefer HaChinukh 16",
+   "genre": "halacha",
+   "split": "held",
+   "hash": "97e4800b39e35099",
+   "paragraphs": 2,
+   "he_letters": 1338,
+   "en_chars": 3208,
+   "he_version": "Sefaria Vocalized Edition",
+   "he_licence": "CC0",
+   "en_version": "Sefer HaChinukh, translated by R. Francis Nataf, Sefaria 2018",
+   "en_licence": "CC0"
+  },
+  {
+   "ref": "Shulchan Arukh, Orach Chayim 89",
+   "genre": "halacha",
+   "split": "held",
+   "hash": "ca5a86948fd9f8e3",
+   "paragraphs": 7,
+   "he_letters": 1307,
+   "en_chars": 3988,
+   "he_version": "Maginei Eretz: Shulchan Aruch Orach Chaim, Lemberg, 1893",
+   "he_licence": "Public Domain",
+   "en_version": "Sefaria Community Translation",
+   "en_licence": "CC0"
+  },
+  {
+   "ref": "Shulchan Arukh, Yoreh De'ah 249",
+   "genre": "halacha",
+   "split": "held",
+   "hash": "8bafd5a8d6a57bef",
+   "paragraphs": 12,
+   "he_letters": 1483,
+   "en_chars": 3023,
+   "he_version": "Ashlei Ravrevei: Shulchan Aruch Yoreh Deah, Lemberg, 1888",
+   "he_licence": "Public Domain",
+   "en_version": "Section on Charity, trans. Louis Feinberg. N.Y. School of Philanthropy, 1915",
+   "en_licence": "Public Domain"
+  },
+  {
+   "ref": "Kitzur Shulchan Arukh 29",
+   "genre": "halacha",
+   "split": "held",
+   "hash": "6dbcb067f50315df",
+   "paragraphs": 3,
+   "he_letters": 1313,
+   "en_chars": 3575,
+   "he_version": "Torat Emet 357",
+   "he_licence": "CC-BY-NC",
+   "en_version": "Kitzur Shulchan Aruch, trans. Rabbi Avrohom Davis, Metsudah Pub., 1996",
+   "en_licence": "CC-BY"
+  },
+  {
+   "ref": "Kitzur Shulchan Arukh 72",
+   "genre": "halacha",
+   "split": "held",
+   "hash": "c2e117c21b833ab8",
+   "paragraphs": 4,
+   "he_letters": 1355,
+   "en_chars": 4841,
+   "he_version": "Torat Emet 357",
+   "he_licence": "CC-BY-NC",
+   "en_version": "Kitzur Shulchan Aruch, trans. Rabbi Avrohom Davis, Metsudah Pub., 1996",
+   "en_licence": "CC-BY"
+  },
+  {
+   "ref": "Kitzur Shulchan Arukh 131",
+   "genre": "halacha",
+   "split": "held",
+   "hash": "fc877b22d875007f",
+   "paragraphs": 3,
+   "he_letters": 1249,
+   "en_chars": 3532,
+   "he_version": "Torat Emet 357",
+   "he_licence": "CC-BY-NC",
+   "en_version": "Kitzur Shulchan Aruch, trans. Rabbi Avrohom Davis, Metsudah Pub., 1996",
+   "en_licence": "CC-BY"
+  },
+  {
    "ref": "Mesilat Yesharim 1",
    "genre": "mussar_chassidut",
+   "split": "tune",
    "hash": "4c8941a9549efd35",
    "paragraphs": 10,
    "he_letters": 1491,
@@ -1490,44 +1614,9 @@
    "en_licence": "CC-BY"
   },
   {
-   "ref": "Mesilat Yesharim 2",
-   "genre": "mussar_chassidut",
-   "hash": "3226e23981fac3e5",
-   "paragraphs": 13,
-   "he_letters": 1495,
-   "en_chars": 3122,
-   "he_version": "Sefaria Vocalized Edition",
-   "he_licence": "CC0",
-   "en_version": "Path of the Just. Trans. Rabbi Yosef Sebag",
-   "en_licence": "CC-BY"
-  },
-  {
-   "ref": "Mesilat Yesharim 11",
-   "genre": "mussar_chassidut",
-   "hash": "10333287dc5b1bd8",
-   "paragraphs": 10,
-   "he_letters": 1422,
-   "en_chars": 3367,
-   "he_version": "Sefaria Vocalized Edition",
-   "he_licence": "CC0",
-   "en_version": "Path of the Just. Trans. Rabbi Yosef Sebag",
-   "en_licence": "CC-BY"
-  },
-  {
-   "ref": "Mesilat Yesharim 19",
-   "genre": "mussar_chassidut",
-   "hash": "f1bb1548f3c45f94",
-   "paragraphs": 12,
-   "he_letters": 1461,
-   "en_chars": 3511,
-   "he_version": "Sefaria Vocalized Edition",
-   "he_licence": "CC0",
-   "en_version": "Path of the Just. Trans. Rabbi Yosef Sebag",
-   "en_licence": "CC-BY"
-  },
-  {
    "ref": "Shaarei Teshuvah 1",
    "genre": "mussar_chassidut",
+   "split": "tune",
    "hash": "5dfebe7fe96ad682",
    "paragraphs": 3,
    "he_letters": 1391,
@@ -1538,20 +1627,9 @@
    "en_licence": "CC0"
   },
   {
-   "ref": "Shaarei Teshuvah 3",
-   "genre": "mussar_chassidut",
-   "hash": "244e061c8c654c26",
-   "paragraphs": 2,
-   "he_letters": 1228,
-   "en_chars": 3376,
-   "he_version": "Sefaria Vocalized Edition",
-   "he_licence": "CC0",
-   "en_version": "Sefaria 2020 Edition, Translated by R. Francis Nataf",
-   "en_licence": "CC0"
-  },
-  {
    "ref": "Orchot Tzadikim 1",
    "genre": "mussar_chassidut",
+   "split": "tune",
    "hash": "7f4eb17a6c1a1616",
    "paragraphs": 9,
    "he_letters": 1349,
@@ -1562,20 +1640,9 @@
    "en_licence": "CC-BY"
   },
   {
-   "ref": "Orchot Tzadikim 2",
-   "genre": "mussar_chassidut",
-   "hash": "42f59c0fa14fb529",
-   "paragraphs": 6,
-   "he_letters": 1489,
-   "en_chars": 4107,
-   "he_version": "Orchot Tzadikim -- Vocalized",
-   "he_licence": "CC-BY-SA",
-   "en_version": "Orchot Tzaddikim, trans. Seymour J. Cohen, Ktav Pub House, 1982",
-   "en_licence": "CC-BY"
-  },
-  {
    "ref": "Duties of the Heart, Introduction of the Author",
    "genre": "mussar_chassidut",
+   "split": "tune",
    "hash": "999bda5750216bd6",
    "paragraphs": 8,
    "he_letters": 1283,
@@ -1586,20 +1653,9 @@
    "en_licence": "CC-BY"
   },
   {
-   "ref": "Duties of the Heart, Fourth Treatise on Trust 1",
-   "genre": "mussar_chassidut",
-   "hash": "c18dc2d0944a7248",
-   "paragraphs": 2,
-   "he_letters": 260,
-   "en_chars": 612,
-   "he_version": "Sefaria Vocalized Edition",
-   "he_licence": "CC0",
-   "en_version": "Duties of the Heart, trans. Rabbi Yosef Sebag",
-   "en_licence": "CC-BY"
-  },
-  {
    "ref": "Tomer Devorah 1",
    "genre": "mussar_chassidut",
+   "split": "tune",
    "hash": "30ed09f760710ca0",
    "paragraphs": 3,
    "he_letters": 1185,
@@ -1612,6 +1668,7 @@
   {
    "ref": "Tanya, Part I; Likkutei Amarim 1",
    "genre": "mussar_chassidut",
+   "split": "tune",
    "hash": "31a9a5dd882f0013",
    "paragraphs": 12,
    "he_letters": 1343,
@@ -1622,56 +1679,9 @@
    "en_licence": "CC-BY-NC"
   },
   {
-   "ref": "Tanya, Part I; Likkutei Amarim 2",
-   "genre": "mussar_chassidut",
-   "hash": "6e1711f801f0c692",
-   "paragraphs": 8,
-   "he_letters": 1467,
-   "en_chars": 4234,
-   "he_version": "Kehot Publication Society",
-   "he_licence": "CC-BY-NC",
-   "en_version": "Kehot Publication Society (English Translation)",
-   "en_licence": "CC-BY-NC"
-  },
-  {
-   "ref": "Tanya, Part I; Likkutei Amarim 32",
-   "genre": "mussar_chassidut",
-   "hash": "e845184c19616ab0",
-   "paragraphs": 7,
-   "he_letters": 1486,
-   "en_chars": 3732,
-   "he_version": "Kehot Publication Society",
-   "he_licence": "CC-BY-NC",
-   "en_version": "Kehot Publication Society (English Translation)",
-   "en_licence": "CC-BY-NC"
-  },
-  {
-   "ref": "Tanya, Part II; Shaar HaYichud VehaEmunah 1",
-   "genre": "mussar_chassidut",
-   "hash": "22a7340731892608",
-   "paragraphs": 8,
-   "he_letters": 1468,
-   "en_chars": 5868,
-   "he_version": "Kehot Publication Society",
-   "he_licence": "CC-BY-NC",
-   "en_version": "Kehot Publication Society (English Translation)",
-   "en_licence": "CC-BY-NC"
-  },
-  {
-   "ref": "Tanya, Part IV; Iggeret HaKodesh 1",
-   "genre": "mussar_chassidut",
-   "hash": "c89d7c3eb9079376",
-   "paragraphs": 6,
-   "he_letters": 1452,
-   "en_chars": 7097,
-   "he_version": "Kehot Publication Society",
-   "he_licence": "CC-BY-NC",
-   "en_version": "Kehot Publication Society (English Translation)",
-   "en_licence": "CC-BY-NC"
-  },
-  {
    "ref": "Likutei Moharan 1",
    "genre": "mussar_chassidut",
+   "split": "tune",
    "hash": "39aba36a96cd260c",
    "paragraphs": 10,
    "he_letters": 1339,
@@ -1682,44 +1692,9 @@
    "en_licence": "CC-BY-NC"
   },
   {
-   "ref": "Likutei Moharan 6",
-   "genre": "mussar_chassidut",
-   "hash": "5a2b74056ff8f334",
-   "paragraphs": 10,
-   "he_letters": 1455,
-   "en_chars": 3845,
-   "he_version": "Likutei Moharan - rabenubook.com",
-   "he_licence": "Public Domain",
-   "en_version": "Likutey Moharan Volumes 1-11, trans. by Moshe Mykoff. Breslov Research Inst., 1986-2012",
-   "en_licence": "CC-BY-NC"
-  },
-  {
-   "ref": "Likutei Moharan 64",
-   "genre": "mussar_chassidut",
-   "hash": "43d637289ae3b770",
-   "paragraphs": 7,
-   "he_letters": 1251,
-   "en_chars": 3141,
-   "he_version": "Likutei Moharan - rabenubook.com",
-   "he_licence": "Public Domain",
-   "en_version": "Likutey Moharan Volumes 1-11, trans. by Moshe Mykoff. Breslov Research Inst., 1986-2012",
-   "en_licence": "CC-BY-NC"
-  },
-  {
-   "ref": "Likutei Moharan, Part II 24",
-   "genre": "mussar_chassidut",
-   "hash": "7b3d79870223345d",
-   "paragraphs": 10,
-   "he_letters": 1399,
-   "en_chars": 3023,
-   "he_version": "Likutei Moharan Tinyana - rabenubook.com",
-   "he_licence": "Public Domain",
-   "en_version": "Likutey Moharan Volumes 12-15, trans. by Moshe Mykoff. Breslov Research Inst., 1986-2012",
-   "en_licence": "CC-BY-NC"
-  },
-  {
    "ref": "Kedushat Levi, Genesis, Bereshit",
    "genre": "mussar_chassidut",
+   "split": "tune",
    "hash": "039654af0059e6b4",
    "paragraphs": 1,
    "he_letters": 1397,
@@ -1732,6 +1707,7 @@
   {
    "ref": "Noam Elimelech, Sefer Bereshit, Bereshit",
    "genre": "mussar_chassidut",
+   "split": "tune",
    "hash": "34f3ae71a6730d2a",
    "paragraphs": 4,
    "he_letters": 1277,
@@ -1744,6 +1720,7 @@
   {
    "ref": "Nefesh HaChayim, Gate I 1",
    "genre": "mussar_chassidut",
+   "split": "tune",
    "hash": "d6d4105242a11ddc",
    "paragraphs": 4,
    "he_letters": 484,
@@ -1756,6 +1733,7 @@
   {
    "ref": "Kuzari 1",
    "genre": "mussar_chassidut",
+   "split": "held",
    "hash": "96b47b2a5899394e",
    "paragraphs": 1,
    "he_letters": 699,
@@ -1768,6 +1746,7 @@
   {
    "ref": "Sefer HaIkkarim, Maamar 1 1",
    "genre": "mussar_chassidut",
+   "split": "held",
    "hash": "2d60b07a96fc0a19",
    "paragraphs": 2,
    "he_letters": 1400,
@@ -1780,6 +1759,7 @@
   {
    "ref": "Pele Yoetz 1",
    "genre": "mussar_chassidut",
+   "split": "held",
    "hash": "a4ab17a5d70d2aee",
    "paragraphs": 2,
    "he_letters": 914,
@@ -1792,6 +1772,7 @@
   {
    "ref": "Chafetz Chaim, Part One, The Prohibition Against Lashon Hara, Principle 1",
    "genre": "mussar_chassidut",
+   "split": "held",
    "hash": "5a3c018985c56ee7",
    "paragraphs": 5,
    "he_letters": 1136,
@@ -1804,6 +1785,7 @@
   {
    "ref": "Sefat Emet, Genesis, Bereshit",
    "genre": "mussar_chassidut",
+   "split": "held",
    "hash": "54ec244496f46f53",
    "paragraphs": 1,
    "he_letters": 812,
@@ -1816,6 +1798,7 @@
   {
    "ref": "Mei HaShiloach, Volume I, Genesis, Bereshit",
    "genre": "mussar_chassidut",
+   "split": "held",
    "hash": "0b02df83c9c61662",
    "paragraphs": 1,
    "he_letters": 629,
@@ -1828,6 +1811,7 @@
   {
    "ref": "Peninei Halakhah, Prayer 1",
    "genre": "mussar_chassidut",
+   "split": "held",
    "hash": "35904d9921841310",
    "paragraphs": 6,
    "he_letters": 1208,
@@ -1840,6 +1824,7 @@
   {
    "ref": "Kav HaYashar 1",
    "genre": "mussar_chassidut",
+   "split": "held",
    "hash": "313d549612e1e3f2",
    "paragraphs": 5,
    "he_letters": 1439,
@@ -1852,6 +1837,7 @@
   {
    "ref": "Sefer Chasidim 1",
    "genre": "mussar_chassidut",
+   "split": "held",
    "hash": "5efc2abf82264810",
    "paragraphs": 1,
    "he_letters": 753,
@@ -1862,8 +1848,178 @@
    "en_licence": "CC-BY"
   },
   {
+   "ref": "Mesilat Yesharim 2",
+   "genre": "mussar_chassidut",
+   "split": "held",
+   "hash": "3226e23981fac3e5",
+   "paragraphs": 13,
+   "he_letters": 1495,
+   "en_chars": 3122,
+   "he_version": "Sefaria Vocalized Edition",
+   "he_licence": "CC0",
+   "en_version": "Path of the Just. Trans. Rabbi Yosef Sebag",
+   "en_licence": "CC-BY"
+  },
+  {
+   "ref": "Shaarei Teshuvah 3",
+   "genre": "mussar_chassidut",
+   "split": "held",
+   "hash": "244e061c8c654c26",
+   "paragraphs": 2,
+   "he_letters": 1228,
+   "en_chars": 3376,
+   "he_version": "Sefaria Vocalized Edition",
+   "he_licence": "CC0",
+   "en_version": "Sefaria 2020 Edition, Translated by R. Francis Nataf",
+   "en_licence": "CC0"
+  },
+  {
+   "ref": "Orchot Tzadikim 2",
+   "genre": "mussar_chassidut",
+   "split": "held",
+   "hash": "42f59c0fa14fb529",
+   "paragraphs": 6,
+   "he_letters": 1489,
+   "en_chars": 4107,
+   "he_version": "Orchot Tzadikim -- Vocalized",
+   "he_licence": "CC-BY-SA",
+   "en_version": "Orchot Tzaddikim, trans. Seymour J. Cohen, Ktav Pub House, 1982",
+   "en_licence": "CC-BY"
+  },
+  {
+   "ref": "Duties of the Heart, Fourth Treatise on Trust 1",
+   "genre": "mussar_chassidut",
+   "split": "held",
+   "hash": "c18dc2d0944a7248",
+   "paragraphs": 2,
+   "he_letters": 260,
+   "en_chars": 612,
+   "he_version": "Sefaria Vocalized Edition",
+   "he_licence": "CC0",
+   "en_version": "Duties of the Heart, trans. Rabbi Yosef Sebag",
+   "en_licence": "CC-BY"
+  },
+  {
+   "ref": "Tanya, Part I; Likkutei Amarim 2",
+   "genre": "mussar_chassidut",
+   "split": "held",
+   "hash": "6e1711f801f0c692",
+   "paragraphs": 8,
+   "he_letters": 1467,
+   "en_chars": 4234,
+   "he_version": "Kehot Publication Society",
+   "he_licence": "CC-BY-NC",
+   "en_version": "Kehot Publication Society (English Translation)",
+   "en_licence": "CC-BY-NC"
+  },
+  {
+   "ref": "Likutei Moharan 6",
+   "genre": "mussar_chassidut",
+   "split": "held",
+   "hash": "5a2b74056ff8f334",
+   "paragraphs": 10,
+   "he_letters": 1455,
+   "en_chars": 3845,
+   "he_version": "Likutei Moharan - rabenubook.com",
+   "he_licence": "Public Domain",
+   "en_version": "Likutey Moharan Volumes 1-11, trans. by Moshe Mykoff. Breslov Research Inst., 1986-2012",
+   "en_licence": "CC-BY-NC"
+  },
+  {
+   "ref": "Mesilat Yesharim 11",
+   "genre": "mussar_chassidut",
+   "split": "held",
+   "hash": "10333287dc5b1bd8",
+   "paragraphs": 10,
+   "he_letters": 1422,
+   "en_chars": 3367,
+   "he_version": "Sefaria Vocalized Edition",
+   "he_licence": "CC0",
+   "en_version": "Path of the Just. Trans. Rabbi Yosef Sebag",
+   "en_licence": "CC-BY"
+  },
+  {
+   "ref": "Tanya, Part I; Likkutei Amarim 32",
+   "genre": "mussar_chassidut",
+   "split": "held",
+   "hash": "e845184c19616ab0",
+   "paragraphs": 7,
+   "he_letters": 1486,
+   "en_chars": 3732,
+   "he_version": "Kehot Publication Society",
+   "he_licence": "CC-BY-NC",
+   "en_version": "Kehot Publication Society (English Translation)",
+   "en_licence": "CC-BY-NC"
+  },
+  {
+   "ref": "Likutei Moharan 64",
+   "genre": "mussar_chassidut",
+   "split": "held",
+   "hash": "43d637289ae3b770",
+   "paragraphs": 7,
+   "he_letters": 1251,
+   "en_chars": 3141,
+   "he_version": "Likutei Moharan - rabenubook.com",
+   "he_licence": "Public Domain",
+   "en_version": "Likutey Moharan Volumes 1-11, trans. by Moshe Mykoff. Breslov Research Inst., 1986-2012",
+   "en_licence": "CC-BY-NC"
+  },
+  {
+   "ref": "Mesilat Yesharim 19",
+   "genre": "mussar_chassidut",
+   "split": "held",
+   "hash": "f1bb1548f3c45f94",
+   "paragraphs": 12,
+   "he_letters": 1461,
+   "en_chars": 3511,
+   "he_version": "Sefaria Vocalized Edition",
+   "he_licence": "CC0",
+   "en_version": "Path of the Just. Trans. Rabbi Yosef Sebag",
+   "en_licence": "CC-BY"
+  },
+  {
+   "ref": "Tanya, Part II; Shaar HaYichud VehaEmunah 1",
+   "genre": "mussar_chassidut",
+   "split": "held",
+   "hash": "22a7340731892608",
+   "paragraphs": 8,
+   "he_letters": 1468,
+   "en_chars": 5868,
+   "he_version": "Kehot Publication Society",
+   "he_licence": "CC-BY-NC",
+   "en_version": "Kehot Publication Society (English Translation)",
+   "en_licence": "CC-BY-NC"
+  },
+  {
+   "ref": "Likutei Moharan, Part II 24",
+   "genre": "mussar_chassidut",
+   "split": "held",
+   "hash": "7b3d79870223345d",
+   "paragraphs": 10,
+   "he_letters": 1399,
+   "en_chars": 3023,
+   "he_version": "Likutei Moharan Tinyana - rabenubook.com",
+   "he_licence": "Public Domain",
+   "en_version": "Likutey Moharan Volumes 12-15, trans. by Moshe Mykoff. Breslov Research Inst., 1986-2012",
+   "en_licence": "CC-BY-NC"
+  },
+  {
+   "ref": "Tanya, Part IV; Iggeret HaKodesh 1",
+   "genre": "mussar_chassidut",
+   "split": "held",
+   "hash": "c89d7c3eb9079376",
+   "paragraphs": 6,
+   "he_letters": 1452,
+   "en_chars": 7097,
+   "he_version": "Kehot Publication Society",
+   "he_licence": "CC-BY-NC",
+   "en_version": "Kehot Publication Society (English Translation)",
+   "en_licence": "CC-BY-NC"
+  },
+  {
    "ref": "Responsa Chatam Sofer, Orach Chayim 1",
    "genre": "responsa",
+   "split": "tune",
    "hash": "d8d8f34321dd6eb0",
    "paragraphs": 3,
    "he_letters": 993,
@@ -1876,6 +2032,7 @@
   {
    "ref": "Responsa Benei Banim, Volume I 1",
    "genre": "responsa",
+   "split": "tune",
    "hash": "855ff488d11f4674",
    "paragraphs": 4,
    "he_letters": 1433,
@@ -1888,6 +2045,7 @@
   {
    "ref": "Responsa Benei Banim, Volume I 3",
    "genre": "responsa",
+   "split": "tune",
    "hash": "720d51fcfde67ff5",
    "paragraphs": 3,
    "he_letters": 1314,
@@ -1900,6 +2058,7 @@
   {
    "ref": "Responsa Benei Banim, Volume I 5",
    "genre": "responsa",
+   "split": "tune",
    "hash": "a91aca0e484e3277",
    "paragraphs": 3,
    "he_letters": 1025,
@@ -1912,10 +2071,89 @@
   {
    "ref": "Responsa Benei Banim, Volume III 1",
    "genre": "responsa",
+   "split": "tune",
    "hash": "8300a8b23d84d905",
    "paragraphs": 2,
    "he_letters": 852,
    "en_chars": 1923,
+   "he_version": "Responsa Benei Banim, Jerusalem 1981-2005",
+   "he_licence": "CC-BY-NC",
+   "en_version": "Responsa on contemporary Jewish women's issues. Yehuda Henkin, Ktav 2003",
+   "en_licence": "CC-BY-NC"
+  },
+  {
+   "ref": "Responsa Rav Pealim, Volume I, Orach Chayim 1",
+   "genre": "responsa",
+   "split": "held",
+   "hash": "e1872061e3430707",
+   "paragraphs": 5,
+   "he_letters": 1444,
+   "en_chars": 3527,
+   "he_version": "Rav Pealim, Jerusalem 1901-1912",
+   "he_licence": "Public Domain",
+   "en_version": "Sefaria Community Translation",
+   "en_licence": "CC0"
+  },
+  {
+   "ref": "Responsa Benei Banim, Volume IV 1",
+   "genre": "responsa",
+   "split": "held",
+   "hash": "9febe727be617c1d",
+   "paragraphs": 5,
+   "he_letters": 1453,
+   "en_chars": 3614,
+   "he_version": "Responsa Benei Banim, Jerusalem 1981-2005",
+   "he_licence": "CC-BY-NC",
+   "en_version": "Responsa on contemporary Jewish women's issues. Yehuda Henkin, Ktav 2003",
+   "en_licence": "CC-BY-NC"
+  },
+  {
+   "ref": "Responsa Rav Pealim, Volume I, Orach Chayim 3",
+   "genre": "responsa",
+   "split": "held",
+   "hash": "8d5a63a1fe021633",
+   "paragraphs": 3,
+   "he_letters": 1040,
+   "en_chars": 2193,
+   "he_version": "Rav Pealim, Jerusalem 1901-1912",
+   "he_licence": "Public Domain",
+   "en_version": "Sefaria Community Translation",
+   "en_licence": "CC0"
+  },
+  {
+   "ref": "Responsa Benei Banim, Volume II 3",
+   "genre": "responsa",
+   "split": "held",
+   "hash": "62d5863edff6863c",
+   "paragraphs": 4,
+   "he_letters": 1102,
+   "en_chars": 2586,
+   "he_version": "Responsa Benei Banim, Jerusalem 1981-2005",
+   "he_licence": "CC-BY-NC",
+   "en_version": "Responsa on contemporary Jewish women's issues. Yehuda Henkin, Ktav 2003",
+   "en_licence": "CC-BY-NC"
+  },
+  {
+   "ref": "Responsa Benei Banim, Volume III 5",
+   "genre": "responsa",
+   "split": "held",
+   "hash": "1e929e274c57280c",
+   "paragraphs": 3,
+   "he_letters": 1328,
+   "en_chars": 2384,
+   "he_version": "Responsa Benei Banim, Jerusalem 1981-2005",
+   "he_licence": "CC-BY-NC",
+   "en_version": "Responsa on contemporary Jewish women's issues. Yehuda Henkin, Ktav 2003",
+   "en_licence": "CC-BY-NC"
+  },
+  {
+   "ref": "Responsa Benei Banim, Volume IV 5",
+   "genre": "responsa",
+   "split": "held",
+   "hash": "728b2a624f36bf42",
+   "paragraphs": 3,
+   "he_letters": 899,
+   "en_chars": 1448,
    "he_version": "Responsa Benei Banim, Jerusalem 1981-2005",
    "he_licence": "CC-BY-NC",
    "en_version": "Responsa on contemporary Jewish women's issues. Yehuda Henkin, Ktav 2003",

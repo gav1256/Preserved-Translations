@@ -63,7 +63,10 @@ keeps both original readings (`text_ocr`, `text_layer`) for checking.
    first. After reading or translating, a small copy (text files only) is
    kept automatically in `Documents/Preserved Translations/_backups/<book>/`
    (the last five). *Word list* shows how the book writes each name and
-   term; change, add or remove a line and later pages follow it.
+   term; change, add or remove a line and later pages follow it. A word the
+   translation explained in brackets where it first stands ("an asmachta (a
+   scriptural support)") is kept there with its explanation as the note, and
+   is written without it from the next page on: once per book.
    From a terminal: `preserved_translations backup <book> [-o file] [--no-pictures]`
    and `preserved_translations restore <file> [--replace | --copy]`.
 
@@ -143,7 +146,9 @@ What the app's windows do, from the chat: `names_and_terms` /
 `set_names_and_terms`, `word_list` / `set_word`, `paragraphs_to_look_at` /
 `paragraph_is_fine` / `translate_page_again`, `pages_to_rescan`,
 `book_overview` (where a book stands, in one call), `unclear_spots` / `set_spot_text` / `fix_unclear_word` (text only; no picture leaves the
-computer), `set_book` (language, type, script, notes), `make_outputs`
+computer; a word read the same in several places is one `word_groups` entry, settled by one
+`fix_unclear_word` call with `places`), `head_twins` / `answer_head_twin` (running heads read two ways,
+misread or in pieces: one answer mends every page), `set_book` (language, type, script, notes), `make_outputs`
 (translated PDF, facing edition, facing edition from flow pages, clean rebuilt pages, flowing edition,
 website), `backup_book` and `restore_backup` (local only). The steps are
 also offered as a prompt, `translate_a_book`.

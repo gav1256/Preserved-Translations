@@ -31,6 +31,7 @@ class AnthropicProvider:
         # environment (ANTHROPIC_API_KEY) and at `ant auth login`
         self.client = anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
         self.model, self.effort = model, effort
+        self.usage_as = model     # the line of USAGE this instance counts under (the eval tool: "model (judge)")
 
     def complete(self, system: str, user: str) -> str:
         with self.client.beta.messages.stream(
@@ -45,7 +46,7 @@ class AnthropicProvider:
             messages=[{"role": "user", "content": user}],
         ) as stream:
             msg = stream.get_final_message()
-        _count(self.model, getattr(msg, "usage", None))
+        _count(self.usage_as, getattr(msg, "usage", None))
         if msg.stop_reason == "refusal":
             raise RuntimeError(f"translation declined: {msg.stop_details}")
         if msg.stop_reason == "max_tokens":

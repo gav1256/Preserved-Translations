@@ -421,3 +421,120 @@ def test_judge_entries_that_call_the_rendering_correct_are_not_counted():
         {"id": "p1", "category": "accuracy", "severity": "minor", "why": "Rendering is acceptable, but X is clearer."},
         {"id": "p1", "category": "accuracy", "severity": "major", "why": "The rendering is incorrect: the son asks."}]})
     assert [e["severity"] for e in E.parse_errors(reply)] == ["major"]
+
+
+# ---------------------------------------------------------------- tuning set / held-out set
+
+REFS_FILE = Path(E.REFS)
+
+
+def test_refs_split_names_a_tuning_set_and_holds_the_rest_out():
+    refs = json.loads(REFS_FILE.read_text(encoding="utf-8"))
+    every = [r for items in refs["genres"].values() for r in items]
+    assert len(every) == len(set(every)) and set(refs["tune"]) < set(every)
+    rows = json.loads(Path(E.MANIFEST).read_text(encoding="utf-8"))["passages"]
+    assert {r["ref"] for r in rows if r["split"] == "tune"} == set(refs["tune"])
+    held = [r for r in rows if r["split"] == "held"]
+    assert len(held) >= len(refs["tune"])                       # more held out than tuned on
+    assert {r["genre"] for r in held} == set(refs["genres"])    # every genre has held-out passages
+
+
+def test_run_scores_the_held_out_passages_unless_told_otherwise(tmp_path, monkeypatch, capsys):
+    ps = [passage("Tuned 1"), passage("Held 1"), passage("Held 2")]
+    put_passages(tmp_path, ps)
+    m = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
+    m["passages"][0]["split"] = "tune"            # a row without "split" is held out
+    E.write_json(tmp_path / "manifest.json", m)
+    loaded = E.load_passages(tmp_path / "cache", tmp_path / "manifest.json")
+    assert [p["split"] for p in loaded] == ["tune", "held", "held"]
+    assert [p["ref"] for p in E.choose(loaded, 1, split="held")] == ["Held 1"]      # in the file's order
+    assert [p["ref"] for p in E.choose(loaded, 1, split="held", skip=1)] == ["Held 2"]
+    assert [p["ref"] for p in E.choose(loaded, None, split="tune")] == ["Tuned 1"]
+    model, judge = FakeModel(dict(zip(HE, EN))), FakeJudge()
+    monkeypatch.setattr(T, "get_provider", lambda name, **kw: model)
+    monkeypatch.setattr(E, "judge_provider", lambda a: judge)
+    assert E.cmd_run(args(tmp_path, judge=True)) == 0            # no --split: held-out
+    s = json.loads((tmp_path / "out" / "summary.json").read_text(encoding="utf-8"))
+    assert [p["ref"] for p in s["passages"]] == ["Held 1", "Held 2"] and s["config"]["split"] == "held"
+    assert s["by_split"] == {"held": {"passages": 2, "chrf": pytest.approx(100), "err_per_1000w": 0, "errors": 0,
+                                      "major": 0}}
+    assert "held-out: 2 passages, 0 judge errors" in capsys.readouterr().out
+    assert E.cmd_run(args(tmp_path, judge=True, split="all")) == 0
+    s = json.loads((tmp_path / "out" / "summary.json").read_text(encoding="utf-8"))
+    assert s["by_split"]["tune"]["passages"] == 1 and s["by_split"]["held"]["passages"] == 2
+    out = capsys.readouterr().out
+    assert "tuning set: 1 passages" in out and "held-out: 2 passages" in out
+    assert E.cmd_run(args(tmp_path, split="tune")) == 0
+    assert "no held-out passage in this run" in capsys.readouterr().out
+
+
+def test_an_example_taken_from_a_passage_is_found_and_a_made_up_one_is_not():
+    text = "And the son asks his father why this night is different, and the father answers him from the verse."
+    prints = {"P": E.fingerprint(text), "Q": E.fingerprint("Whoever finds a garment in the market must announce it.")}
+    assert E.leaks(["the son asks his father"], prints) == [("the son asks his father", "P")]
+    assert E.leaks(["**The son asks.** His father answers him from the verse"], prints)   # bold marks, case
+    assert E.leaks(["the lender returns the borrower's pledge", "his father paid him"], prints) == []
+    # a long example that only shares stock phrases with a passage was not taken from it
+    assert E.leaks(["and the father of the bride gives the son a gift, which he may sell on that night"], prints) == []
+    assert E.quoted('write "one two" and רמב"ם and "three four five"') == ["one two", "three four five"]
+
+
+def test_the_prompts_example_sentences_are_not_from_the_eval_texts():
+    """The rules are tuned on eval passages; an example sentence copied from
+    one would be the answer written into the question. Checked against the
+    fingerprints of the published translations (no text in the repository).
+    KNOWN_LEAKS: what the check found when it was written and why it stands."""
+    data = json.loads(Path(E.MANIFEST).with_name("fingerprints.json").read_text(encoding="utf-8"))["passages"]
+    rows = json.loads(Path(E.MANIFEST).read_text(encoding="utf-8"))["passages"]
+    assert set(data) == {r["hash"] for r in rows}, "run `python tools/eval_translation.py fetch` after changing refs.json"
+    prints = {r["ref"]: {data[r["hash"]][i:i + 5] for i in range(0, len(data[r["hash"]]), 5)} for r in rows}
+    examples = E.prompt_examples()
+    assert "asmachta (a scriptural support)" in examples and len(examples) >= 5
+    found = E.leaks(examples, prints)
+    assert {ex for ex, _ in found} <= set(KNOWN_LEAKS), found
+    assert {ref for ex, ref in found} <= {r for refs in KNOWN_LEAKS.values() for r in refs}, found
+    # the check sees the one that is there, and would see the examples round 10 took out
+    assert {ref for _, ref in E.leaks(["**In the beginning.** Rabbi Yitzchak said ..."], prints)} >= {"Rashi on Genesis 1:1"}
+    tuned = {r["ref"] for r in rows if r["split"] == "tune"}
+    assert all(set(refs) <= tuned for refs in KNOWN_LEAKS.values())     # no held-out passage is touched by one
+
+
+# Rule 3's example of lead words is the opening of the first Rashi (in the prompt since round 7).
+# Round 11 replaced it together with one more sentence in rule 10, and Claude Opus then made 10 judged
+# errors on 12 held-out passages where the unchanged prompt made 2 (audit/round11/translation-results.md);
+# which of the two sentences did it was not measured, so the prompt went back as it was. Both passages
+# are in the tuning set: no held-out number is touched. Replace the example only with a measurement.
+KNOWN_LEAKS = {"**In the beginning.** Rabbi Yitzchak said ...": ["Rashi on Genesis 1:1", "Ramban on Genesis 1:1:1"]}
+
+
+def test_leaks_command_reads_the_kept_translations_too(tmp_path, monkeypatch, capsys):
+    p = passage("Kept 1")
+    put_passages(tmp_path, [p])
+    E.write_json(tmp_path / "cache" / "translations" / "cfg" / (E.passage_hash(p) + ".json"),
+                 {"ref": "Kept 1", "translation": ["The sap is called kafa (a harmful sap) and it is not eaten."]})
+    a = argparse.Namespace(cache=str(tmp_path / "cache"), manifest=str(tmp_path / "manifest.json"))
+    monkeypatch.setattr(E, "prompt_examples", lambda: ["kafa (a harmful sap)", "asmachta (a scriptural support)"])
+    assert E.cmd_leaks(a) == 1
+    out = capsys.readouterr().out
+    assert '"kafa (a harmful sap)" is in Kept 1' in out and "asmachta" not in out.split("\n")[0]
+    monkeypatch.setattr(E, "prompt_examples", lambda: ["asmachta (a scriptural support)"])
+    assert E.cmd_leaks(a) == 0 and "none from an eval text" in capsys.readouterr().out
+
+
+def test_the_judges_tokens_are_counted_apart_from_the_translators():
+    c = E.cost_of({"claude-sonnet-5-5": {"requests": 1, "input": 1_000_000, "cache_write": 0, "cache_read": 0,
+                                         "output": 0},
+                   "claude-sonnet-5-5 (judge)": {"requests": 1, "input": 0, "cache_write": 0, "cache_read": 0,
+                                                 "output": 100_000}})
+    assert c["claude-sonnet-5-5"]["usd"] == 2.0 and c["claude-sonnet-5-5 (judge)"]["usd"] == 1.0
+    assert c["total_usd"] == 3.0
+
+    class P:
+        usage_as = "m"
+    import preserved_translations.providers as PR
+    old = PR.get_provider
+    PR.get_provider = lambda name, **kw: P()
+    try:
+        assert E.judge_provider(argparse.Namespace(judge_provider="x", judge_model="m")).usage_as == "m (judge)"
+    finally:
+        PR.get_provider = old

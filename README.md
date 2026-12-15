@@ -250,6 +250,24 @@ translated keep their translation: only the head changes, and where the same
 head, read right, is translated elsewhere in the book, that translation is
 put in without asking any model.
 
+Rarer misreadings of the same word come with the question: a word that stands
+in the head word's place, is a letter or two from it (`שכוחה`, `שממחה` beside
+`שמחה`), is rare beside it, mixed among its pages, and unknown to the word
+list (or far rarer in it) is shown under the readings with a tick. The ticked
+ones get the same answer; take the tick off where another word is printed (it
+is then not offered again). A head word with such readings and no twin is
+asked about too: *Is it the same word?*
+
+**A head in pieces: asked once.** Where a head most pages have whole stands in
+two boxes side by side on some pages (`פניני` and `שמחה`), or only a part of
+it was read where the head stands on the pages around (`שמחה` alone), the
+table asks *Is it printed whole?* and shows each way it was read, boxed on a
+page, with a tick. One answer joins the boxes into one with the whole head
+(or gives the part the whole text) on every ticked page, and is kept for
+pages read later. Translated pages keep their translation. On that book: 21
+answers in all mended the heads of 285 pages; `פניני שמחה` went from 292
+pages to 435.
+
 **Update this book (Book menu).** A book read by an older version gets the
 newer repairs without any page being read again: quote marks of abbreviations
 read as a hyphen (`כמ־ש`), note numbers joined to their notes, notes moved to
