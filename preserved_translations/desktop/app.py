@@ -1923,7 +1923,7 @@ class Main(BookMenu, QMainWindow):
                 kw["effort"] = "low"  # a word or phrase: quick answers
             return get_provider(name, **kw)
         factory = None if name in ("manual", "mcp") else make_provider
-        self._learn = LearnWindow(b.work, b.title, src, tgt, factory, name, self, find=find)
+        self._learn = LearnWindow(b.work, b.title, src, tgt, factory, name, self, find=find, library_book=b)
         if page:
             self._learn.pages.setCurrentIndex(max(0, self._learn.pages.findData(page)))
         self._learn.show()

@@ -76,7 +76,10 @@ right-to-left translation.
      (commandment, Sabbath, repentance); `"pronunciation"`: `sephardi`
      (Shabbat) or `ashkenazi` (Shabbos); `"references"`: `as_source` (only
      the references the book prints) or `add_in_brackets` (a reference the
-     translator supplies goes in [square brackets]). In the app these are
+     translator supplies goes in [square brackets]); `"supplied_words"`:
+     `brackets` (a word English needs that the source leaves unsaid goes in
+     [square brackets]) or `plain` (no brackets: a reader's edition; still
+     nothing is added that the source does not say). In the app these are
      the book's **Names and terms…** button. The `shiurim` type has
      its own house style for these (Hashem, Ashkenazi forms). A paragraph
      that breaks a listed choice ("God", "Moses") is asked for once more and
@@ -92,7 +95,11 @@ right-to-left translation.
      terms to look at. `terms.change_term(book, source, target)` corrects a
      term: the old rendering is replaced where it stands as written, and
      `terms.retranslate(book, source, provider=...)` asks again only for
-     the paragraphs that still lack it.
+     the paragraphs that still lack it. In the app this is **Book → Word
+     list…**: each line shows *Kept* (3 of 5) and *Also written*; a word to
+     look at is marked, with what a change would take (replaced at once in
+     N paragraphs, M to translate again). Save puts a changed wording in
+     place and offers to translate only the paragraphs left.
    * `work/notes.json`: the book's note markers and the notes they call.
      A raised marker the page reader found is sent to the model as `[^x]`
      (`[^יב]`, `[^3]`) and the number a note opens with as `[^x]:`; each has
@@ -187,7 +194,27 @@ letters and the word list knows the word; it is changed only to a known word
 in place of an unknown one. An AI model's word is only ever a suggestion
 unless such a reader read the same. What is left shows the readings (*Use
 "…"*). After you answer one word, the other unclear words OCR read the same
-way can take the same answer (*Fix 4 more like this*).
+way can take the same answer (*Fix 4 more like this*). In **Learn**, the
+page's unclear words are boxed in red on the page itself: click one to mark
+it right, take a reader's reading, or type it.
+
+**Your answers are the measure (Book → Readers' record…).** Each word or spot
+you answer is kept with what every reader read there. From that the app
+counts, for this book, how often each reader was right ("Second reader right
+96% in this book") and how often each rule that settles a word without asking
+was right. *Check 10 of them* shows ten settled words in their line: say
+*Right* or type the word. A rule with two wrong answers and under 90% right
+is no longer used in this book; a rule that is not used yet (a sure reader's
+word the word list does not know) starts being used once it would have been
+right on 20 of your answers with at most one wrong. On unclear spots the
+second reader on this computer is tried first, and counts as the reader that
+bears out an AI model's reading.
+
+**Quote marks, all through the book.** After the unclear words, the second
+reader reads every line of the pages not yet translated (a few seconds a
+page). Where it read the same letters, is sure, and differs only in a quote
+mark, its mark is taken: a `'` or `"` OCR missed or mistook. A mark is never
+taken away. On 7 Pninei Simcha pages: 25 marks, all as printed.
 
 **The language, from the pages themselves.** Once a book is read, the reader
 says what it is written in from all its text (`work/language.json`) and what

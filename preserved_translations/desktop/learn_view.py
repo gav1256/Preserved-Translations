@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QGraphicsPixmapItem, QGraph
 from ..learn import LearnBook, Word, highlight, is_rtl, markup_html, phrase
 
 SEL = QColor(255, 200, 0, 90)
+UNCLEAR = QColor(200, 30, 30)
 HOVER = QColor(80, 140, 255, 45)
 _fonts_loaded = False
 
@@ -47,6 +48,7 @@ class _Signals(QObject):
 class PageView(QGraphicsView):
     """The page image with a box over every word. Tap = word, drag = phrase."""
     picked = Signal(int, int)  # first and last word index (reading order)
+    mark_clicked = Signal(int)  # an unclear word's box was clicked: its place in the marks
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -60,10 +62,31 @@ class PageView(QGraphicsView):
         self._anchor: int | None = None
         self._hover: int | None = None
         self._fit = True
+        self.marks: list[QGraphicsRectItem] = []
+
+    def set_marks(self, boxes: list[list[int]]):
+        """Box these places of the page in red (the page's unclear words)."""
+        for r in self.marks:
+            self.scene().removeItem(r)
+        self.marks = []
+        for x0, y0, x1, y1 in boxes:
+            m = max(2, (y1 - y0) // 10)
+            r = QGraphicsRectItem(x0 - m, y0 - m, x1 - x0 + 2 * m, y1 - y0 + 2 * m)
+            r.setPen(QPen(UNCLEAR, max(2, (y1 - y0) // 14)))
+            r.setBrush(QBrush(QColor(200, 30, 30, 28)))
+            r.setToolTip("Unclear word: click to say what is printed")
+            r.setZValue(2)
+            self.scene().addItem(r)
+            self.marks.append(r)
+
+    def _mark_at(self, pos) -> int | None:
+        p = self.mapToScene(pos)
+        return next((k for k, r in enumerate(self.marks) if r.rect().contains(p)), None)
 
     def set_page(self, image: Path | None, words: list[Word]):
         sc = self.scene()
         sc.clear()
+        self.marks = []
         self.words, self.boxes, self.sel, self._anchor, self._hover = words, [], None, None, None
         pm = QPixmap(str(image)) if image and image.exists() else QPixmap()
         if pm.isNull():
@@ -130,6 +153,10 @@ class PageView(QGraphicsView):
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
+            k = self._mark_at(e.position().toPoint())
+            if k is not None:
+                self.mark_clicked.emit(k)
+                return
             i = self._word_at(e.position().toPoint())
             self._anchor = i
             if i is not None:
@@ -226,11 +253,13 @@ class LearnWindow(QMainWindow):
     """Read the original; the side panel translates what you pick."""
 
     def __init__(self, work: Path, title: str, src: str, tgt: str, provider_factory=None,
-                 provider_name: str = "", parent=None, find: str = ""):
+                 provider_name: str = "", parent=None, find: str = "", library_book=None):
         super().__init__(parent)
         self.setWindowTitle(f"Learn: {title}")
         self.resize(1300, 860)
         self.book = LearnBook(work, src, tgt)
+        self.library_book = library_book   # given: the page's unclear words are boxed and can be settled here
+        self.unclear: list[dict] = []
         self.make_provider = provider_factory
         self.provider_name = provider_name
         self.sig = _Signals()
@@ -296,6 +325,11 @@ class LearnWindow(QMainWindow):
         tip = QLabel("Tap a word, or drag across a phrase.")
         tip.setStyleSheet("color: #666")
         sv.addWidget(tip)
+        self.unclear_lbl = QLabel()
+        self.unclear_lbl.setWordWrap(True)
+        self.unclear_lbl.setStyleSheet("color: #b01e1e")
+        self.unclear_lbl.hide()
+        sv.addWidget(self.unclear_lbl)
         sv.addWidget(vs, 1)
         sv.addWidget(self.ask_btn)
         sv.addWidget(self.auto)
@@ -313,6 +347,7 @@ class LearnWindow(QMainWindow):
         self.setCentralWidget(central)
 
         self.page_view.picked.connect(self.picked_words)
+        self.page_view.mark_clicked.connect(self.mark_clicked)
         self.text_view.picked.connect(self.picked_text)
         self.pages.currentIndexChanged.connect(self.show_page)
         self._intro()
@@ -345,6 +380,67 @@ class LearnWindow(QMainWindow):
         self.next.setEnabled(self.pages.currentIndex() < self.pages.count() - 1)
         self.cur = None
         self._intro()
+        self.show_unclear()
+
+    # --- unclear words, boxed in place ------------------------------------------
+    def show_unclear(self):
+        """Box the page's unclear words (the ones the main window lists)."""
+        from .. import jobs
+        b = self.library_book
+        self.unclear = []
+        if b is not None:
+            try:
+                self.unclear = [e for e in jobs.unclear_words(b, limit=None)
+                                if e["where"]["key"] == self.stem and e.get("bbox")]
+            except (OSError, ValueError, KeyError):
+                self.unclear = []
+        self.page_view.set_marks([e["bbox"] for e in self.unclear])
+        n = len(self.unclear)
+        self.unclear_lbl.setVisible(bool(n))
+        self.unclear_lbl.setText(f"{n} unclear word{'' if n == 1 else 's'} on this page, boxed in red. "
+                                 "Click one to say what is printed.")
+
+    def word_choices(self, e: dict) -> list[tuple[str, str]]:
+        """(what the menu says, the text) for one unclear word: right as
+        read, then what the other readers read."""
+        from .. import spots
+        out = [(f"It is right: “{e['ocr']}”", e["ocr"])]
+        for s in spots.word_suggestions(self.library_book, e):
+            out.append((f"Use “{s['text']}” ({s['by']})", s["text"]))
+        return out
+
+    def fix_mark(self, e: dict, text: str) -> bool:
+        """Settle one boxed word with TEXT (the same as OCR read: right as read)."""
+        from .. import jobs
+        text = " ".join(text.split())
+        if not text:
+            return False
+        ok = jobs.fix_word(self.library_book, e, text, "right as read" if text == e["ocr"] else "typed")
+        if text != e["ocr"]:
+            self.show_page()                    # the page's words changed: read them anew
+        else:
+            self.show_unclear()
+        main = self.parent()
+        if main is not None and hasattr(main, "show_rescan"):
+            main.show_rescan(self.library_book)  # the main window's list follows
+        return ok
+
+    def mark_clicked(self, k: int):
+        from PySide6.QtGui import QCursor
+        from PySide6.QtWidgets import QInputDialog, QMenu
+        if not 0 <= k < len(self.unclear):
+            return
+        e = self.unclear[k]
+        menu = QMenu(self)
+        acts = {menu.addAction(label): text for label, text in self.word_choices(e)}
+        typ = menu.addAction("Type the word…")
+        got = menu.exec(QCursor.pos())
+        if got is typ:
+            text, ok = QInputDialog.getText(self, "Unclear word", "Type the boxed word as printed.", text=e["ocr"])
+            if ok and text.strip():
+                self.fix_mark(e, text)
+        elif got in acts:
+            self.fix_mark(e, acts[got])
 
     def _intro(self):
         self.ask_btn.setEnabled(False)

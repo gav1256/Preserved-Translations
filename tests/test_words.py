@@ -387,3 +387,44 @@ def test_chat_tools_fix_words_read_alike(tmp_path, package):
     assert said.startswith("Saved") and "1 more" in said and "also_same" in said
     w = json.loads(call("unclear_spots", book_id=b.id))["words"][0]
     assert w["same"] == 0
+
+
+# --- unclear words boxed in the Learn page view -----------------------------------------
+def test_learn_page_boxes_unclear_words_and_settles_them(tmp_path, package, monkeypatch):
+    import pytest
+    pytest.importorskip("PySide6")
+    try:
+        from PySide6.QtWidgets import QApplication
+    except ImportError as e:  # no GL libraries on this machine
+        pytest.skip(str(e))
+    from preserved_translations import spots
+    from preserved_translations.desktop.learn_view import LearnWindow
+    _ = QApplication.instance() or QApplication([])
+    b = _book_with_words(tmp_path, package)
+    jobs.check_pages(b, quiet=True)
+    w1, w2 = jobs.unclear_words(b)
+    sp = {jobs.item_id(w1): [{"text": "entered", "by": "second reader", "ocr": "enlered"}]}
+    spots.suggestions_path(b.work).parent.mkdir(exist_ok=True)
+    spots.suggestions_path(b.work).write_text(json.dumps(sp))
+    w = LearnWindow(b.work, b.title, "English", "Hebrew", None, "manual", library_book=b)
+    try:
+        w.pages.setCurrentIndex(w.pages.findData("p001"))
+        assert len(w.page_view.marks) == 2 and "2 unclear words on this page" in w.unclear_lbl.text()
+        r = w.page_view.marks[0].rect()                         # the box lies round the word on the page
+        assert r.left() <= w1["bbox"][0] and r.right() >= w1["bbox"][2]
+        assert w.word_choices(w1) == [("It is right: “enlered”", "enlered"), ("Use “entered” (second reader)", "entered")]
+        assert w.word_choices(w2) == [("It is right: “tbe”", "tbe")]
+        assert w.fix_mark(w1, "entered")                        # a suggestion picked from the menu
+        assert _seg(b, "s3")["text"] == LINE and len(w.page_view.marks) == 1
+        assert any(x.text == "entered" for x in w.page_view.words)      # the page's words follow
+        assert w.fix_mark(w.unclear[0], "tbe")                  # right as read
+        assert w.page_view.marks == [] and w.unclear_lbl.isHidden() and jobs.unclear_words(b) == []
+        assert _seg(b, "s5")["lines"][0]["word_fixes"][0]["by"] == "right as read"
+    finally:
+        w.close()
+    # without a library book (the website's reader, a work folder alone): no boxes, as before
+    w = LearnWindow(b.work, b.title, "English", "Hebrew", None, "manual")
+    try:
+        assert w.page_view.marks == [] and w.unclear_lbl.isHidden()
+    finally:
+        w.close()
