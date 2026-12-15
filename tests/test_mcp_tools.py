@@ -49,7 +49,7 @@ def test_tool_list_local_and_remote(tmp_path):
     local, remote = tool_names(mcp_server.build(lib)), tool_names(mcp_server.build(lib, remote=True))
     new = {"names_and_terms", "set_names_and_terms", "word_list", "set_word", "paragraphs_to_look_at",
            "paragraph_is_fine", "translate_page_again", "unclear_spots", "set_spot_text", "set_book",
-           "make_outputs", "backup_book"}
+           "make_outputs", "backup_book", "words_to_look_at", "change_word", "readers_record", "check_settled_word"}
     assert new <= local and new <= remote
     # a remote caller gets no tool that reads a path on this computer
     assert local - remote == {"import_book", "replace_page", "add_pages", "restore_backup"}
@@ -168,3 +168,45 @@ def test_walk_from_import_to_facing_pdf(tmp_path, package):
     assert made["made"]["facing"][0].endswith("-facing.pdf")
     assert made["made"]["facing_flow"][0].endswith("-facing-reading.pdf")
     assert any(p.endswith("-flowing.pdf") for p in made["made"]["flow"])
+
+
+def test_words_to_look_at_and_change_word(chat):
+    from .test_book_menu import _translated_with_a_word_written_two_ways
+    call, b, _ = chat
+    assert call("words_to_look_at", book_id=b.id) == "No words to look at."
+    _translated_with_a_word_written_two_ways(b)
+    row = json.loads(call("word_list", book_id=b.id, find="paragraph"))["list"][0]
+    assert (row["uses"], row["kept"]) == (5, 1) and row["also_written"] == [{"target": "section", "times": 3}]
+    look = json.loads(call("words_to_look_at", book_id=b.id))
+    assert look[0]["source"] == "פסקה" and look[0]["suggest"] == "section"
+    assert look[0]["cost"] == {"replaced_at_once": 1, "to_translate_again": 1, "requests_about": 1}
+    assert "not in the word list" in call("change_word", book_id=b.id, source="אין", target="x")
+    res = json.loads(call("change_word", book_id=b.id, source="פסקה", target="section"))
+    assert res["was"] == "paragraph" and res["replaced"]["places"] == 1
+    assert res["to_translate_again"] == [{"page": "page_002", "para": "p2"}]
+    assert "section" in (b.work / "translations" / "page_001.paras.json").read_text("utf-8")
+
+
+def test_readers_record_and_check_settled_word(tmp_path, package, monkeypatch):
+    from preserved_translations import gold, spots
+    from .test_words import _book_with_words, _fake_readers, _seg
+    b = _book_with_words(tmp_path, package, bad=((3, 2, "enlered", 9), (6, 1, "priests", 18)))
+    jobs.check_pages(b, quiet=True)
+    call = caller(mcp_server.build(Library(tmp_path / "lib")))
+    got = json.loads(call("readers_record", book_id=b.id))
+    assert got["to_check"] == 0 and "No record yet" in got["lines"][0]
+    _fake_readers(monkeypatch, {"heocr": {"enlered": ("entered", True), "priests": ("priests", False)}})
+    spots.resolve_words(b, ["heocr"])
+    got = json.loads(call("readers_record", book_id=b.id))
+    assert got["to_check"] == 2 and {s["settled_as"] for s in got["sample"]} == {"entered", "priests"}
+    s = next(x for x in got["sample"] if x["settled_as"] == "entered")
+    assert s["ocr_read"] == "enlered" and "[[entered]]" in s["in_line"]
+    args = {k: s[k] for k in ("page_key", "spot", "line", "word")}
+    assert call("check_settled_word", book_id=b.id, **args) == "Noted as right."
+    assert "No such settled word" in call("check_settled_word", book_id=b.id, **args)
+    s = json.loads(call("readers_record", book_id=b.id))["sample"][0]
+    assert call("check_settled_word", book_id=b.id, text="prlests",
+                **{k: s[k] for k in ("page_key", "spot", "line", "word")}).startswith("Saved")
+    assert "prlests" in _seg(b, "s6")["text"]
+    assert gold.scores(b.work)["rules"] == {"changed": {"n": 1, "right": 1}, "same-known": {"n": 1, "right": 0}}
+    assert json.loads(call("readers_record", book_id=b.id))["to_check"] == 0

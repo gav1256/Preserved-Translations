@@ -175,3 +175,39 @@ def test_replacement_over_two_boxes_shares_the_paragraph_out_again(tmp_path, mon
     assert res["paragraphs"] == 1
     segs = json.loads((work / "translations" / "page_001.json").read_text(encoding="utf-8"))
     assert " ".join([segs["s1"], segs["s2"]]) == "He said that the tzaddik of God came. And more was said there."
+
+
+def test_a_change_is_offered_with_what_it_takes(book):
+    work, h = book
+    T.save_glossary(work, [{"source": "צדיק", "target": "tzaddik", "first": "page_001"},
+                           {"source": "קדושה", "target": "kedushah", "first": "page_001"}])
+    # the translator keeps the list in one paragraph, writes "righteous one" in one and "pious fellow" in one,
+    # and proposes "righteous one" on both pages
+    h["p"] = Model(tz=lambda p, req: "tzaddik" if "קדושה באה" in p["text"] else
+                   "pious fellow" if "יגיעה" in p["text"] else "righteous one",
+                   report=[{"source": "צדיק", "target": "righteous one"}])
+    run(work)
+    assert G.suggestions(work) == []                              # proposed twice: listed, not yet offered
+    assert [c["source"] for c in G.conflicts(work)] == ["צדיק"]
+    terms = T.load_glossary(work)
+    terms[0]["variants"]["righteous one"]["n"] = 3                # a third time, on a later page
+    T.save_glossary(work, terms)
+    s = G.suggestions(work)
+    assert [(x["source"], x["suggest"]) for x in s] == [("צדיק", "righteous one")]
+    # before anything is changed: one paragraph has it already, one is replaced in place, one goes to the model
+    assert s[0]["cost"] == {"paragraphs": 3, "in_place": 1, "again": 1, "pages": 1}
+    assert G.switch_cost(work, "אין כזה", "x") == {"paragraphs": 0, "in_place": 0, "again": 0, "pages": 0}
+    res = G.change_term(work, "צדיק", "righteous one")
+    assert res["replaced"]["paragraphs"] == 1 and res["to_translate_again"] == [{"page": "page_001", "para": "p2"}]
+    assert G.suggestions(work) == []
+
+
+def test_supplied_words_in_brackets_or_plain():
+    from preserved_translations.prompt import CONVENTION_LABELS, DEFAULT_CONVENTIONS, conventions_text, system
+    assert DEFAULT_CONVENTIONS["supplied_words"] == "brackets" and set(CONVENTION_LABELS["supplied_words"][1]) == {"brackets", "plain"}
+    plain = conventions_text(dict(DEFAULT_CONVENTIONS, supplied_words="plain"))
+    assert any("NO square brackets" in s and "add no explanation" in s for s in plain)
+    # brackets is what rule 9 says: nothing more is sent, as for a book begun before the choice
+    old = {k: v for k, v in DEFAULT_CONVENTIONS.items() if k != "supplied_words"}
+    assert conventions_text(DEFAULT_CONVENTIONS) == conventions_text(old) and len(plain) == len(conventions_text(old)) + 1
+    assert 'when\n   "book.conventions" says so' in system("Hebrew", "English")

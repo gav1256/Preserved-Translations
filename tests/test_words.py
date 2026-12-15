@@ -40,14 +40,14 @@ def _book_with_words(tmp_path, package, bad=((3, 2, "enlered", 9), (5, 6, "tbe",
                                                             "height": 40, "body": 18, "words": words}]})
     im.save(b.work / "pages" / "p001.png")
     (b.work / "layout").mkdir()
-    (b.work / "layout" / "p001.json").write_text(json.dumps(lay))
+    (b.work / "layout" / "p001.json").write_text(json.dumps(lay), encoding="utf-8")
     (b.work / "translations").mkdir()
-    (b.work / "translations" / "p001.json").write_text("{}")
+    (b.work / "translations" / "p001.json").write_text("{}", encoding="utf-8")
     return b
 
 
 def _seg(b, sid):
-    lay = json.loads((b.work / "layout" / "p001.json").read_text())
+    lay = json.loads((b.work / "layout" / "p001.json").read_text("utf-8"))
     return next(x for x in lay["segments"] if x["id"] == sid)
 
 
@@ -95,16 +95,16 @@ def test_fix_one_word_and_right_as_read(tmp_path, package):
 
 def test_word_fix_put_back_after_the_page_is_read_again(tmp_path, package):
     b = _book_with_words(tmp_path, package)
-    first = (b.work / "layout" / "p001.json").read_text()
+    first = (b.work / "layout" / "p001.json").read_text("utf-8")
     jobs.check_pages(b, quiet=True)
     w1 = jobs.unclear_words(b)[0]
     assert jobs.fix_word(b, w1, "entered", "typed")
-    (b.work / "layout" / "p001.json").write_text(first)      # the page read again: as OCR reads it
+    (b.work / "layout" / "p001.json").write_text(first, encoding="utf-8")      # the page read again: as OCR reads it
     rep = jobs.check_pages(b, quiet=True)                     # restore_fixes runs first
     assert _seg(b, "s3")["text"] == LINE
     assert [u["text"] for u in rep["unclear_words"]] == ["tbe"]
     # a new photo of the page: the fix is not put on it
-    (b.work / "layout" / "p001.json").write_text(first)
+    (b.work / "layout" / "p001.json").write_text(first, encoding="utf-8")
     Image.open(b.work / "pages" / "p001.png").rotate(0.3, fillcolor="white").save(b.work / "pages" / "p001.png")
     jobs.restore_fixes(b)
     assert "enlered" in _seg(b, "s3")["text"]
@@ -131,7 +131,7 @@ def test_window_shows_and_fixes_words(tmp_path, package, monkeypatch):
     jobs.check_pages(b, quiet=True)
     conf = tmp_path / "conf"
     conf.mkdir()
-    (conf / "settings.json").write_text(json.dumps({"library": str(tmp_path / "lib"), "backend": "openai"}))
+    (conf / "settings.json").write_text(json.dumps({"library": str(tmp_path / "lib"), "backend": "openai"}), encoding="utf-8")
     monkeypatch.setattr(S, "config_dir", lambda: conf)
     monkeypatch.setattr(S.Settings, "api_key", staticmethod(lambda name: ""))
     w = A.Main()
@@ -344,10 +344,10 @@ def test_window_offers_the_same_fix_for_words_read_alike(tmp_path, package, monk
     w0 = jobs.unclear_words(b)[0]
     sp = spots.load_suggestions(b.work)
     sp[jobs.item_id(w0)] = [{"text": "the", "by": "second reader", "ocr": "tbe"}]
-    spots.suggestions_path(b.work).write_text(json.dumps(sp))
+    spots.suggestions_path(b.work).write_text(json.dumps(sp), encoding="utf-8")
     conf = tmp_path / "conf"
     conf.mkdir()
-    (conf / "settings.json").write_text(json.dumps({"library": str(tmp_path / "lib"), "backend": "openai"}))
+    (conf / "settings.json").write_text(json.dumps({"library": str(tmp_path / "lib"), "backend": "openai"}), encoding="utf-8")
     monkeypatch.setattr(S, "config_dir", lambda: conf)
     monkeypatch.setattr(S.Settings, "api_key", staticmethod(lambda name: ""))
     w = A.Main()
@@ -387,3 +387,44 @@ def test_chat_tools_fix_words_read_alike(tmp_path, package):
     assert said.startswith("Saved") and "1 more" in said and "also_same" in said
     w = json.loads(call("unclear_spots", book_id=b.id))["words"][0]
     assert w["same"] == 0
+
+
+# --- unclear words boxed in the Learn page view -----------------------------------------
+def test_learn_page_boxes_unclear_words_and_settles_them(tmp_path, package, monkeypatch):
+    import pytest
+    pytest.importorskip("PySide6")
+    try:
+        from PySide6.QtWidgets import QApplication
+    except ImportError as e:  # no GL libraries on this machine
+        pytest.skip(str(e))
+    from preserved_translations import spots
+    from preserved_translations.desktop.learn_view import LearnWindow
+    _ = QApplication.instance() or QApplication([])
+    b = _book_with_words(tmp_path, package)
+    jobs.check_pages(b, quiet=True)
+    w1, w2 = jobs.unclear_words(b)
+    sp = {jobs.item_id(w1): [{"text": "entered", "by": "second reader", "ocr": "enlered"}]}
+    spots.suggestions_path(b.work).parent.mkdir(exist_ok=True)
+    spots.suggestions_path(b.work).write_text(json.dumps(sp), encoding="utf-8")
+    w = LearnWindow(b.work, b.title, "English", "Hebrew", None, "manual", library_book=b)
+    try:
+        w.pages.setCurrentIndex(w.pages.findData("p001"))
+        assert len(w.page_view.marks) == 2 and "2 unclear words on this page" in w.unclear_lbl.text()
+        r = w.page_view.marks[0].rect()                         # the box lies round the word on the page
+        assert r.left() <= w1["bbox"][0] and r.right() >= w1["bbox"][2]
+        assert w.word_choices(w1) == [("It is right: “enlered”", "enlered"), ("Use “entered” (second reader)", "entered")]
+        assert w.word_choices(w2) == [("It is right: “tbe”", "tbe")]
+        assert w.fix_mark(w1, "entered")                        # a suggestion picked from the menu
+        assert _seg(b, "s3")["text"] == LINE and len(w.page_view.marks) == 1
+        assert any(x.text == "entered" for x in w.page_view.words)      # the page's words follow
+        assert w.fix_mark(w.unclear[0], "tbe")                  # right as read
+        assert w.page_view.marks == [] and w.unclear_lbl.isHidden() and jobs.unclear_words(b) == []
+        assert _seg(b, "s5")["lines"][0]["word_fixes"][0]["by"] == "right as read"
+    finally:
+        w.close()
+    # without a library book (the website's reader, a work folder alone): no boxes, as before
+    w = LearnWindow(b.work, b.title, "English", "Hebrew", None, "manual")
+    try:
+        assert w.page_view.marks == [] and w.unclear_lbl.isHidden()
+    finally:
+        w.close()

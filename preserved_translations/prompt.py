@@ -78,13 +78,15 @@ Rules:
    state: where "he" could be read as the wrong person, repeat the name.
 8. "book.conventions", when present, are this book's fixed choices (how the
    Divine name is written, names of people in their Hebrew or English form,
-   Torah terms kept or translated, pronunciation, added references). Follow
+   Torah terms kept or translated, pronunciation, added references, supplied
+   words in brackets or plain). Follow
    them in every paragraph, inside quoted verses too, so that every part of
    the book reads the same; a glossary entry or "book.house_rules" still wins.
 9. Write natural, scholarly {tgt} as used in works of this kind, and say
    what the source says and no more: a word the {tgt} sentence needs in
    order to be read (a verb or noun the terse source leaves unsaid) goes in
-   [square brackets]; an explanation, a reason, a number or a describing
+   [square brackets] (written plainly, with no brackets, when
+   "book.conventions" says so); an explanation, a reason, a number or a describing
    word the source does not state ("immediately", "ten", "deep") is not
    added at all. A quotation the source cuts short stays cut short.{extra}
 
@@ -166,9 +168,18 @@ CONVENTIONS = {
                            "one in [square brackets], so it is seen to be added; references the book prints stay "
                            "in their own (round) brackets.",
     },
+    # A word the English sentence needs and the source leaves unsaid (rule 9). "brackets" is what
+    # rule 9 says already, so nothing more is sent for it (nor for a book begun before there was a choice).
+    "supplied_words": {
+        "brackets": "",
+        "plain": "Supplied words: a word the English sentence needs in order to be read, which the source leaves "
+                 "unsaid, is written plainly, with NO square brackets around it. Still add no explanation, "
+                 "reason, number or describing word the source does not state. Square brackets are only for "
+                 "what rules 4 and 7 allow (an added reference, a verse's usual sense).",
+    },
 }
 DEFAULT_CONVENTIONS = {"divine_name": "hashem", "names": "hebrew", "places": "english", "terms": "hebrew",
-                       "pronunciation": "sephardi", "references": "as_source"}
+                       "pronunciation": "sephardi", "references": "as_source", "supplied_words": "brackets"}
 
 # For the app's "Names and terms" window: each key's question and its choices in plain words.
 CONVENTION_LABELS = {
@@ -183,6 +194,8 @@ CONVENTION_LABELS = {
                                         "ashkenazi": "Ashkenazi: Shabbos, mitzvos"}),
     "references": ("References", {"as_source": "Only those the book prints",
                                   "add_in_brackets": "Add missing ones in [square brackets]"}),
+    "supplied_words": ("Words added for English", {"brackets": "In [square brackets]",
+                                                   "plain": "Plain, no brackets (reader's edition)"}),
 }
 
 
@@ -209,6 +222,8 @@ def conventions_text(conv) -> list[str]:
         if v in (None, "", False):
             continue
         known = CONVENTIONS.get(k, {}).get(str(v).strip().lower())
+        if known == "":
+            continue                    # the rules say it already
         out.append(known or f"{k.replace('_', ' ')}: {v}")
     return out
 

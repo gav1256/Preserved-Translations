@@ -1,0 +1,377 @@
+"""The person's own answers as the book's gold set.
+
+Every unclear word or spot the person typed, marked right or picked is noted
+in work/rescan/history.jsonl with what OCR read and what the other readers
+read there (the readers' readings are kept in work/rescan/readings.json when
+they run, and copied into the note when the person answers). That is truth
+for this book, for free. From it, per book:
+
+* readers. How often each reader read the word the person then gave
+  ("Second reader right 96% in this book");
+* rules. How often each rule that settles a word without asking was right:
+  from the words the person checked ("Check settled words" in the window:
+  a sample of the settled words, right or typed again), and for the rules
+  that are not in use yet, from what they would have done on the words the
+  person answered;
+* policy(). What is settled without asking follows the record:
+  - a rule that settled words wrongly here is turned off for this book
+    (OFF_WRONG wrong answers and under OFF_BELOW right);
+  - a rule not in use (spots.LOOSE: a sure reader's other word that the
+    word list does not know; the same letters by one unsure reader) is
+    turned on when it would have been right on at least ON_MIN of the
+    person's answers with at most one wrong in ON_PER;
+  - for unclear spots, a reader that only reads and gave the person's text
+    on at least TRUST_MIN spots, with at most one miss in ON_PER, is taken
+    alone where its reading is of the same line.
+  Turned off wins over turned on. Too few answers change nothing.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+PERSON = ("typed", "right as read", "picked", "photo", "checked")
+ON_MIN = 20         # a rule is turned on after this many of the person's answers it would have settled,
+ON_PER = 20         # with at most one wrong answer in this many
+OFF_WRONG = 2       # a rule is turned off after this many wrong answers,
+OFF_BELOW = 0.9     # when under this share of its checked words were right
+TRUST_MIN = 15      # spots: a reader is taken alone after this many spots it read as the person gave them
+SHOW_MIN = 5        # a score is shown from this many answers on
+_NIQQUD = re.compile(r"[֑-ׇ]")
+_QUOTE = str.maketrans({"״": '"', "“": '"', "”": '"', "„": '"', "׳": "'", "’": "'", "‘": "'"})
+
+RULES = {  # each rule of spots.judge_word, as the person reads it
+    "same-known": "a word a second reader read the same, that the word list knows",
+    "same-sure": "a word the second reader read the same and is sure of",
+    "same-two": "a word two readers read the same",
+    "marks": "quote marks the second reader is sure of",
+    "changed": "another word, where the word list knows it and not OCR's",
+    "changed-sure": "another word the second reader is sure of",
+    "same-unsure": "a word one reader read the same, though not surely",
+    "quotes": "quote marks all through the book",
+}
+
+
+def readings_path(work: Path) -> Path:
+    return Path(work) / "rescan" / "readings.json"
+
+
+def load_readings(work: Path) -> dict:
+    try:
+        d = json.loads(readings_path(work).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_readings(work: Path, data: dict) -> None:
+    p = readings_path(work)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def readings_for(work: Path, sid: str, ocr: str | None) -> list:
+    """What the readers read for this word or spot (a word: as long as
+    OCR's text there is still the one they were asked about)."""
+    r = load_readings(work).get(sid)
+    return list(r.get("r") or []) if isinstance(r, dict) and (ocr is None or r.get("ocr") == ocr) else []
+
+
+def by_person(how: str) -> bool:
+    """Was this fix the person's own answer for this very word (not a
+    reader's, and not the copy of an answer given elsewhere)?"""
+    how = str(how or "")
+    if ", as on " in how or how.startswith("auto"):
+        return False
+    return how.replace(" (chat)", "").strip() in PERSON
+
+
+def _norm(t: str) -> str:
+    return " ".join(_NIQQUD.sub("", str(t or "")).translate(_QUOTE).split())
+
+
+def _letters(t: str) -> str:
+    return "".join(ch for ch in _NIQQUD.sub("", str(t or "")) if ch.isalnum())
+
+
+def notes(work: Path) -> list[dict]:
+    try:
+        lines = (Path(work) / "rescan" / "history.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    out = []
+    for ln in lines:
+        try:
+            h = json.loads(ln)
+        except ValueError:
+            continue
+        if isinstance(h, dict) and h.get("key"):
+            out.append(h)
+    return out
+
+
+def _iou(a, b) -> float:
+    try:
+        w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+        if w <= 0 or h <= 0:
+            return 0.0
+        both = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - w * h
+        return w * h / both if both > 0 else 0.0
+    except (TypeError, IndexError):
+        return 0.0
+
+
+def _same_place(a: dict, b: dict) -> bool:
+    """The same word of the same line (the line may have been read again:
+    its box then lies in the same place, not to the pixel)."""
+    if a.get("key") != b.get("key") or (a.get("line_bbox") != b.get("line_bbox")
+                                        and _iou(a.get("line_bbox"), b.get("line_bbox")) < 0.5):
+        return False
+    try:
+        w = min(a["x1"] - a["x0"], b["x1"] - b["x0"])
+        return min(a["x1"], b["x1"]) - max(a["x0"], b["x0"]) > 0.5 * w
+    except (KeyError, TypeError):
+        return False
+
+
+def entries(work: Path) -> list[dict]:
+    """The gold set: one entry per word or spot the person answered.
+    {"kind": "word" | "spot", "key", "ocr": what OCR read, "truth": the
+    person's text, "readings": [[reader, text, sure]] (spots: [reader, text]),
+    "auto": None, or {"text", "by", "rule"} when a reader had settled it
+    before the person looked}. The person's last answer for a place counts."""
+    words: list[tuple[dict, dict | None, dict]] = []      # (first note of the place, auto note, person note)
+    spots: dict[tuple, list] = {}
+    open_words: list[list] = []                            # [first, auto, person] per place
+    for h in notes(work):
+        how = str(h.get("how") or "")
+        if h.get("kind") == "word":
+            slot = next((s for s in open_words if _same_place(s[0], h)), None)
+            if slot is None:
+                slot = [h, None, None]
+                open_words.append(slot)
+            if how.startswith("auto"):
+                slot[1], slot[2] = h, None                 # settled again by a reader: what came before is void
+                slot[0] = h
+            elif by_person(how):
+                slot[2] = h
+        elif "kind" not in h and h.get("bbox"):
+            k = (h["key"], tuple(h["bbox"]))
+            slot = spots.setdefault(k, [h, None, None])
+            if how.startswith("auto"):
+                slot[0], slot[1], slot[2] = h, h, None
+            elif by_person(how):
+                slot[2] = h
+    out = []
+    for kind, slots in (("word", open_words), ("spot", list(spots.values()))):
+        for first, auto, person in slots:
+            if person is None:
+                continue
+            src = auto or first
+            e = {"kind": kind, "key": first["key"], "ocr": src.get("old", ""), "truth": person.get("new", ""),
+                 "readings": list((auto or person).get("readings") or first.get("readings") or []), "auto": None}
+            if auto is not None:
+                e["auto"] = {"text": auto.get("new", ""), "by": str(auto.get("how", ""))[6:],
+                             "rule": auto.get("rule", "")}
+            out.append(e)
+    return out
+
+
+def _tally(d: dict, k: str, ok: bool) -> None:
+    row = d.setdefault(k, {"n": 0, "right": 0})
+    row["n"] += 1
+    row["right"] += bool(ok)
+
+
+def scores(work: Path, lex: dict | None = None, seen: dict | None = None, gold: list[dict] | None = None) -> dict:
+    """{"answers": n, "words": n, "spots": n,
+        "readers": {reader: {"n", "right"}}   words: the reader's word has the letters of the person's;
+        "spot_readers": {reader: {"n", "right"}}   spots: every word of it has;
+        "ocr": {"n", "right"}   how often OCR's own doubted word was right;
+        "rules": {rule: {"n", "right"}}   words settled without asking that the person then checked;
+        "would": {rule: {"n", "right"}}}  rules not in use, on the words the person answered."""
+    from . import spots as S
+    gold = entries(work) if gold is None else gold
+    out = {"answers": len(gold), "words": 0, "spots": 0, "readers": {}, "spot_readers": {}, "ocr": {"n": 0, "right": 0},
+           "rules": {}, "would": {}}
+    for e in gold:
+        truth = e["truth"]
+        if e["kind"] == "spot":
+            out["spots"] += 1
+            want = [_letters(t) for t in truth.split() if _letters(t)]
+            done = set()
+            for r in e["readings"]:
+                if len(r) >= 2 and r[0] not in done:
+                    done.add(r[0])                      # a reader's first reading
+                    _tally(out["spot_readers"], r[0], [_letters(t) for t in str(r[1]).split() if _letters(t)] == want)
+            continue
+        out["words"] += 1
+        _tally(out, "ocr", _letters(e["ocr"]) == _letters(truth))
+        done = set()
+        for r in e["readings"]:
+            if len(r) >= 2 and r[0] not in done:
+                done.add(r[0])
+                _tally(out["readers"], r[0], _letters(r[1]) == _letters(truth))
+        if e["auto"]:
+            _tally(out["rules"], e["auto"].get("rule") or "settled", _norm(e["auto"]["text"]) == _norm(truth))
+        elif e["readings"]:
+            rs = [(r[0], r[1], bool(r[2]) if len(r) > 2 else False) for r in e["readings"] if len(r) >= 2]
+            pick = S.judge_word_rule(e["ocr"], rs, lex, seen or {}, {"on": list(S.LOOSE), "off": []})
+            if pick and pick[2] in S.LOOSE:
+                _tally(out["would"], pick[2], _letters(pick[0]) == _letters(truth))
+    return out
+
+
+def policy(work: Path, lex: dict | None = None, seen: dict | None = None, sc: dict | None = None) -> dict:
+    """What this book's record changes in what is settled without asking:
+    {"off": [rules turned off], "on": [rules turned on], "trust": [readers
+    taken alone on spots]}. Empty until there are enough answers."""
+    from . import spots as S
+    sc = scores(work, lex, seen) if sc is None else sc
+    off = sorted(k for k, r in sc["rules"].items()
+                 if r["n"] - r["right"] >= OFF_WRONG and r["right"] < OFF_BELOW * r["n"])
+    on = sorted(k for k, r in sc["would"].items()
+                if k in S.LOOSE and k not in off and r["n"] >= ON_MIN and r["n"] - r["right"] <= r["n"] // ON_PER)
+    trust = sorted(k for k, r in sc["spot_readers"].items()
+                   if k not in ("ai", "engine") and r["n"] >= TRUST_MIN and r["n"] - r["right"] <= r["n"] // ON_PER)
+    return {"off": off, "on": on, "trust": trust}
+
+
+def _lex_seen(book):
+    from . import jobs
+    try:
+        from sefer_ocr import lexicon
+        from sefer_ocr.retakes import book_words
+        return (lexicon.load() if jobs.is_hebrew_letters(book) else None), book_words(book.work)
+    except Exception:  # noqa: BLE001 - the scores are shown without the rules that need the word list
+        return None, {}
+
+
+def book_policy(book) -> dict:
+    if not notes(book.work):
+        return {"off": [], "on": [], "trust": []}
+    lex, seen = _lex_seen(book)
+    return policy(book.work, lex, seen)
+
+
+def _pct(r: dict) -> str:
+    return f"{round(100 * r['right'] / r['n'])}%"
+
+
+def report(book, quick: bool = False) -> dict:
+    """The book's scores and policy with the sentences the window shows:
+    {"scores", "policy", "lines": [...]}; lines is empty until the person
+    has answered SHOW_MIN words or spots. quick: the readers' scores only,
+    without reading the book's words (for a line shown after every answer)."""
+    from . import spots as S
+    if not notes(book.work):
+        return {"scores": scores(book.work, gold=[]), "policy": {"off": [], "on": [], "trust": []}, "lines": []}
+    lex, seen = (None, {}) if quick else _lex_seen(book)
+    sc = scores(book.work, lex, seen)
+    pol = policy(book.work, sc=sc)
+    lines = []
+    name = lambda k: S.NAMES.get(k, k)
+    cap = lambda s: s[:1].upper() + s[1:]
+    for k, r in sorted(sc["readers"].items(), key=lambda kv: -kv[1]["n"]):
+        if r["n"] >= SHOW_MIN:
+            lines.append(f"{cap(name(k))} right {_pct(r)} in this book ({r['right']} of {r['n']} words you answered).")
+    if sc["ocr"]["n"] >= SHOW_MIN:
+        r = sc["ocr"]
+        lines.append(f"OCR's own word was right in {r['right']} of the {r['n']} unclear words you answered.")
+    for k, r in sorted(sc["spot_readers"].items(), key=lambda kv: -kv[1]["n"]):
+        if r["n"] >= SHOW_MIN:
+            lines.append(f"{cap(name(k))} right {_pct(r)} on unclear spots ({r['right']} of {r['n']} you answered).")
+    checked = {"n": sum(r["n"] for r in sc["rules"].values()), "right": sum(r["right"] for r in sc["rules"].values())}
+    if checked["n"]:
+        lines.append(f"Settled without asking: {checked['right']} of the {checked['n']} you checked were right.")
+    for k in pol["off"]:
+        r = sc["rules"][k]
+        lines.append(f"No longer settled without asking: {RULES.get(k, k)} "
+                     f"({r['n'] - r['right']} of {r['n']} you checked were wrong).")
+    for k in pol["on"]:
+        r = sc["would"][k]
+        lines.append(f"Now settled without asking: {RULES.get(k, k)} (right in {r['right']} of {r['n']} of your answers).")
+    for k in pol["trust"]:
+        r = sc["spot_readers"][k]
+        lines.append(f"{cap(name(k))} now settles unclear spots alone (right on {r['right']} of {r['n']}).")
+    return {"scores": sc, "policy": pol, "lines": lines}
+
+
+# --- checking a sample of what was settled without asking ---------------------------
+def settled_words(book) -> list[dict]:
+    """The words a reader settled without asking that the person has not
+    looked at since, where they still stand in the layout: rows like the
+    unclear words' ({"action": "settled", "where", "seg", "line", "word",
+    "ocr": the word as it stands, "was": what OCR read, "rule", "by",
+    "bbox", "line_bbox"})."""
+    from sefer_ocr import layout as L
+    last: list[dict] = []
+    for h in notes(book.work):
+        if h.get("kind") != "word":
+            continue
+        i = next((i for i, o in enumerate(last) if _same_place(o, h)), None)
+        if i is None:
+            last.append(h)
+        else:
+            last[i] = h
+    out, lays = [], {}
+    for h in last:
+        if not str(h.get("how") or "").startswith("auto"):
+            continue
+        key = h["key"]
+        if key not in lays:
+            try:
+                lays[key] = json.loads((book.work / "layout" / f"{key}.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                lays[key] = None
+        lay = lays[key]
+        for sg in (lay or {}).get("segments", []):
+            if not sg.get("id"):
+                continue
+            for li, ln in enumerate(sg.get("lines", [])):
+                if _iou(ln.get("bbox"), h.get("line_bbox")) < 0.5:
+                    continue
+                ws = L.line_words(ln) or []
+                wi = next((i for i, w in enumerate(ws) if w["x0"] is not None and _same_place(
+                    {"key": key, "line_bbox": h.get("line_bbox"), "x0": w["x0"], "x1": w["x1"]}, h)), None)
+                if wi is None or ws[wi]["text"] != h.get("new"):
+                    continue
+                text = (f"Settled without asking on {key}: “{h.get('new', '')}”"
+                        + (f" (OCR read “{h.get('old', '')}”)" if h.get("old") != h.get("new") else ""))
+                out.append({"action": "settled", "where": {"key": key, "image": lay.get("image", key)},
+                            "seg": sg["id"], "line": li, "word": wi, "ocr": h.get("new", ""), "was": h.get("old", ""),
+                            "rule": h.get("rule") or "settled", "by": str(h.get("how", ""))[6:],
+                            "bbox": L.word_box(ln, ws[wi]), "line_bbox": list(ln["bbox"]), "text": text})
+    return out
+
+
+def sample(book, n: int = 10) -> list[dict]:
+    """N of the settled words for the person to check, taken in turn from
+    each rule (the rules with the fewest checked words first, so that every
+    rule gets a record), the same ones each time until they are checked."""
+    import random
+    rows = settled_words(book)
+    checked = scores(book.work, gold=[e for e in entries(book.work) if e["auto"]])["rules"]
+    by_rule: dict[str, list[dict]] = {}
+    for r in rows:
+        by_rule.setdefault(r["rule"], []).append(r)
+    rnd = random.Random(f"{getattr(book, 'id', '')}:{sum(v['n'] for v in checked.values())}")
+    for rs in by_rule.values():
+        rnd.shuffle(rs)
+    order = sorted(by_rule, key=lambda k: (checked.get(k, {"n": 0})["n"], k))
+    out = []
+    while len(out) < n and any(by_rule.values()):
+        for k in order:
+            if by_rule[k] and len(out) < n:
+                out.append(by_rule[k].pop())
+    return out
+
+
+def check_settled(book, entry: dict, text: str | None = None) -> bool:
+    """The person looked at a settled word: it is right (text None or the
+    word as it stands), or they typed what is printed. Either way it is
+    noted, and counts in the record of the rule that settled it."""
+    from . import jobs
+    text = " ".join((text or "").split()) or entry["ocr"]
+    return jobs.fix_word(book, entry, text, "checked" if text == entry["ocr"] else "typed", recheck=False)

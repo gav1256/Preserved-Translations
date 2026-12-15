@@ -416,11 +416,12 @@ def spot_prompt(src: str) -> str:
             f"cannot read it with confidence, reply only {UNREADABLE}.")
 
 
-def read_spots_with_ai(book: Book, backend: str, chain: tuple = ("engine",), **kw) -> dict:
+def read_spots_with_ai(book: Book, backend: str, chain: tuple = ("heocr", "engine"), **kw) -> dict:
     """Opt-in: an AI model reads each unclear spot (only its crop is sent).
     Its reading goes through the same judge as every other reader's
     (spots.judge): it is put into the layout only where a reader that only
-    reads (CHAIN: by default our own OCR close up, on this computer) bears
+    reads (CHAIN: by default the second reader and our own OCR close up,
+    both on this computer) bears
     out each word of it; otherwise it is kept as a suggestion for the
     person, who is still asked. Returns {"read": spots settled, "left": n,
     "suggested": spots left that have a suggestion}."""
@@ -473,7 +474,7 @@ def _page_stamp(book: Book, key: str) -> list[int]:
         return []
 
 
-def set_spot_text(book: Book, key: str, seg_id: str, text: str, how: str) -> None:
+def set_spot_text(book: Book, key: str, seg_id: str, text: str, how: str, extra: dict | None = None) -> None:
     """Put the settled text of a spot into its box (sefer_ocr.rescan.set_text:
     the box gets fixed_by, the page is translated again) and note it in
     work/rescan/history.jsonl (when, where, what OCR read, the text, how), so
@@ -486,6 +487,13 @@ def set_spot_text(book: Book, key: str, seg_id: str, text: str, how: str) -> Non
     note = {"when": time.strftime("%Y-%m-%dT%H:%M:%S"), "key": key, "seg": seg_id, "bbox": sg.get("bbox"),
             "old": sg.get("ocr_text", sg.get("text", "")), "new": " ".join(text.split()), "how": how,
             "page": _page_stamp(book, key)}
+    from . import gold
+    if extra:
+        note.update(extra)
+    elif gold.by_person(how):       # the person's own answer: kept with what the readers read (the gold set)
+        got = gold.readings_for(book.work, f"spot:{key}:{seg_id}", None)
+        if got:
+            note["readings"] = got
     hp = history_path(book.work)
     hp.parent.mkdir(parents=True, exist_ok=True)
     with hp.open("a", encoding="utf-8") as f:
@@ -644,7 +652,28 @@ def _word_now(book: Book, entry: dict) -> str | None:
         return None
 
 
-def fix_word(book: Book, entry: dict, text: str, how: str = "typed", recheck: bool = True) -> bool:
+def note_word(book: Book, entry: dict, text: str, how: str, extra: dict | None = None) -> None:
+    """One word's fix written into work/rescan/history.jsonl."""
+    from . import gold
+    key = entry["where"]["key"]
+    bb, lb = entry.get("bbox") or [0, 0, 0, 0], entry.get("line_bbox")
+    note = {"when": time.strftime("%Y-%m-%dT%H:%M:%S"), "kind": "word", "key": key, "seg": entry["seg"],
+            "line_bbox": lb, "x0": bb[0], "x1": bb[2], "old": entry.get("ocr", ""), "new": text, "how": how,
+            "page": _page_stamp(book, key)}
+    if extra:
+        note.update(extra)          # a reader's fix: the rule that settled it and what the readers read
+    elif gold.by_person(how):       # the person's own answer: kept with what the readers read (the gold set)
+        got = gold.readings_for(book.work, item_id(entry), entry.get("ocr", ""))
+        if got:
+            note["readings"] = got
+    hp = history_path(book.work)
+    hp.parent.mkdir(parents=True, exist_ok=True)
+    with hp.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(note, ensure_ascii=False) + "\n")
+
+
+def fix_word(book: Book, entry: dict, text: str, how: str = "typed", recheck: bool = True,
+             extra: dict | None = None) -> bool:
     """The person typed ONE unclear word as printed (how='typed'), or said it
     is right as read (text = what OCR read, how='right as read'). Only that
     word of the line changes (sefer_ocr.rescan.set_word); the page is
@@ -671,14 +700,7 @@ def fix_word(book: Book, entry: dict, text: str, how: str = "typed", recheck: bo
         return False
     for f, data in keep:
         f.write_bytes(data)
-    bb, lb = entry.get("bbox") or [0, 0, 0, 0], entry.get("line_bbox")
-    note = {"when": time.strftime("%Y-%m-%dT%H:%M:%S"), "kind": "word", "key": key, "seg": entry["seg"],
-            "line_bbox": lb, "x0": bb[0], "x1": bb[2], "old": entry.get("ocr", ""), "new": text, "how": how,
-            "page": _page_stamp(book, key)}
-    hp = history_path(book.work)
-    hp.parent.mkdir(parents=True, exist_ok=True)
-    with hp.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(note, ensure_ascii=False) + "\n")
+    note_word(book, entry, text, how, extra)
     if len(text.split()) != 1:
         if recheck:
             check_pages(book, quiet=True)  # the line has more words now: the other words' places moved

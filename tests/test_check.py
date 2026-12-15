@@ -180,7 +180,8 @@ def test_new_book_gets_conventions_and_every_request_carries_them(tmp_path, monk
     work = run(tmp_path, monkeypatch, fake)
     book = json.loads((work / "book.json").read_text(encoding="utf-8"))
     assert book["conventions"] == {"divine_name": "hashem", "names": "hebrew", "places": "english",
-                                   "terms": "hebrew", "pronunciation": "sephardi", "references": "as_source"}
+                                   "terms": "hebrew", "pronunciation": "sephardi", "references": "as_source",
+                                   "supplied_words": "brackets"}
     sent = fake.calls[0][1]["book"]["conventions"]
     assert len(sent) == 6 and "'Hashem'" in sent[0] and "Moshe" in sent[1]
     assert "people" in sent[1] and "places" not in sent[1] and "Egypt" in sent[2]  # people and places apart
