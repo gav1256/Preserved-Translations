@@ -363,8 +363,8 @@ class ReadersDialog(QDialog):
         self.dropped.setText(
             f"{len(boxes)} box{'' if len(boxes) == 1 else 'es'} of one sign dropped from the running heads "
             f"of {len({e['key'] for e in boxes})} page{'' if len({e['key'] for e in boxes}) == 1 else 's'}: "
-            + ", ".join(f"“{s}”" + (f" {n}" if n > 1 else "") for s, n in top[:8])
-            + ("…" if len(top) > 8 else "") + ".")
+            + ", ".join(f"“{s}”\u200e" + (f" {n}" if n > 1 else "") for s, n in top[:8])   # each sign kept in its place
+            + ("…" if len(top) > 8 else "."))
         self.dropped.setVisible(bool(boxes))
         self.b_dropped.setVisible(bool(boxes))
 

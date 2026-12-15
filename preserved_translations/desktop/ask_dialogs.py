@@ -385,14 +385,19 @@ class DroppedHeadsDialog(QDialog):
         g = QGridLayout(inner)
         self.ticks: dict[int, QCheckBox] = {}
         self.pictures = 0
+        pics = {}
+        for e in boxes:                  # the boxes whose page picture is at hand first: those can be judged
+            if len(pics) < 4 * GROUP_SHOWN:
+                pics[e["n"]] = pixmap(heads.place_picture(book, [e["key"], [e["id"]], e["bbox"]], 6.0, least=24),
+                                      560, 44)
+        boxes = sorted(boxes, key=lambda e: pics.get(e["n"]) is None)
         for r, e in enumerate(boxes):
-            tick = QCheckBox(f"“{e['text']}”\n{e['key']}")
+            tick = QCheckBox(f"“{e['text']}”\u200e\n{e['key']}")
             tick.toggled.connect(self._count)
             self.ticks[e["n"]] = tick
             g.addWidget(tick, r, 0)
             pic = QLabel()
-            pm = pixmap(heads.place_picture(book, [e["key"], [e["id"]], e["bbox"]], 6.0, least=24), 560, 44) \
-                if r < 4 * GROUP_SHOWN else None
+            pm = pics.get(e["n"])
             if pm is not None:
                 pic.setPixmap(pm)
                 self.pictures += 1

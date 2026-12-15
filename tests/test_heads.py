@@ -1054,7 +1054,7 @@ def test_readers_record_brings_dropped_boxes_back(tmp_path, monkeypatch):
         from preserved_translations.desktop.ask_dialogs import DroppedHeadsDialog
         dlg = M.ReadersDialog(w.book(), w)
         assert not dlg.b_dropped.isHidden()
-        assert dlg.dropped.text() == "2 boxes of one sign dropped from the running heads of 2 pages: “-”, “₪”."
+        assert dlg.dropped.text() == "2 boxes of one sign dropped from the running heads of 2 pages: “-”\u200e, “₪”\u200e."
         pick = DroppedHeadsDialog(w.book(), heads.dropped_boxes(w.book()), dlg)
         assert pick.pictures == 2 and not pick.b_back.isEnabled()
         pick.ticks[1].setChecked(True)
@@ -1065,7 +1065,7 @@ def test_readers_record_brings_dropped_boxes_back(tmp_path, monkeypatch):
                                                                       self.result())[-1])
         dlg.bring_back()
         assert _heads_of(b, "p005") == [PN, "₪", "א"] and "1 box put back in the running heads of 1 page" in w.log.toPlainText()
-        assert dlg.dropped.text().startswith("1 box of one sign dropped from the running heads of 1 page: “-”")
+        assert dlg.dropped.text() == "1 box of one sign dropped from the running heads of 1 page: “-”\u200e."
     finally:
         w.close()
         qapp.processEvents()
