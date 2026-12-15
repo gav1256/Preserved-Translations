@@ -1597,9 +1597,15 @@ class Main(BookMenu, QMainWindow):
                 said.append(f"Unclear words: {w['settled']} settled without asking you"
                             + (f" ({w['changed']} changed)" if w.get("changed") else "")
                             + f"; {w['left']} left for you.")
-            q = (r.get("quotes") or {}).get("changed", 0)
-            if q:
-                said.append(f"Quote marks: {q} taken from the second reader.")
+            q = r.get("quotes") or {}
+            if q.get("changed"):
+                said.append(f"Quote marks: {q['changed']} taken from the second reader.")
+            if q.get("offered"):
+                said.append(f"{q['offered']} word{'' if q['offered'] == 1 else 's'} this book writes with a quote "
+                            "mark stand without one: listed with the unclear words.")
+            h = (r.get("heads") or {}).get("changed", 0)
+            if h:
+                said.append(f"Running heads: {h} mended from the second reader.")
             if said or not then:
                 self.say(" ".join(said) or "No unclear spots or words.")
             self.show_rescan(b)
@@ -1902,13 +1908,18 @@ class Main(BookMenu, QMainWindow):
         if q:
             self.open_learn(find=q)
 
-    def open_learn(self, *_, find: str = "", page: str = ""):
+    def open_learn(self, *_, find: str = "", page: str = "", parent=None):
         """Learning mode: the original page, with the translation of a tapped
         word or selected phrase in a side panel (text-only model look-ups).
         find: a word or phrase to look for in the book's OCR text; page: the
-        page to open at (a paragraph to look at)."""
+        page to open at (a paragraph to look at). parent: the dialog it is
+        opened from (a window opened under an open dialog must belong to
+        it, or it takes no clicks until the dialog closes)."""
         old = getattr(self, "_learn", None)
         b = self.book()
+        if parent is not None and old is not None and old.parent() is not parent:
+            old.close()
+            old = None
         if old is not None and old.isVisible() and old.book.work == b.work:
             old.raise_()
             old.activateWindow()
@@ -1916,7 +1927,7 @@ class Main(BookMenu, QMainWindow):
                 old.find_text(find)
             if page:
                 old.pages.setCurrentIndex(max(0, old.pages.findData(page)))
-            return
+            return old
         from .learn_view import LearnWindow
         name = self.translator(b)
         src, tgt = jobs.languages(b)
@@ -1928,10 +1939,11 @@ class Main(BookMenu, QMainWindow):
                 kw["effort"] = "low"  # a word or phrase: quick answers
             return get_provider(name, **kw)
         factory = None if name in ("manual", "mcp") else make_provider
-        self._learn = LearnWindow(b.work, b.title, src, tgt, factory, name, self, find=find, library_book=b)
+        self._learn = LearnWindow(b.work, b.title, src, tgt, factory, name, parent or self, find=find, library_book=b)
         if page:
             self._learn.pages.setCurrentIndex(max(0, self._learn.pages.findData(page)))
         self._learn.show()
+        return self._learn
 
     def make_website(self, *_):
         self.start("Make website", jobs.make_website, self.lib,

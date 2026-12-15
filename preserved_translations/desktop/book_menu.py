@@ -27,8 +27,12 @@ class WordListDialog(QDialog):
     (terms.list_with_usage). LOOK: the words to look at (terms.conflicts,
     with "suggest" and "cost" where a change is offered: terms.suggestions)."""
 
-    def __init__(self, title: str, rows: list[dict], rtl_source: bool = True, parent=None, look: list[dict] | None = None):
+    def __init__(self, title: str, rows: list[dict], rtl_source: bool = True, parent=None, look: list[dict] | None = None,
+                 paragraphs=None, open_page=None):
+        """paragraphs(rows) -> the text of [{"page", "para"}] (terms.paragraphs
+        of the book); open_page(page, word, parent): opens the page in Learn."""
         super().__init__(parent)
+        self.paragraphs, self.open_page = paragraphs, open_page
         self.setWindowTitle(f"Word list: {title}")
         self.resize(860, 520)
         v = QVBoxLayout(self)
@@ -77,7 +81,11 @@ class WordListDialog(QDialog):
         self.look_lbl.setWordWrap(True)
         self.b_use = QPushButton()
         self.b_use.clicked.connect(self.use_suggestion)
+        self.b_show = QPushButton()
+        self.b_show.setToolTip("The paragraphs that have this word and not this wording, each with its translation.")
+        self.b_show.clicked.connect(lambda: self.show_paragraphs())
         lb.addWidget(self.look_lbl, 1)
+        lb.addWidget(self.b_show)
         lb.addWidget(self.b_use)
         self.look_box.hide()
         v.addWidget(self.look_box)
@@ -154,6 +162,20 @@ class WordListDialog(QDialog):
         sg = c.get("suggest") or ""
         self.b_use.setVisible(bool(sg) and self.table.item(i, 1).text().strip() != sg)
         self.b_use.setText(f"Use “{sg}”")
+        n = len(c.get("missed") or [])
+        self.b_show.setVisible(bool(n) and self.paragraphs is not None)
+        self.b_show.setText(f"Show the {n} paragraphs" if n != 1 else "Show the paragraph")
+
+    def show_paragraphs(self):
+        """The word's paragraphs with their translations, to decide on the
+        wording with the text in view."""
+        i, c = self._look_row()
+        if not c or self.paragraphs is None:
+            return None
+        dlg = ParagraphsDialog(c, self.paragraphs(c.get("missed") or []), self.rtl, self, self.open_page)
+        self._shown = dlg
+        dlg.exec()
+        return dlg
 
     def use_suggestion(self):
         """The wording offered goes into the line; it is saved with Save."""
@@ -191,6 +213,56 @@ class WordListDialog(QDialog):
     def rows(self) -> list[dict]:
         return [{"source": self.table.item(i, 0).text(), "target": self.table.item(i, 1).text(),
                  "note": self.table.item(i, 2).text()} for i in range(self.table.rowCount())]
+
+
+class ParagraphsDialog(QDialog):
+    """The paragraphs of one word to look at: where each is, its text with
+    the word marked, and its translation. A link opens the page in Learn."""
+
+    def __init__(self, word: dict, paras: list[dict], rtl: bool = True, parent=None, open_page=None):
+        import html
+        import re
+        from PySide6.QtWidgets import QTextBrowser
+        super().__init__(parent)
+        self.word, self.paras, self.open_page = word, paras, open_page
+        n = len(paras)
+        self.setWindowTitle(f"“{word['source']}”: {n} paragraph{'' if n == 1 else 's'}")
+        self.resize(760, 560)
+        v = QVBoxLayout(self)
+        also = ", ".join(f"“{x['target']}”" for x in (word.get("variants") or [])[:3] if isinstance(x, dict))
+        top = QLabel(f"The word list writes “{word['source']}” as “{word.get('target', '')}”. "
+                     f"{'This paragraph does' if n == 1 else 'These paragraphs do'} not have that wording."
+                     + (f" The translator also wrote {also}." if also else ""))
+        top.setWordWrap(True)
+        v.addWidget(top)
+        self.view = QTextBrowser()
+        self.view.setOpenLinks(False)
+        self.view.anchorClicked.connect(lambda url: self.open(url.toString()))
+        mark = re.compile("(" + re.escape(html.escape(word["source"])) + ")")
+        forms = [x for x in [word.get("target", "")] + [v_.get("target", "") for v_ in word.get("variants") or []
+                                                         if isinstance(v_, dict)] if x]
+        mark_tr = re.compile("(" + "|".join(re.escape(html.escape(f)) for f in forms) + ")", re.I) if forms else None
+        out = []
+        for k, p in enumerate(paras):
+            src = mark.sub(r"<b>\1</b>", html.escape(p["source"]))
+            tr = html.escape(p["translation"])
+            tr = mark_tr.sub(r"<b>\1</b>", tr) if mark_tr else tr
+            link = f' · <a href="{k}">Open this page in Learn</a>' if open_page else ""
+            out.append(f"<p><i>Page {p['number']} of {p['of']} ({html.escape(p['page'])}){link}</i></p>"
+                       f"<p dir=\"{'rtl' if rtl else 'ltr'}\" style=\"font-size:15pt\">{src}</p>"
+                       f"<p style=\"font-size:11pt\">{tr}</p>")
+        self.view.setHtml("<hr>".join(out) or "<p>These paragraphs are no longer translated.</p>")
+        v.addWidget(self.view, 1)
+        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+
+    def open(self, k: str):
+        try:
+            p = self.paras[int(k)]
+        except (ValueError, IndexError):
+            return None
+        return self.open_page(p["page"], self.word["source"], self) if self.open_page else None
 
 
 class ReadersDialog(QDialog):
@@ -573,7 +645,9 @@ class BookMenu:
             look = [offers.get(terms._norm(c["source"]), c) for c in terms.conflicts(b)]
         was = {terms._norm(t["source"]): t for t in terms.list_terms(b)}
         dlg = WordListDialog(b.title, terms.list_with_usage(b) if translated else terms.list_terms(b),
-                             jobs.is_hebrew_letters(b), self, look=look)
+                             jobs.is_hebrew_letters(b), self, look=look,
+                             paragraphs=lambda rows: terms.paragraphs(b, rows),
+                             open_page=lambda page, word, parent: self.open_learn(find=word, page=page, parent=parent))
         if dlg.exec() != QDialog.Accepted:
             return None
         rows = dlg.rows()

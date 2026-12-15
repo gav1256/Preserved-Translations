@@ -306,3 +306,46 @@ def test_readers_record_checks_settled_headings_too(window, tmp_path, monkeypatc
     assert dlg.checked == (1, 0) and gold.scores(b.work)["rules"] == {"heads": {"n": 1, "right": 1}}
     assert dlg.settled.text() == "Nothing settled to check."
     dlg.close()
+
+
+def test_word_list_shows_the_paragraphs_of_a_word(window, tmp_path, monkeypatch):  # noqa: F811
+    from preserved_translations.desktop import book_menu as M
+    w = window
+    b = w.book()
+    _translated_with_a_word_written_two_ways(b)
+    look = terms.suggestions(b)
+    rows = terms.paragraphs(b, look[0]["missed"])
+    assert [(r["page"], r["para"], r["number"], r["of"]) for r in rows] == [
+        ("page_002", "p1", 2, 3), ("page_002", "p2", 2, 3), ("page_002", "p3", 2, 3), ("page_003", "p1", 3, 3)]
+    assert rows[0]["translation"] == "This section goes on." and "פסקה" in rows[0]["source"]
+    opened = []
+    dlg = M.WordListDialog(b.title, terms.list_with_usage(b), True, w, look=look,
+                           paragraphs=lambda rs: terms.paragraphs(b, rs),
+                           open_page=lambda page, word, parent: opened.append((page, word, parent)))
+    dlg.show()
+    dlg.table.selectRow(0)
+    w.qapp.processEvents()
+    assert dlg.b_show.text() == "Show the 4 paragraphs" and not dlg.b_show.isHidden()
+    dlg.table.selectRow(1)                   # a word that is not one to look at: no such button
+    w.qapp.processEvents()
+    assert dlg.look_box.isHidden()
+    dlg.table.selectRow(0)
+    monkeypatch.setattr(M.ParagraphsDialog, "exec", lambda self: self.show() or 0)
+    sub = dlg.show_paragraphs()
+    w.qapp.processEvents()
+    assert sub.windowTitle() == "“פסקה”: 4 paragraphs"
+    text = sub.view.toPlainText()
+    assert "Page 2 of 3 (page_002)" in text and "This section goes on." in text and "A passage of text." in text
+    assert "<b>" not in text and "The last section ends." in text
+    html = sub.view.toHtml()
+    assert "font-weight:600" in html or "font-weight:700" in html      # the word and its wordings stand out
+    shot(sub, "word-list-paragraphs", tmp_path)
+    sub.open("3")                            # "Open this page in Learn": the page, the word to find, under this dialog
+    assert opened == [("page_003", "פסקה", sub)]
+    sub.close()
+    dlg.close()
+    # from the window: Learn opens at the page, belonging to the dialog it was opened from
+    lw = w.open_learn(find="פסקה", page="page_003", parent=dlg)
+    w.qapp.processEvents()
+    assert lw.parent() is dlg and lw.stem == "page_003"
+    lw.close()
