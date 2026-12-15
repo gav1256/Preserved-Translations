@@ -85,6 +85,14 @@ right-to-left translation.
      are translated. The model adds terms as it meets them; a rendering once
      chosen is kept, and you can edit it. The terms that occur in a request
      are sent with it, so a term is translated the same way throughout.
+     After each page the uses are counted without a model
+     (`work/audit/terms.json`: paragraphs that have the term, and how many
+     have its rendering); another rendering the model proposes later is
+     noted on the entry (`variants`), and `terms.conflicts(book)` lists the
+     terms to look at. `terms.change_term(book, source, target)` corrects a
+     term: the old rendering is replaced where it stands as written, and
+     `terms.retranslate(book, source, provider=...)` asks again only for
+     the paragraphs that still lack it.
    * `work/notes.json`: the book's note markers and the notes they call.
      A raised marker the page reader found is sent to the model as `[^x]`
      (`[^יב]`, `[^3]`) and the number a note opens with as `[^x]:`; each has

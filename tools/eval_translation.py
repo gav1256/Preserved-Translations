@@ -355,17 +355,88 @@ def conventions_of(a, style, tgt: str) -> dict:
     return conv
 
 
+HEB_NUMERALS = ["א", "ב", "ג", "ד", "ה", "ו", "ז", "ח", "ט", "י", "יא", "יב", "יג", "יד", "טו", "טז", "יז", "יח",
+                "יט", "כ", "כא", "כב", "כג", "כד", "כה", "כו", "כז", "כח", "כט", "ל"]
+MARK_EVERY = 22     # words between planted note markers
+
+
+def plant_markers(texts: list[str], seed: str) -> tuple[list[str], list[list[tuple[int, str]]]]:
+    """Note markers put into a passage the way a page of a sefer has them: a
+    raised numeral after a word, about every MARK_EVERY words, numbered on
+    through the passage (Hebrew numerals or digits, by passage), half of
+    them at the end of a sentence or clause when one is near. Returns the
+    texts with the numerals as words of their own and, per text, [(index
+    of the numeral among the words, numeral)]."""
+    rng = random.Random(seed)
+    digits = rng.random() < 0.4
+    out, marks, n = [], [], 0
+    for text in texts:
+        words = text.split()
+        new, here = [], []
+        nxt = rng.randint(MARK_EVERY // 2, MARK_EVERY)
+        for j, w in enumerate(words):
+            new.append(w)
+            at_end = bool(re.search(r"[.:,;׃]$", w))
+            if j + 1 >= nxt and j + 1 < len(words) and n < len(HEB_NUMERALS) and (at_end or j + 1 >= nxt + 5):
+                lab = str(n + 1) if digits else HEB_NUMERALS[n]
+                here.append((len(new), lab))
+                new.append(lab)
+                n += 1
+                nxt = j + 1 + rng.randint(MARK_EVERY - 6, MARK_EVERY + 6)
+        out.append(" ".join(new))
+        marks.append(here)
+    return out, marks
+
+
+def marker_scores(sent: list[str], raw: list[str], flags: dict) -> dict:
+    """How the planted markers fared: sent, came back from the model (not
+    put back by the program), in the source's order, and how far each
+    stands from its place (share of the paragraph's text; a marker that
+    closed a sentence or clause in the source should close one in the
+    translation)."""
+    from preserved_translations import notes as N
+    n = back = at_end_src = at_end_ok = 0
+    drift = []
+    put_back = sum("did not come back" in w for ws in (flags or {}).values() for w in
+                   (ws.values() if isinstance(ws, dict) else [ws]) for w in (w if isinstance(w, list) else [w]))
+    order_ok = True
+    for s, t in zip(sent, raw):
+        want = [m for m in N.TOKEN.finditer(s)]
+        got = {m.group(1): m for m in N.TOKEN.finditer(t or "")}
+        if [m.group(1) for m in want] != [m.group(1) for m in N.TOKEN.finditer(t or "")]:
+            order_ok = False
+        for m in want:
+            n += 1
+            g = got.get(m.group(1))
+            if g is None:
+                continue
+            back += 1
+            drift.append(abs(m.start() / max(1, len(s)) - g.start() / max(1, len(t))))
+            if re.search(r"[.:,;׃]\s*$", s[:m.start()]):
+                at_end_src += 1
+                near = t[max(0, g.start() - 3):g.start()] + t[g.end():g.end() + 2]
+                at_end_ok += bool(re.search(r"[.:,;!?”\"—]", near))
+    return {"sent": n, "in_translation": back, "put_back_by_program": put_back, "order_ok": order_ok,
+            "mean_drift": round(sum(drift) / len(drift), 4) if drift else None,
+            "worst_drift": round(max(drift), 4) if drift else None,
+            "at_clause_end_in_source": at_end_src, "of_them_at_clause_end": at_end_ok}
+
+
 def make_work(work: Path, passage: dict, texts: list[str], profile: str, src: str, tgt: str,
-              conventions: dict | None = None) -> None:
+              conventions: dict | None = None, marks: list | None = None, lang: str = "") -> None:
     """A work folder with the passage as one page: each Sefaria segment a
     paragraph of the main text (the layout the extractor writes)."""
     lay_dir = work / "layout"
     lay_dir.mkdir(parents=True, exist_ok=True)
     segs, prs = [], []
     for i, text in enumerate(texts, 1):
-        segs.append({"id": f"s{i}", "kind": "text", "text": text, "role": "body",
-                     "lines": [{"bbox": [0, i * 40, 1000, i * 40 + 30]}]})
+        line = {"bbox": [0, i * 40, 1000, i * 40 + 30]}
+        if marks and marks[i - 1]:      # note markers as the page reader gives them: raised tokens of the line
+            line.update(text=text, marks=[{"kind": "sup", "text": lab, "word": w} for w, lab in marks[i - 1]])
+        segs.append({"id": f"s{i}", "kind": "text", "text": text, "role": "body", "lines": [line]})
         prs.append({"id": f"p{i}", "stream": "0:0", "segs": [f"s{i}"], "heading": False, "role": ""})
+        if lang:
+            prs[-1]["lang"] = lang
     lay = {"segments": segs, "paragraphs": prs, "source": src,
            "streams": [{"id": "0:0", "label": "main text", "paragraphs": [p["id"] for p in prs]}]}
     (lay_dir / "page_001.json").write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
@@ -378,10 +449,15 @@ def make_work(work: Path, passage: dict, texts: list[str], profile: str, src: st
         (work / "book.json").write_text(json.dumps(prof, ensure_ascii=False), encoding="utf-8")
 
 
+LANG_OF_GENRE = {"gemara": "Aramaic"}   # --lang-hints: what the page reader would find these passages written in
+
+
 def run_key(a, system_prompt: str) -> str:
     return sha(a.provider, a.model or "", a.style, sorted(a.glossary or []), a.chunk_chars or 0,
                bool(a.edit_pass), str(a.audit_pass), a.profile, a.noise, a.strip_points, a.src, system_prompt,
-               *sorted(parse_conventions(getattr(a, "convention", None)).items()))
+               *sorted(parse_conventions(getattr(a, "convention", None)).items()),
+               *(["markers"] if getattr(a, "markers", False) else []),
+               *(["lang-hints"] if getattr(a, "lang_hints", False) else []))
 
 
 def translate_passage(passage: dict, a, cache: Path, state: dict) -> dict:
@@ -407,13 +483,29 @@ def translate_passage(passage: dict, a, cache: Path, state: dict) -> dict:
     if work.exists():
         shutil.rmtree(work)
     chosen = parse_conventions(getattr(a, "convention", None))  # none: the app gives a new book its defaults
-    make_work(work, passage, texts, a.profile, a.src, tgt, conventions_of(a, sty, tgt) if chosen else None)
+    marks = None
+    if getattr(a, "markers", False):
+        texts, marks = plant_markers(texts, ph)
+    lang = LANG_OF_GENRE.get(passage.get("genre"), "") if getattr(a, "lang_hints", False) else ""
+    make_work(work, passage, texts, a.profile, a.src, tgt, conventions_of(a, sty, tgt) if chosen else None,
+              marks, lang)
     kw = {"model": a.model} if a.model else {}
     _MINE.n, t0 = 0, time.time()
     missing = T.translate(work, a.provider, src=a.src, tgt=tgt, style=a.style, glossaries=a.glossary or (),
                           chunk_chars=a.chunk_chars, edit_pass=a.edit_pass, audit_pass=a.audit_pass, **kw)
     paras = read_json(work / "translations" / "page_001.paras.json", {}) or {}
-    res = {"ref": passage["ref"], "hash": ph, "source": texts,
+    marked = None
+    if marks is not None:   # scored without the markers; how they fared is kept apart
+        from preserved_translations import notes as N
+        book = N.of_work(work)
+        lay = read_json(work / "layout" / "page_001.json")
+        sent = [book.para_text("page_001", lay, pr) for pr in lay["paragraphs"]]
+        raw = [paras.get(f"p{i}", "") for i in range(1, len(texts) + 1)]
+        marked = dict(marker_scores(sent, raw, read_json(work / "audit" / "flags.json", {}) or {}),
+                      sent_text=sent, raw=raw)
+        texts = [N.strip(t) for t in sent]
+        paras = {k: N.strip(v) for k, v in paras.items()}
+    res = {"ref": passage["ref"], "hash": ph, "source": texts, **({"markers": marked} if marked else {}),
            "translation": [paras.get(f"p{i}", "") for i in range(1, len(texts) + 1)],
            "terms": T.load_glossary(work), "flags": (read_json(work / "audit" / "flags.json", {}) or {}),
            "missing": missing, "requests": getattr(_MINE, "n", 0), "seconds": round(time.time() - t0, 1)}
@@ -509,12 +601,14 @@ _HEB_RUN = re.compile(r"[א-ת]{2,}")
 _BRACKETS = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
 
 
-def score_paragraph(source: str, translation: str, tgt: str = "English", conventions: dict | None = None) -> dict:
-    """Counts for one paragraph; score_passage() adds them up."""
+def score_paragraph(source: str, translation: str, tgt: str = "English", conventions: dict | None = None,
+                    vocab=None) -> dict:
+    """Counts for one paragraph; score_passage() adds them up. vocab: the
+    words of the passage's other paragraphs (check.vocabulary)."""
     from preserved_translations import check as chk
     tr = (translation or "").strip()
     sn, tn = he_letters(source), latin_letters(tr)
-    why = chk.check(source, tr, tgt)
+    why = chk.check(source, tr, tgt, None, vocab)
     slips = chk.convention_slips(tr, conventions)
     src_nums = Counter(re.findall(r"\d+", source))
     out_nums = Counter(re.findall(r"\d+", tr))
@@ -530,7 +624,8 @@ def score_paragraph(source: str, translation: str, tgt: str = "English", convent
             "ref_numbers": len(ref_nums), "ref_numbers_kept": sum(str(n) in digits for n in ref_nums),
             "refs_out": len(_EN_REF.findall(tr)), "refs_src": len(_PAREN.findall(strip_points(source))),
             "hebrew_left": heb, "no_hebrew_left": heb < 4, "check": why,
-            "lead_hebrew": any("opens in Hebrew" in w for w in why), "slips": slips}
+            "lead_hebrew": any("opens in Hebrew" in w for w in why), "slips": slips,
+            "garbled": [w for w in why if w.startswith(("a word written", "two words run"))]}
 
 
 def glossary_hits(fixed: list[dict], source: str, translation: str) -> tuple[int, int, list[str]]:
@@ -610,7 +705,10 @@ def consistency(results: list[dict]) -> dict:
 
 def score_passage(passage: dict, res: dict, fixed: list[dict], tgt: str = "English",
                   conventions: dict | None = None) -> dict:
-    paras = [score_paragraph(s, t, tgt, conventions) for s, t in zip(res["source"], res["translation"])]
+    from preserved_translations import check as chk
+    whole = chk.vocabulary(res["translation"])
+    paras = [score_paragraph(s, t, tgt, conventions, whole - chk.vocabulary([t]))
+             for s, t in zip(res["source"], res["translation"])]
 
     def share(kept: str, total: str):
         n = sum(p[total] for p in paras)
@@ -635,6 +733,8 @@ def score_passage(passage: dict, res: dict, fixed: list[dict], tgt: str = "Engli
            "conventions_kept": (round(sum(not p["slips"] for p in paras) / len(paras), 4) if conventions else None),
            "convention_slips": sorted({w for p in paras for w in p["slips"]}),
            "lead_words_translated": round(sum(not p["lead_hebrew"] for p in paras) / len(paras), 4),
+           # words that are not words (half in Hebrew letters, two run together, one twice): count, not scored
+           "garbled_words": sum(len(p["garbled"]) for p in paras),
            "chrf": round(chrf(hyp, ref), 2), "chrfpp": round(chrf(hyp, ref, word_order=2), 2),
            "flags": sorted({w.split(":")[0].split("(")[0].strip() for p in paras for w in p["check"]}),
            "requests": res.get("requests", 0), "seconds": res.get("seconds", 0)}
@@ -644,7 +744,7 @@ def score_passage(passage: dict, res: dict, fixed: list[dict], tgt: str = "Engli
 DET = ("ids_returned", "length_ok", "numbers_kept", "citations_kept", "ref_numbers_kept", "no_hebrew_left",
        "glossary_adherence")
 SHOW = DET + ("chrf", "chrfpp", "ratio", "mqm", "err_per_1000w", "refs_added", "conventions_kept",
-              "lead_words_translated", "requests")
+              "lead_words_translated", "garbled_words", "requests")
 
 
 def mean(xs):
@@ -686,7 +786,7 @@ def table(summary: dict) -> str:
             ("length_ok", "len ok"), ("citations_kept", "cites"), ("ref_numbers_kept", "ref nums"),
             ("numbers_kept", "nums"), ("no_hebrew_left", "no heb"), ("glossary_adherence", "gloss"),
             ("refs_added", "refs added"), ("conventions_kept", "conv"),
-            ("lead_words_translated", "lead"), ("requests", "req")]
+            ("lead_words_translated", "lead"), ("garbled_words", "garbled"), ("requests", "req")]
     lines = ["| genre | " + " | ".join(c for _, c in cols) + " |", "|---|" + "---:|" * len(cols)]
     for g, s in summary.items():
         cells = []
@@ -739,6 +839,10 @@ def judge_request(passage: dict, source: list[str], translation: list[str], with
     return json.dumps(pl, ensure_ascii=False, indent=1)
 
 
+_WITHDRAWN = re.compile(r"\b(?:no (?:real |actual )?error|not (?:a real |really |an |a )error|not an? (?:real )?(?:error|mistake)"
+                        r"|is acceptable(?: here)?[.;,]? (?:so )?(?:this is )?(?:no|not)|fine overall)\b", re.I)
+
+
 def parse_errors(reply: str) -> list[dict]:
     from preserved_translations.providers import parse_json_object
     try:
@@ -748,6 +852,8 @@ def parse_errors(reply: str) -> list[dict]:
     out = []
     for e in (ans.get("errors") if isinstance(ans, dict) else None) or []:
         if isinstance(e, dict) and e.get("category") in CATEGORIES and e.get("severity") in SEVERITY:
+            if _WITHDRAWN.search(str(e.get("why", ""))):
+                continue    # the judge lists a point and then says it is no error: not counted
             out.append({k: str(e.get(k, "")) for k in ("id", "category", "severity", "source", "translation", "why")})
     return out
 
@@ -972,12 +1078,31 @@ def cmd_run(a) -> int:
         "requests": {"translate": state["n"], "judge": jstate["n"]}, "stopped": stopped,
         "passages": [{k: v for k, v in r.items() if k != "judge"} for r in rows]})
     write_json(out / "results.json", {"config": config, "passages": [
-        dict(r, source=res["source"], translation=res["translation"], terms=res.get("terms"))
+        dict(r, source=res["source"], translation=res["translation"], terms=res.get("terms"),
+             **({"markers": res["markers"]} if res.get("markers") else {}))
         for r, res in zip(rows, results)]})
     print()
     print(table(summary))
     print(f"\noverall {summary['ALL']['overall']}  consistency {cons['probe_consistency']} "
           f"({cons['probe_words']} recurring words; mixed: {', '.join(cons['mixed']) or 'none'})")
+    mk = [res["markers"] for res in results if res.get("markers")]
+    if mk:
+        tot = {k: sum(m[k] for m in mk) for k in ("sent", "in_translation", "put_back_by_program",
+                                                  "at_clause_end_in_source", "of_them_at_clause_end")}
+        tot["passages_in_order"] = sum(m["order_ok"] for m in mk)
+        tot["passages"] = len(mk)
+        tot["mean_drift"] = mean([m["mean_drift"] for m in mk])
+        tot["worst_drift"] = max((m["worst_drift"] or 0) for m in mk)
+        tot["by_genre"] = {}
+        for res, row in zip(results, rows):
+            if res.get("markers"):
+                g = tot["by_genre"].setdefault(row["genre"], {"sent": 0, "in_translation": 0, "put_back_by_program": 0})
+                for k in g:
+                    g[k] += res["markers"][k]
+        data = read_json(out / "summary.json")
+        data["markers"] = tot
+        write_json(out / "summary.json", data)
+        print("note markers: " + json.dumps(tot, ensure_ascii=False))
     print(f"requests: {state['n']} translate, {jstate['n']} judge; wrote {out / 'summary.json'}")
     return 0
 
@@ -1021,7 +1146,7 @@ def cmd_compare(a) -> int:
                   + (f"; conventions: {json.dumps(conv, ensure_ascii=False)}" if conv else ""))
             A, B = dict(A, **ra), dict(B, **rb)
     keys = ("det_score", "mqm", "err_per_1000w", "chrf", "ratio", "refs_added", "conventions_kept",
-            "lead_words_translated", "requests", "overall")
+            "lead_words_translated", "garbled_words", "requests", "overall")
     print("| genre | " + " | ".join(f"{k} A | B | Δ" for k in keys) + " |")
     print("|---|" + "---:|---:|---:|" * len(keys))
     for g in A["summary"]:
@@ -1085,6 +1210,11 @@ def main(argv=None) -> int:
                    help="given: title and genre from Sefaria (no request); model: the app's own profile request")
     r.add_argument("--noise", type=float, default=0.0, help="as OCR read it: share of letters damaged, e.g. 0.03")
     r.add_argument("--strip-points", action="store_true", help="send the Hebrew without vowel points")
+    r.add_argument("--markers", action="store_true",
+                   help="plant note markers in the passages (as the page reader marks them) and report how "
+                        "they come back")
+    r.add_argument("--lang-hints", action="store_true",
+                   help="give the Gemara passages the paragraph language the page reader finds (lang: Aramaic)")
     r.add_argument("--per-genre", type=int, default=None)
     r.add_argument("--genres", default="")
     r.add_argument("--limit", type=int, default=None)
