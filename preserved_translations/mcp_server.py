@@ -676,7 +676,7 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
             return "Not saved: say which of read_like_it are the same word (same_word) and which are other heads."
         r = quiet(heads.answer, b, t, printed, same, other)
         if not printed and len(t["words"]) == 1:
-            return "Noted: they are other heads. Not asked again."
+            return "Noted: they are other heads. Not asked again." + heads.said_rest(r)
         return heads.said(r, printed)
 
     @server.tool()

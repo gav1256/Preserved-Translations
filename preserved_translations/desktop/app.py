@@ -1624,7 +1624,7 @@ class Main(BookMenu, QMainWindow):
         r = heads.answer(b, t, printed, like, apart)
         b = self.book()                              # the answer is in book.json now
         self.say(heads.said(r, printed) if printed or len(t["words"]) > 1 else
-                 "Noted: they are other heads. Not asked again.")
+                 "Noted: they are other heads. Not asked again." + heads.said_rest(r))
         self.show_rescan(b)
 
     def group_ask(self, *_, ask=None):
