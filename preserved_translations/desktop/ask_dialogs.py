@@ -361,3 +361,72 @@ class WordGroupDialog(QDialog):
         if self.chosen():
             self.answer = (self.ocr, "right as read", self.chosen())
             self.accept()
+
+
+class DroppedHeadsDialog(QDialog):
+    """The boxes dropped from the running heads (heads.dropped_boxes: boxes
+    of one sign), each with a tick and cut from its page, to bring back
+    (heads.bring_back). Nothing is ticked at first. self.picked: the "n" of
+    the ticked boxes once "Bring back" is pressed."""
+
+    def __init__(self, book, boxes: list[dict], parent=None):
+        super().__init__(parent)
+        from .. import heads
+        self.picked: list[int] = []
+        self.setWindowTitle("Boxes dropped from the running heads")
+        self.resize(760, 560)
+        v = QVBoxLayout(self)
+        intro = QLabel(f"These {len(boxes)} boxes of one sign were dropped from the running heads by your answer. "
+                       "Each is shown boxed on its page. Tick one that holds a letter, number or sign that "
+                       "belongs to the page: it is put back as it was read, and is not dropped again.")
+        intro.setWordWrap(True)
+        v.addWidget(intro)
+        inner = QWidget()
+        g = QGridLayout(inner)
+        self.ticks: dict[int, QCheckBox] = {}
+        self.pictures = 0
+        for r, e in enumerate(boxes):
+            tick = QCheckBox(f"“{e['text']}”\n{e['key']}")
+            tick.toggled.connect(self._count)
+            self.ticks[e["n"]] = tick
+            g.addWidget(tick, r, 0)
+            pic = QLabel()
+            pm = pixmap(heads.place_picture(book, [e["key"], [e["id"]], e["bbox"]], 6.0, least=24), 560, 44) \
+                if r < 4 * GROUP_SHOWN else None
+            if pm is not None:
+                pic.setPixmap(pm)
+                self.pictures += 1
+            else:
+                pic.setText("(no picture of this page at hand)")
+            g.addWidget(pic, r, 1)
+        g.setRowStretch(len(boxes), 1)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setWidget(inner)
+        v.addWidget(area, 1)
+        row = QHBoxLayout()
+        b_all = QPushButton("Tick all")
+        b_all.setAutoDefault(False)
+        b_all.clicked.connect(lambda: [t.setChecked(True) for t in self.ticks.values()])
+        self.b_back = QPushButton()
+        self.b_back.setAutoDefault(False)
+        self.b_back.clicked.connect(self.back)
+        b_close = QPushButton("Close")
+        b_close.setAutoDefault(False)
+        b_close.clicked.connect(self.reject)
+        row.addWidget(b_all)
+        row.addStretch(1)
+        row.addWidget(self.b_back)
+        row.addWidget(b_close)
+        v.addLayout(row)
+        self._count()
+
+    def _count(self, *_):
+        n = sum(t.isChecked() for t in self.ticks.values())
+        self.b_back.setText("Bring back the ticked box" if n == 1 else f"Bring back the {n} ticked boxes")
+        self.b_back.setEnabled(bool(n))
+
+    def back(self):
+        self.picked = [i for i, t in self.ticks.items() if t.isChecked()]
+        if self.picked:
+            self.accept()

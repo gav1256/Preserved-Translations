@@ -617,6 +617,27 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         return json.dumps(got, ensure_ascii=False, indent=1) if got else "No running head is read two ways."
 
     @server.tool()
+    def dropped_head_boxes(book_id: str, bring_back: list[str] | None = None) -> str:
+        """Head boxes of one sign dropped by an answer to "boxes_of_one_sign"
+        (each: "place" = page key and box id, "read" = the sign). If the
+        person says one held a letter, number or sign of the page, call
+        again with bring_back = its places: the box is put back as read and
+        is not dropped again."""
+        from . import heads
+        b = lib.get(book_id)
+        if bring_back:
+            want = [tuple(str(x).split(":", 1)) for x in bring_back if ":" in str(x)]
+            have = {(e["key"], e["id"]) for e in heads.dropped_boxes(b)}
+            bad = [":".join(w) for w in want if w not in have]
+            if bad or not want:
+                return "Not brought back: no such dropped box: " + ", ".join(bad or map(str, bring_back)) + "."
+            r = heads.bring_back(b, [list(w) for w in want])
+            return (f"{r['back']} box{'' if r['back'] == 1 else 'es'} put back in the running heads of "
+                    f"{len(r['pages'])} page{'' if len(r['pages']) == 1 else 's'}.")
+        got = [{"place": f"{e['key']}:{e['id']}", "read": e["text"]} for e in heads.dropped_boxes(b)]
+        return json.dumps(got, ensure_ascii=False, indent=1) if got else "No head box was dropped."
+
+    @server.tool()
     def answer_head_twin(book_id: str, twin: str, printed: str = "", same_word: list[str] | None = None,
                          other_heads: list[str] | None = None) -> str:
         """The person's answer for one head_twins entry (never your own

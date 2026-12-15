@@ -983,3 +983,105 @@ def test_learn_page_opens_the_group_window_for_a_boxed_word(tmp_path, package, m
     finally:
         w.close()
         qapp.processEvents()
+
+
+# --- round 13: dropped boxes brought back ------------------------------------------------------------------
+def test_dropped_boxes_are_brought_back_as_they_were(tmp_path):
+    b = _signs_book(tmp_path, translated=(5,))
+    _add_pageno(b, "p005")
+    _boxes(b, "p009", [(PN, 300, 500), ("-", 600, 610)])
+    before = {k: _lay(b, k) for k in ("p003", "p005", "p009")}
+    (q,) = heads.twins(b)
+    heads.answer_forms(b, q)                             # all dropped: "-" on p003 and p009, "₪" and "א" on p005
+    boxes = heads.dropped_boxes(b)
+    assert sorted((e["key"], e["text"]) for e in boxes) == [("p003", "-"), ("p005", "א"), ("p005", "₪"), ("p009", "-")]
+    # one "-" back: put back where it stood, marked as the person's; the other "-" stays dropped, so "-" is still dropped
+    r = heads.bring_back(b, [("p003", "h2")])
+    assert r == {"back": 1, "pages": ["p003"]}
+    lay = _lay(b, "p003")
+    assert lay["segments"][-1]["fixed_by"] == heads.BACK_HOW
+    lay["segments"][-1].pop("fixed_by")
+    assert lay == before["p003"]
+    assert [e["key"] for e in heads.dropped_boxes(b)].count("p003") == 0
+    b = Library(b.root.parent).get("heads")
+    assert heads.sign_answers(b)["-"] is True
+    assert heads.apply_answers(b)["pages"] == [] and heads.twins(b) == [] and _heads_of(b, "p003") == [PN, "-"]
+    # both boxes of the translated page back: the page's order as before, each translated as it reads, picture made again
+    (b.work / "out" / "p005.jpg").write_bytes(b"picture")
+    r = heads.bring_back(b, [e["n"] for e in heads.dropped_boxes(b) if e["key"] == "p005"])
+    lay = _lay(b, "p005")
+    for sg in lay["segments"]:
+        sg.pop("fixed_by", None)
+    assert r["back"] == 2 and lay == before["p005"]
+    assert _tr(b, "p005")["h2"] == "₪" and _tr(b, "p005", paras=True)["qh2"] == "₪"
+    assert not (b.work / "out" / "p005.jpg").exists()
+    b = Library(b.root.parent).get("heads")
+    assert heads.sign_answers(b) == {"-": True, "₪": False, "א": False}      # none of them is dropped now
+    assert [e["key"] for e in heads.dropped_boxes(b)] == ["p009"]
+
+
+def test_a_box_dropped_before_round_13_comes_back_beside_its_neighbour(tmp_path):
+    b = _signs_book(tmp_path)
+    (q,) = heads.twins(b)
+    heads.answer_forms(b, q, ["-"], ["₪"])
+    p = heads.dropped_path(b.work)
+    e = json.loads(p.read_text(encoding="utf-8").splitlines()[0])
+    p.write_text(json.dumps({"when": e["when"], "key": e["key"], "box": e["box"]}, ensure_ascii=False) + "\n",
+                 encoding="utf-8")                        # as round 12 kept it: the box alone
+    lay = _lay(b, "p003")
+    lay["segments"].append({"id": "h2", "kind": "text", "role": "head", "bbox": [0, 300, 10, 310], "text": "x"})
+    (b.work / "layout" / "p003.json").write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    assert heads.bring_back(b, [0])["back"] == 1
+    lay = _lay(b, "p003")
+    back = next(sg for sg in lay["segments"] if sg.get("fixed_by") == heads.BACK_HOW)
+    assert back["id"] != "h2" and back["text"] == "-"                       # its id was taken since
+    para = next(x for x in lay["paragraphs"] if x["segs"] == [back["id"]])
+    assert para["stream"] == "0:h" and para["id"] in lay["streams"][1]["paragraphs"]
+    assert [sg["id"] for sg in lay["segments"]].index(back["id"]) == [sg["id"] for sg in lay["segments"]].index("h1") + 1
+    assert heads.dropped_boxes(b) == []
+
+
+def test_readers_record_brings_dropped_boxes_back(tmp_path, monkeypatch):
+    b = _signs_book(tmp_path, pictures=(3, 5))
+    (q,) = heads.twins(b)
+    heads.answer_forms(b, q)
+    lib = Library(b.root.parent)
+    monkeypatch.setattr(jobs, "rescan_report", lambda book: {"rescan": [], "unclear_words": []})
+    w, qapp = _window(tmp_path, monkeypatch, lib)
+    try:
+        from preserved_translations.desktop import book_menu as M
+        from preserved_translations.desktop.ask_dialogs import DroppedHeadsDialog
+        dlg = M.ReadersDialog(w.book(), w)
+        assert not dlg.b_dropped.isHidden()
+        assert dlg.dropped.text() == "2 boxes of one sign dropped from the running heads of 2 pages: “-”, “₪”."
+        pick = DroppedHeadsDialog(w.book(), heads.dropped_boxes(w.book()), dlg)
+        assert pick.pictures == 2 and not pick.b_back.isEnabled()
+        pick.ticks[1].setChecked(True)
+        assert pick.b_back.text() == "Bring back the ticked box"
+        pick.b_back.click()
+        assert pick.picked == [1]
+        monkeypatch.setattr(DroppedHeadsDialog, "exec", lambda self: (self.ticks[1].setChecked(True), self.back(),
+                                                                      self.result())[-1])
+        dlg.bring_back()
+        assert _heads_of(b, "p005") == [PN, "₪", "א"] and "1 box put back in the running heads of 1 page" in w.log.toPlainText()
+        assert dlg.dropped.text().startswith("1 box of one sign dropped from the running heads of 1 page: “-”")
+    finally:
+        w.close()
+        qapp.processEvents()
+
+
+def test_chat_tool_brings_dropped_boxes_back(tmp_path):
+    pytest.importorskip("mcp")
+    from preserved_translations import mcp_server
+    from .test_mcp_tools import caller
+    b = _signs_book(tmp_path)
+    call = caller(mcp_server.build(Library(b.root.parent)))
+    assert call("dropped_head_boxes", book_id="heads") == "No head box was dropped."
+    heads.answer_forms(b, heads.twins(b)[0])
+    got = json.loads(call("dropped_head_boxes", book_id="heads"))
+    assert sorted(x["place"] for x in got) == ["p003:h2", "p005:h2"] and {x["read"] for x in got} == {"-", "₪"}
+    assert call("dropped_head_boxes", book_id="heads", bring_back=["p004:h9"]).startswith("Not brought back")
+    assert call("dropped_head_boxes", book_id="heads", bring_back=["p005:h2"]) == \
+        "1 box put back in the running heads of 1 page."
+    assert _heads_of(b, "p005") == [PN, "₪", "א"]
+    assert [x["place"] for x in json.loads(call("dropped_head_boxes", book_id="heads"))] == ["p003:h2"]

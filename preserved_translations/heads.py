@@ -969,6 +969,32 @@ def dropped_path(work: Path) -> Path:
     return Path(work) / "rescan" / "head_dropped.jsonl"
 
 
+def _place_of(lay: dict, seg: str, gone: set) -> dict:
+    """Where box SEG stands in its layout, to put it back (bring_back): the
+    box before it, its paragraph when that held only boxes that go, with
+    the paragraph before it and its stream, and the elements that hold it."""
+    import copy
+    ids = [sg.get("id") for sg in lay.get("segments") or []]
+    i = ids.index(seg)
+    out: dict = {"after_box": ids[i - 1] if i else None}
+    paras = lay.get("paragraphs") or []
+    for n, para in enumerate(paras):
+        if seg in (para.get("segs") or []) and set(para["segs"]) <= gone:
+            out["para"] = copy.deepcopy(para)
+            out["after_para"] = paras[n - 1].get("id") if n else None
+            for st in lay.get("streams") or []:
+                sp = st.get("paragraphs")
+                if isinstance(sp, list) and para.get("id") in sp:
+                    j = sp.index(para["id"])
+                    out["stream"] = [st.get("id"), sp[j - 1] if j else None]
+            break
+    holds = [n for n, el in enumerate(lay.get("elements") or [])
+             if isinstance(el, dict) and seg in (el.get("holds") or [])]
+    if holds:
+        out["holds"] = holds
+    return out
+
+
 def drop(book, key: str, segs: list[str]) -> str:
     """Take head boxes of one sign out of a page's layout (with their
     paragraphs, and their translations on a translated page, whose picture
@@ -985,13 +1011,14 @@ def drop(book, key: str, segs: list[str]) -> str:
     if not out:
         raise KeyError(f"no such box on {key}: {segs!r}")
     gone = {sg["id"] for sg in out}
+    where = {sg["id"]: _place_of(lay, sg["id"], gone) for sg in out}
     left = _take_out(lay, gone)
     write_json(lp, lay)
     dp = dropped_path(work)
     dp.parent.mkdir(parents=True, exist_ok=True)
     with dp.open("a", encoding="utf-8") as f:
         for sg in out:
-            f.write(json.dumps({"when": time.strftime("%Y-%m-%dT%H:%M:%S"), "key": key, "box": sg},
+            f.write(json.dumps({"when": time.strftime("%Y-%m-%dT%H:%M:%S"), "key": key, "box": sg, **where[sg["id"]]},
                                ensure_ascii=False) + "\n")
     tp, pp = work / "translations" / f"{key}.json", work / "translations" / f"{key}.paras.json"
     tr = read_json(tp, None) if tp.exists() else None
@@ -1004,6 +1031,159 @@ def drop(book, key: str, segs: list[str]) -> str:
     if isinstance(paras, dict) and any(i in paras for i in left):
         write_json(pp, {k: v for k, v in paras.items() if k not in left})
     return "kept"
+
+
+BACK_HOW = "brought back"
+
+
+def dropped_boxes(book) -> list[dict]:
+    """The head boxes dropped (drop: the boxes of one sign), from
+    work/rescan/head_dropped.jsonl, as they were, oldest first:
+    [{"n": line, "key", "id", "text", "sign", "bbox", "when"}]."""
+    p = dropped_path(book.work)
+    out = []
+    try:
+        lines = p.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for n, ln in enumerate(lines):
+        try:
+            e = json.loads(ln)
+            box = e["box"]
+            out.append({"n": n, "key": e["key"], "id": box["id"], "text": str(box.get("text", "")),
+                         "sign": _sign(box.get("text", "")) or _norm(box.get("text", "")),
+                         "bbox": list(box.get("bbox") or [0, 0, 0, 0]), "when": e.get("when", "")})
+        except (ValueError, KeyError, TypeError):
+            continue
+    return out
+
+
+def dropped_picture(book, e: dict):
+    """A dropped box (an entry of dropped_boxes) cut from its page with room
+    round it, the box marked; None without the page's picture."""
+    return place_picture(book, [e["key"], [e["id"]], e["bbox"]])
+
+
+def _put_back(lay: dict, e: dict) -> str:
+    """Put the dropped box of line E (head_dropped.jsonl) back into LAY,
+    with a paragraph of its own. Returns the box's id (a new one when its
+    old id was taken since)."""
+    import copy
+    box = copy.deepcopy(e["box"])
+    segs = lay.setdefault("segments", [])
+    ids = [sg.get("id") for sg in segs]
+    if box.get("id") in ids:
+        box["id"] = _new_id(ids, str(box.get("id"))[:1] or "s")
+    sid = box["id"]
+    box["fixed_by"] = BACK_HOW
+    at = (ids.index(e["after_box"]) + 1 if e.get("after_box") in ids else
+          0 if "after_box" in e and e["after_box"] is None else None)
+    heads = [i for i, sg in enumerate(segs) if sg.get("role") == "head" and sg.get("bbox")]
+    if at is None and heads and box.get("bbox"):
+        cx = (box["bbox"][0] + box["bbox"][2]) / 2
+        near = min(heads, key=lambda i: abs((segs[i]["bbox"][0] + segs[i]["bbox"][2]) / 2 - cx)
+                   + abs(segs[i]["bbox"][1] - box["bbox"][1]))
+        at = near + 1
+    paras = lay.setdefault("paragraphs", [])
+    pids = [x.get("id") for x in paras]
+    para, after, stream = e.get("para"), e.get("after_para"), e.get("stream")
+    if not isinstance(para, dict):          # dropped before round 13: like the paragraph of the box beside it
+        nb = segs[at - 1] if at else None
+        like = next((x for x in paras if nb and nb.get("id") in (x.get("segs") or [])), None)
+        para = {k: v for k, v in (like or {}).items() if k not in ("segs",)} or {"stream": box.get("stream")}
+        after = like.get("id") if like else None
+        st = next((x for x in lay.get("streams") or [] if like and like.get("id") in (x.get("paragraphs") or [])), None)
+        stream = [st.get("id"), like.get("id")] if st else None
+    para = copy.deepcopy(para)
+    if para.get("id") in pids or not para.get("id"):
+        para["id"] = _new_id(pids, "p")
+    para["segs"] = [sid]
+    if "para" in box or any("para" in sg for sg in segs):
+        box["para"] = para["id"]
+    segs.insert(len(segs) if at is None else at, box)
+    paras.insert(pids.index(after) + 1 if after in pids else 0 if after is None and pids else len(paras), para)
+    for st in lay.get("streams") or []:
+        sp = st.get("paragraphs")
+        if stream and st.get("id") == stream[0] and isinstance(sp, list):
+            sp.insert(sp.index(stream[1]) + 1 if stream[1] in sp else 0 if stream[1] is None else len(sp), para["id"])
+    els = lay.get("elements") or []
+    for n in e.get("holds") or []:
+        if n < len(els) and isinstance(els[n], dict) and isinstance(els[n].get("holds"), list):
+            els[n]["holds"].append(sid)
+    return sid
+
+
+def bring_back(book, which: list) -> dict:
+    """Put dropped head boxes back on their pages (WHICH: their "n" in
+    dropped_boxes, or [page key, box id] pairs), each with a paragraph of
+    its own and marked as the person's ("brought back"), so no
+    answer drops it again. On a translated page the box is translated as
+    it reads (a sign is the same in any language) and the page's picture
+    is made again. When no box of a sign is left dropped, the sign is no
+    longer dropped on pages read later either. Returns {"back": n, "pages": [...]}."""
+    from .files import read_json, write_json
+    work = book.work
+    dp = dropped_path(work)
+    try:
+        lines = dp.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {"back": 0, "pages": []}
+    want_n = {w for w in which if isinstance(w, int)}
+    want_p = {(w[0], w[1]) for w in which if isinstance(w, (list, tuple)) and len(w) == 2}
+    picked: dict[str, list] = {}
+    keep = []
+    for n, ln in enumerate(lines):
+        try:
+            e = json.loads(ln)
+            hit = n in want_n or (e["key"], e["box"]["id"]) in want_p
+        except (ValueError, KeyError, TypeError):
+            hit = False
+        if hit:
+            picked.setdefault(e["key"], []).append((n, e))
+        else:
+            keep.append(ln)
+    out = {"back": 0, "pages": []}
+    done = set()
+    for key, es in picked.items():
+        lp = work / "layout" / f"{key}.json"
+        try:
+            lay = json.loads(lp.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            keep += [lines[n] for n, _ in es]
+            continue
+        put, es = [], [e for _, e in es][::-1]
+        while es:      # the last dropped first (undone in turn); a box whose neighbour was dropped with it, after it
+            have = {sg.get("id") for sg in lay.get("segments") or []}
+            e = next((e for e in es if e.get("after_box") in have or e.get("after_box") is None), es[0])
+            es.remove(e)
+            put.append((e, _put_back(lay, e)))
+        write_json(lp, lay)
+        done.update(n for n, _ in picked[key])
+        out["back"] += len(put)
+        out["pages"].append(key)
+        tp, pp = work / "translations" / f"{key}.json", work / "translations" / f"{key}.paras.json"
+        tr = read_json(tp, None) if tp.exists() else None
+        if isinstance(tr, dict):
+            (work / "out" / f"{key}.jpg").unlink(missing_ok=True)
+            pid = {x["segs"][0]: x.get("id") for x in lay.get("paragraphs") or [] if len(x.get("segs") or []) == 1}
+            for e, sid in put:
+                tr[sid] = str(e["box"].get("text", ""))
+            write_json(tp, tr)
+            paras = read_json(pp, None)
+            if isinstance(paras, dict):
+                for e, sid in put:
+                    if pid.get(sid):
+                        paras[pid[sid]] = str(e["box"].get("text", ""))
+                write_json(pp, paras)
+    if done:
+        dp.write_text("".join(x + "\n" for x in keep), encoding="utf-8")
+        signs = {_sign(e["box"].get("text", "")) for es in picked.values() for _, e in es}
+        still = {b["sign"] for b in dropped_boxes(book)}
+        said = sign_answers(book)
+        back = {s: False for s in signs if s and s not in still and said.get(s)}
+        if back:
+            book.save_info(head_signs={**said, **back})
+    return out
 
 
 def _new_id(have, letter: str) -> str:
