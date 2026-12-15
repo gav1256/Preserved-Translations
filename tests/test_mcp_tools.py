@@ -50,7 +50,7 @@ def test_tool_list_local_and_remote(tmp_path):
     new = {"names_and_terms", "set_names_and_terms", "word_list", "set_word", "paragraphs_to_look_at",
            "paragraph_is_fine", "translate_page_again", "unclear_spots", "set_spot_text", "set_book",
            "make_outputs", "backup_book", "words_to_look_at", "change_word", "readers_record", "check_settled_word",
-           "update_book"}
+           "update_book", "head_twins", "answer_head_twin"}
     assert new <= local and new <= remote
     # a remote caller gets no tool that reads a path on this computer
     assert local - remote == {"import_book", "replace_page", "add_pages", "restore_backup"}
@@ -236,3 +236,18 @@ def test_series_set_through_the_chat_tool(chat):
     assert b.info["series"] == "Mossad Press"
     assert json.loads(call("set_book", book_id=b.id))["series"] == "Mossad Press"
     assert json.loads(call("set_book", book_id=b.id, series="-"))["series"] == ""
+
+
+def test_head_twins_through_the_chat_tools(tmp_path):
+    from .test_heads import BAD, GOOD, _book, _head
+    b = _book(tmp_path, [GOOD, BAD] * 5, translated=(1, 2))
+    lib = Library(b.root.parent)
+    call = caller(mcp_server.build(lib))
+    (t,) = json.loads(call("head_twins", book_id=b.id))
+    assert t["twin"] == "שעד|שער" and [(w["word"], w["pages"]) for w in t["words"]] == [("שעד", 5), ("שער", 5)]
+    assert "must be one of" in call("answer_head_twin", book_id=b.id, twin=t["twin"], printed="שלום")
+    assert "No such entry" in call("answer_head_twin", book_id=b.id, twin="x|y", printed="x")
+    said = call("answer_head_twin", book_id=b.id, twin=t["twin"], printed="שער")
+    assert "5 pages" in said and "1 translated page got" in said
+    assert _head(b, "p002") == GOOD and (b.work / "translations" / "p002.json").exists()
+    assert call("head_twins", book_id=b.id) == "No running head is read two ways."

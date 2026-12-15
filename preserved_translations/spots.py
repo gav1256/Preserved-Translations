@@ -255,14 +255,17 @@ def resolve(book, chain: list[str] | None = None, ai: str = "", progress=None, *
     (resolve_words), through the readers of `chain`, then the quote marks
     of the pages not yet translated (quote_marks) and their running heads
     (running_heads). Returns what resolve_spots returns, with "words": what
-    resolve_words returns, "quotes": what quote_marks returns and "heads":
-    what running_heads returns. progress(done, total, page) is
+    resolve_words returns, "quotes": what quote_marks returns, "heads":
+    what running_heads returns and "twins": what heads.apply_answers returns (a book with such answers). progress(done, total, page) is
     called per page of the quote marks (the long part of a large book)."""
     r = resolve_spots(book, chain, ai, **ai_kw)
     r["words"] = resolve_words(book, chain, ai, **ai_kw)
     if chain is None or "heocr" in chain:
         r["quotes"] = quote_marks(book, progress=progress)
         r["heads"] = running_heads(book)
+    from . import heads
+    if heads.answers(book):                     # the person's answers on head twins, for pages read since
+        r["twins"] = heads.apply_answers(book)
     return r
 
 
@@ -892,7 +895,7 @@ def quote_marks(book, sure: float = QUOTE_SURE, write: bool = True, progress=Non
     other settled words. Unclear words still on the person's list, words
     already settled, running heads and page numbers are left alone; the
     running heads are read on the way for running_heads
-    (work/rescan/heads.json). A page is read once (work/rescan/quotes.json).
+    (work/rescan/heads.json), on translated pages too. A page is read once (work/rescan/quotes.json).
     A rule the book's record turned off is not used (gold.py).
     Returns {"changed": words, "listed": of them by the book's spelling,
     "offered": words offered, "pages": pages read, "lines": n} (and
@@ -915,9 +918,9 @@ def quote_marks(book, sure: float = QUOTE_SURE, write: bool = True, progress=Non
     for lp in sorted((book.work / "layout").glob("*.json")):
         key = lp.stem
         stamp = jobs._page_stamp(book, key)
-        if (book.work / "translations" / f"{key}.json").exists():
-            continue
-        body = not (write and done.get(key) == stamp and stamp)
+        # a page already translated: only its running heads are read (running_heads mends them in place)
+        body = not (book.work / "translations" / f"{key}.json").exists() \
+            and not (write and done.get(key) == stamp and stamp)
         head = not (isinstance(heads.get(key), dict) and heads[key].get("stamp") == stamp and stamp)
         if body or head:
             todo.append((lp, key, stamp, body))
@@ -1048,8 +1051,11 @@ def running_heads(book, write: bool = True) -> dict:
 
     Noted in history.jsonl as "auto: second reader", rule "heads": put back
     after a re-read, checked with the other settled spots, turned off by
-    the book's record like any rule. Pages already translated are left
-    alone. Returns {"changed": heads, "heads": heads looked at} (and
+    the book's record like any rule. A page already translated keeps its
+    translation: only the head's box changes, and its translation is taken
+    from the same head translated elsewhere in the book where there is one
+    (heads.mend; no model is asked). Returns {"changed": heads, "heads":
+    heads looked at, and "translated": of them on translated pages, if any} (and
     "found": [{"key", "seg", "ocr", "new"}] when write is False)."""
     from . import gold, jobs
     out = {"changed": 0, "heads": 0}
@@ -1080,7 +1086,7 @@ def running_heads(book, write: bool = True) -> dict:
             if r and r[1] == text and r[2]:
                 for w in _head_words(r[2]):
                     sec_pages.setdefault(w, set()).add(key)
-                if not sg.get("fixed_by") and not (book.work / "translations" / f"{key}.json").exists():
+                if not sg.get("fixed_by"):
                     rows.append((key, sg["id"], text, r[2]))
     if not rows:
         return out
@@ -1095,6 +1101,7 @@ def running_heads(book, write: bool = True) -> dict:
     good = lambda w: pages(w) >= least  # noqa: E731
     vocab = [w for w in set(ocr_pages) | set(sec_pages) if good(w)]
     found = []
+    donors = None
     for key, seg, text, reading in rows:
         out["heads"] += 1
         o, t = _head_words(text), _head_words(reading)
@@ -1109,12 +1116,17 @@ def running_heads(book, write: bool = True) -> dict:
                 continue
         found.append({"key": key, "seg": seg, "ocr": text, "new": reading})
         if write:
+            from . import heads
+            if donors is None:
+                donors = heads.translated_heads(book.work)
             try:
-                jobs.set_spot_text(book, key, seg, reading, "auto: second reader",
-                                   extra={"rule": "heads", "readings": [["heocr", reading]]})
-            except (KeyError, OSError, ValueError):
+                what = heads.mend(book, key, seg, reading, "auto: second reader", donors,
+                                  extra={"rule": "heads", "readings": [["heocr", reading]]})
+            except (KeyError, OSError, ValueError, StopIteration):
                 found.pop()
                 continue
+            if what != "mended":
+                out["translated"] = out.get("translated", 0) + 1
         out["changed"] += 1
     if write and out["changed"]:
         print(f"running heads: {out['changed']} of {out['heads']} mended from the second reader", flush=True)

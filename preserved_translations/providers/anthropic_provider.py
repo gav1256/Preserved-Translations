@@ -3,7 +3,26 @@
 Text only: the program sends the OCR text it extracted, never page images."""
 from __future__ import annotations
 
+import threading
+
 import anthropic
+
+# Tokens of every request of this process, per model (for the eval tool's cost
+# line; nothing reads it while translating a book).
+USAGE: dict[str, dict[str, int]] = {}
+_USAGE_LOCK = threading.Lock()
+
+
+def _count(model: str, usage) -> None:
+    if usage is None:
+        return
+    with _USAGE_LOCK:
+        u = USAGE.setdefault(model, {"requests": 0, "input": 0, "cache_write": 0, "cache_read": 0, "output": 0})
+        u["requests"] += 1
+        u["input"] += getattr(usage, "input_tokens", 0) or 0
+        u["cache_write"] += getattr(usage, "cache_creation_input_tokens", 0) or 0
+        u["cache_read"] += getattr(usage, "cache_read_input_tokens", 0) or 0
+        u["output"] += getattr(usage, "output_tokens", 0) or 0
 
 
 class AnthropicProvider:
@@ -26,6 +45,7 @@ class AnthropicProvider:
             messages=[{"role": "user", "content": user}],
         ) as stream:
             msg = stream.get_final_message()
+        _count(self.model, getattr(msg, "usage", None))
         if msg.stop_reason == "refusal":
             raise RuntimeError(f"translation declined: {msg.stop_details}")
         if msg.stop_reason == "max_tokens":

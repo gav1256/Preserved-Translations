@@ -333,7 +333,7 @@ def test_window_offers_the_same_fix_for_words_read_alike(tmp_path, package, monk
     import pytest
     pytest.importorskip("PySide6")
     try:
-        from PySide6.QtWidgets import QApplication, QInputDialog
+        from PySide6.QtWidgets import QApplication
     except ImportError as e:  # no GL libraries on this machine
         pytest.skip(str(e))
     from preserved_translations import spots
@@ -356,13 +356,13 @@ def test_window_offers_the_same_fix_for_words_read_alike(tmp_path, package, monk
         row = [r["action"] for r in w._rows].index("word")
         assert "Other readers suggest: “the”" in w.rescan_table.item(row, 3).text()
         w.rescan_table.selectRow(row)
-        assert not w.b_ai.isHidden() and w.b_word_use.text() == "Use “the”" and not w.b_word_use.isHidden()
-        asked = []
-        items = []
-        monkeypatch.setattr(QInputDialog, "getItem", lambda *a, **k: (items.append(a[3]) or "the", True))
-        monkeypatch.setattr(A.Main, "_ask_same", lambda self, e, text, n: asked.append((text, n)) or True)
-        w.spot_type()
-        assert items == [["tbe", "the"]] and asked == [("the", 2)]
+        # the three places are one row: looked at together, the reader's word already in the answer
+        assert not w.b_ai.isHidden() and w.b_group.text() == "Look at the 3 places…" and w.b_word_use.isHidden()
+        from preserved_translations.desktop.ask_dialogs import WordGroupDialog
+        dlg = WordGroupDialog(w.book(), w._rows[row], w, suggestion="the")
+        assert dlg.text.text() == "the" and dlg.b_fix.isEnabled() and dlg.b_fix.text() == "Put “the” in the 3 ticked"
+        dlg.b_fix.click()
+        w.group_ask(ask=lambda r: dlg.answer)
         assert not [r for r in w._rows if r["action"] == "word"]
         for sid in ("s1", "s4", "s5"):
             assert _seg(b, sid)["text"] == LINE

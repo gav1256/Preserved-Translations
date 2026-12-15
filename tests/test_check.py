@@ -250,3 +250,40 @@ def test_real_words_are_not_garbled():
     assert garbled_words('the word אמון (amon) and "bereishit" בראשית, R. יוחנן-like') == []
     # a word the book writes elsewhere is a word, whatever it looks like
     assert garbled_words("andwith", vocabulary(["andwith"])) == []
+
+
+def test_an_asterisk_on_a_bracketed_reading_is_not_a_note_marker():
+    # Avot DeRabbi Natan 1: "*(משום)" is an editor's sign; the model leaves the asterisk out, and that is fine
+    he = HE + " דברי רבי יוסי הגלילי *(משום) רבי עקיבא אומר (שם) ויכסהו הענן"
+    en = EN + " These are the words of Rabbi Yosei HaGelili. (In the name of) Rabbi Akiva says (ibid.): the cloud covered it."
+    assert check(he, en) == []
+    # an asterisk that stands by a word is still a marker
+    assert any("note markers" in w for w in check(HE + " דבר* אחר", EN + " Another thing."))
+
+
+def test_a_word_with_letters_of_another_alphabet_is_garbled():
+    from preserved_translations.check import garbled_words
+    # Ibn Ezra on Genesis 1:1 (round 10): the transliteration slid into Cyrillic
+    why = garbled_words("as in the verse (*u-verета*), and you shall cut it down")
+    assert len(why) == 1 and "another alphabet" in why[0] and "u-verета" in why[0]
+    assert any("another alphabet" in w for w in check(HE, EN + " He said lοgos."))      # a Greek omicron
+    # a whole word of Greek or Russian, accents, and Latin with a hyphen are left alone
+    assert garbled_words("The Greek λόγος, the α-helix, a naïve café, "
+                         "Русский word.") == []
+
+
+def test_prompt_rules_of_round_10():
+    """The sentences the round 10 score rests on are in the instructions of
+    the general type (and so in every request), with no text of an eval
+    passage as their example."""
+    from preserved_translations import prompt
+    s = " ".join(prompt.system("Hebrew", "English").split())
+    assert '[plain sense: "..."]' in s and "usual sense" not in s
+    assert "write the name or the role in place of the pronoun" in s
+    assert "inside a quoted verse as little as anywhere else" in s
+    assert "gloss in round brackets the first time" in s and "is translated, not transliterated" in s
+    assert "with no gloss rather than a guess" in s
+    for leaked in ("kafa", "wedding", "the son asks"):
+        assert leaked not in s
+    # into Hebrew the English rule 10 is not sent
+    assert "gloss in round brackets" not in prompt.system("English", "Hebrew")

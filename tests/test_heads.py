@@ -1,0 +1,344 @@
+"""Head twins (heads.py): a running head read two ways, one letter apart,
+on many pages is asked about once and mended on every page; translated
+pages keep their translation and get the head's from the same head
+elsewhere. Unclear words grouped by word (jobs.word_rows, fix_group)."""
+import json
+
+import pytest
+from PIL import Image
+
+from preserved_translations import gold, heads, jobs
+from preserved_translations.library import Library
+
+from .test_words import _book_with_words, _seg
+
+GOOD, BAD = "שער יסודות השמחה", "שעד יסודות השמחה"
+
+
+def _book(tmp_path, texts, translated=(), pictures=()):
+    """One page per head text (None: a page without a head); the pages
+    in TRANSLATED get a translation, those in PICTURES a page picture."""
+    lib = Library(tmp_path / "lib")
+    root = lib.root / "heads"
+    for d in ("layout", "rescan", "translations", "pages", "out"):
+        (root / "work" / d).mkdir(parents=True)
+    (root / "book.json").write_text(json.dumps({"title": "Heads", "language": "he"}), encoding="utf-8")
+    for n, text in enumerate(texts, 1):
+        key = f"p{n:03d}"
+        segs = [{"id": "s2", "kind": "text", "role": "", "bbox": [100, 100, 900, 140], "text": "גוף הדף",
+                 "lines": [{"bbox": [100, 100, 900, 140], "text": "גוף הדף"}]}]
+        if text is not None:
+            segs.insert(0, {"id": "s1", "kind": "text", "role": "head", "bbox": [100, 20, 600, 50], "text": text,
+                            "lines": [{"bbox": [100, 20, 600, 50], "text": text}]})
+        lay = {"image": f"{key}.png", "segments": segs, "streams": [{"id": "0:0"}],
+               "paragraphs": [{"id": f"q{i}", "stream": "0:0", "segs": [sg["id"]], "role": sg["role"]}
+                              for i, sg in enumerate(segs, 1)]}
+        (root / "work" / "layout" / f"{key}.json").write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+        if n in translated:
+            tr = {sg["id"]: f"EN[{sg['text']}]" for sg in segs}
+            (root / "work" / "translations" / f"{key}.json").write_text(json.dumps(tr, ensure_ascii=False),
+                                                                        encoding="utf-8")
+            paras = {p["id"]: tr[p["segs"][0]] for p in lay["paragraphs"]}
+            (root / "work" / "translations" / f"{key}.paras.json").write_text(json.dumps(paras, ensure_ascii=False),
+                                                                              encoding="utf-8")
+            (root / "work" / "out" / f"{key}.jpg").write_bytes(b"picture")
+        if n in pictures:
+            Image.new("RGB", (1000, 400), "white").save(root / "work" / "pages" / f"{key}.png")
+    return lib.get("heads")
+
+
+def _lay(b, key):
+    return json.loads((b.work / "layout" / f"{key}.json").read_text(encoding="utf-8"))
+
+
+def _head(b, key):
+    return _lay(b, key)["segments"][0]["text"]
+
+
+def _tr(b, key, paras=False):
+    return json.loads((b.work / "translations" / f"{key}{'.paras' if paras else ''}.json").read_text(encoding="utf-8"))
+
+
+def _notes(b):
+    return [json.loads(x) for x in (b.work / "rescan" / "history.jsonl").read_text(encoding="utf-8").splitlines()]
+
+
+def test_twins_are_heads_one_letter_apart_mixed_through_the_book(tmp_path):
+    b = _book(tmp_path, [GOOD, BAD, BAD, GOOD, BAD, GOOD, BAD, GOOD, GOOD, BAD])
+    (t,) = heads.twins(b)
+    assert t["words"] == ["שעד", "שער"] and t["pages"] == {"שעד": 5, "שער": 5} and t["id"] == "שעד|שער"
+    assert t["keys"]["שער"][:2] == ["p001", "p004"] and t["show"]["שעד"][0][:2] == ["p002", "s1"]
+    rows = [r for r in jobs.table_rows(b) if r["action"] == "twin"]
+    assert len(rows) == 1 and "“שעד”\u200e on 5 pages" in rows[0]["text"] and "One answer" in rows[0]["text"]
+    page, image, reason = jobs.row_cells(rows[0])
+    assert (page, image) == ("10 pages", "running head") and "“שער”\u200e (5)" in reason
+    assert jobs.item_id(rows[0]) == "twin:שעד|שער"
+    assert jobs.book_overview(b)["head_twins"] == 1
+    assert jobs.place_on_row(b, rows[0], [tmp_path / "x.png"])["ok"] is False      # the row takes no photo
+    # counted once per state of the layouts: the second call reads no layout
+    kept = json.loads(heads.cache_path(b.work).read_text(encoding="utf-8"))
+    assert kept["twins"] == heads.twins(b)
+
+
+def test_two_real_heads_are_not_twins(tmp_path):
+    # one chapter after the other: the head changes once, not back and forth
+    assert heads.twins(_book(tmp_path / "a", ["פרק שביעי"] * 6 + ["פרק שביתי"] * 6)) == []
+    # words of two letters are numbers as often as words
+    assert heads.twins(_book(tmp_path / "b", ["פרק יא", "פרק יב"] * 6)) == []
+    # a misreading on a page or two is the second reader's matter, not a question
+    assert heads.twins(_book(tmp_path / "c", [GOOD] * 9 + [BAD] + [GOOD] * 4 + [BAD])) == []
+    # one letter apart but never beside the same word: different heads
+    assert heads.twins(_book(tmp_path / "d", ["שער השמחה", "ספר שעד כאן"] * 6)) == []
+    # a book not in Hebrew letters is not looked at
+    en = _book(tmp_path / "e", [GOOD, BAD] * 6)
+    en.save_info(language="en")
+    assert heads.twins(Library(tmp_path / "e" / "lib").get("heads")) == []
+
+
+def test_one_answer_mends_every_page(tmp_path):
+    b = _book(tmp_path, [GOOD, BAD, BAD, GOOD, BAD, GOOD, BAD, GOOD, None, BAD + " פניני"])
+    (t,) = heads.twins(b)
+    with pytest.raises(ValueError):
+        heads.answer(b, t, "שלום")
+    r = heads.answer(b, t, "שער")
+    assert (r["mended"], r["translated"], r["kept"]) == (5, 0, 0)
+    assert r["pages"] == ["p002", "p003", "p005", "p007", "p010"]
+    assert [_head(b, f"p{n:03d}") for n in (2, 3, 5, 7)] == [GOOD] * 4 and _head(b, "p010") == GOOD + " פניני"
+    notes = _notes(b)
+    assert len(notes) == 5 and {(n["how"], n["rule"], n["old"]) for n in notes[:4]} == {
+        ("typed, as on p001", "head-twin", BAD)}
+    # the copy of one answer is no entry of the readers' record, and nothing to check by sample
+    assert gold.entries(b.work) == [] and gold.settled(b) == []
+    b = Library(b.root.parent).get("heads")
+    assert b.info["head_twins"] == {"שעד|שער": "שער"} and heads.twins(b) == []
+    assert "5 pages" in heads.said(r, "שער")
+    # read again, the page gets its head back (the fix is in the history)
+    lay = _lay(b, "p002")
+    lay["segments"][0].update(text=BAD)
+    lay["segments"][0].pop("fixed_by")
+    (b.work / "layout" / "p002.json").write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    Image.new("RGB", (10, 10)).save(b.work / "pages" / "p002.png")          # restore wants the page's photo known
+    assert heads.apply_answers(b)["pages"] == ["p002"] and _head(b, "p002") == GOOD
+    assert heads.apply_answers(b)["pages"] == []
+
+
+def test_both_are_printed_changes_nothing_and_is_not_asked_again(tmp_path):
+    b = _book(tmp_path, [GOOD, BAD] * 5)
+    (t,) = heads.twins(b)
+    r = heads.answer(b, t, "")
+    assert r["pages"] == [] and _head(b, "p002") == BAD and "Not asked again" in heads.said(r, "")
+    b = Library(b.root.parent).get("heads")
+    assert heads.twins(b) == [] and heads.apply_answers(b)["pages"] == []
+    assert not (b.work / "rescan" / "history.jsonl").exists()
+
+
+def test_a_family_of_readings_is_one_question(tmp_path):
+    b = _book(tmp_path, ["פניני שמחה", "פניני שטחה", "פניני שמחה", "פניני שמהה", "פניני שטחה", "פניני שמחה",
+                         "פניני שמהה", "פניני שמחה", "פניני שטחה", "פניני שמהה", "פניני שמחה", "פניני שכוחה"])
+    (t,) = heads.twins(b)
+    assert t["words"] == ["שמחה", "שטחה", "שמהה"] and t["suggest"] in t["words"]
+    r = heads.answer(b, t, "שמחה")
+    assert r["mended"] == 6 and [_head(b, f"p{n:03d}") for n in range(1, 12)] == ["פניני שמחה"] * 11
+    assert _head(b, "p012") == "פניני שכוחה"                # not one letter apart: left to the second reader
+
+
+def test_translated_pages_keep_their_translation(tmp_path):
+    #            1     2    3    4     5    6     7    8     9    10
+    b = _book(tmp_path, [GOOD, BAD, BAD, GOOD, BAD, GOOD, BAD, GOOD, BAD, BAD + " פניני"],
+              translated=(1, 2, 4, 10))
+    (t,) = heads.twins(b)
+    r = heads.answer(b, t, "שער")
+    assert (r["mended"], r["translated"], r["kept"]) == (4, 1, 1)
+    # page 2: the head's translation comes from the same head translated on pages 1 and 4; the body's stays
+    assert _tr(b, "p002") == {"s1": f"EN[{GOOD}]", "s2": "EN[גוף הדף]"}
+    assert _tr(b, "p002", paras=True) == {"q1": f"EN[{GOOD}]", "q2": "EN[גוף הדף]"}
+    assert not (b.work / "out" / "p002.jpg").exists()                  # its picture is made again
+    assert _head(b, "p002") == GOOD and _lay(b, "p002")["segments"][0]["fixed_by"] == "typed, as on p001"
+    # page 10: no page has this very head translated: the translation and the picture stay as they were
+    assert _head(b, "p010") == GOOD + " פניני"
+    assert _tr(b, "p010")["s1"] == f"EN[{BAD} פניני]" and (b.work / "out" / "p010.jpg").read_bytes() == b"picture"
+    said = heads.said(r, "שער")
+    assert "1 translated page got" in said and "1 translated page keep" in said
+    # a head the person typed themselves is left as typed
+    b2 = _book(tmp_path / "two", [GOOD, BAD] * 5)
+    jobs.set_spot_text(b2, "p002", "s1", "שעד כאן", "typed")
+    b2 = Library(b2.root.parent).get("heads")
+    (t2,) = heads.twins(b2)
+    assert heads.answer(b2, t2, "שער")["mended"] == 4 and _head(b2, "p002") == "שעד כאן"
+
+
+def test_quote_marks_round_a_twin_stay(tmp_path):
+    assert heads._swap('שעד "דבר בעתו"', {"שעד": "שער"}) == 'שער "דבר בעתו"'
+    assert heads._swap('"שעד" (שעד)', {"שעד": "שער"}) == '"שער" (שער)'
+    assert heads._swap("שער יסודות", {"שעד": "שער"}) is None
+
+
+def test_picture_is_cut_from_a_page_that_has_its_photo(tmp_path):
+    b = _book(tmp_path, [GOOD, BAD] * 5, pictures=(8, 9))
+    (t,) = heads.twins(b)
+    im = heads.picture(b, t, "שעד")                  # p002 is first in "show" but has no photo: p008 has
+    assert im is not None and im.height == 30 + 2 * 18 and im.width == 500 + 2 * 18
+    assert heads.picture(b, t, "שער") is not None    # p009
+    b2 = _book(tmp_path / "two", [GOOD, BAD] * 5)
+    assert heads.picture(b2, heads.twins(b2)[0], "שער") is None
+
+
+def test_second_look_applies_the_answers_to_pages_read_since(tmp_path, monkeypatch):
+    from preserved_translations import spots
+    b = _book(tmp_path, [GOOD, BAD] * 5)
+    heads.answer(b, heads.twins(b)[0], "שער")
+    b = Library(b.root.parent).get("heads")
+    lay = _lay(b, "p001")
+    lay["segments"][0]["text"] = BAD
+    (b.work / "layout" / "p011.json").write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    for name in ("resolve_spots", "resolve_words"):
+        monkeypatch.setattr(spots, name, lambda *a, **k: {})
+    r = spots.resolve(b, chain=[])
+    assert r["twins"]["pages"] == ["p011"] and _head(b, "p011") == GOOD
+
+
+# --- the window ----------------------------------------------------------------------
+def _window(tmp_path, monkeypatch, lib):
+    pytest.importorskip("PySide6")
+    try:
+        from PySide6.QtWidgets import QApplication
+    except ImportError as e:  # no GL libraries on this machine
+        pytest.skip(str(e))
+    from preserved_translations.desktop import app as A, settings as S
+    qapp = QApplication.instance() or QApplication([])
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (conf / "settings.json").write_text(json.dumps({"library": str(lib.root), "backend": "openai"}), encoding="utf-8")
+    monkeypatch.setattr(S, "config_dir", lambda: conf)
+    monkeypatch.setattr(S.Settings, "api_key", staticmethod(lambda name: ""))
+    w = A.Main()
+    w.list.setCurrentRow(0)
+    return w, qapp
+
+
+def test_window_asks_once_and_mends(tmp_path, monkeypatch):
+    b = _book(tmp_path, [GOOD, BAD] * 5, pictures=(1, 2))
+    lib = Library(b.root.parent)
+    monkeypatch.setattr(jobs, "rescan_report", lambda book: {"rescan": [], "unclear_words": []})
+    w, qapp = _window(tmp_path, monkeypatch, lib)
+    try:
+        assert "Running head read two ways (1)" in w.rescan_lbl.text()
+        row = next(i for i, r in enumerate(w._rows) if r["action"] == "twin")
+        w.rescan_table.selectRow(row)
+        assert not w.b_twin.isHidden() and w.b_skip.isHidden() and w.b_replace.isHidden() and w.b_type.isHidden()
+        assert not w.crop.isHidden()                                # a head cut from the page
+        from preserved_translations.desktop.ask_dialogs import HeadTwinDialog
+        dlg = HeadTwinDialog(w.book(), w._rows[row]["twin"], w)
+        assert dlg.pictures == 2 and set(dlg.buttons) == {"שעד", "שער"} and dlg.b_both.text() == "Both are printed"
+        dlg.buttons["שער"].click()
+        assert dlg.printed == "שער"
+        w.twin_ask(ask=lambda t: None)                              # closed without an answer: nothing happens
+        assert _head(b, "p002") == BAD
+        w.twin_ask(ask=lambda t: "שער")
+        assert [_head(b, f"p{n:03d}") for n in (2, 4, 6, 8, 10)] == [GOOD] * 5
+        assert "5 pages" in w.log.toPlainText()
+        assert not [r for r in w._rows if r["action"] == "twin"]
+    finally:
+        w.close()
+        qapp.processEvents()
+
+
+# --- unclear words grouped by word -----------------------------------------------------
+BAD_WORDS = ((1, 0, "Tbe", 5), (2, 0, "(Tbe,", 9), (3, 2, "enlered", 10), (4, 0, "Tbe", 14), (6, 3, "frorn", 12))
+
+
+def test_words_read_the_same_are_one_row(tmp_path, package):
+    b = _book_with_words(tmp_path, package, bad=BAD_WORDS)
+    jobs.check_pages(b, quiet=True)
+    assert jobs.word_count(b) == 5
+    rows = jobs.word_rows(b)
+    assert [(r["ocr"], len(r.get("group") or [])) for r in rows] == [("Tbe", 3), ("enlered", 0), ("frorn", 0)]
+    g = rows[0]
+    assert g["core"] == "Tbe" and g["group"][1]["ocr"] == "(Tbe,"        # a bracket or comma does not part them
+    assert jobs.word_edges("(Tbe,") == ("(", "Tbe", ",") and jobs.word_edges("--") == ("", "--", "")
+    assert [e["seg"] for e in g["group"]] == ["s1", "s2", "s4"] and g["seg"] == "s1"       # the least sure first
+    page, image, reason = jobs.row_cells(g)
+    assert page == "3 places" and "in 3 places" in reason and "“Tbe”" in reason and "one answer" in reason
+    assert jobs.table_rows(b)[-3:] == rows
+    # the rows shown are the least sure; a group counts by its least sure place
+    assert [r["ocr"] for r in jobs.word_rows(b, limit=2)] == ["Tbe", "enlered"]
+    # one answer for the places the person ticked: each is their own answer
+    assert jobs.fix_group(b, g["group"][:2], "The", "typed") == 2
+    assert _seg(b, "s1")["text"].startswith("The ") and _seg(b, "s2")["text"].startswith("(The, ")
+    assert _seg(b, "s4")["text"].startswith("Tbe ")
+    assert sorted((e["truth"], e["ocr"]) for e in gold.entries(b.work)) == [("(The,", "(Tbe,"), ("The", "Tbe")]
+    assert sorted((r["ocr"], len(r.get("group") or [])) for r in jobs.word_rows(b)) == [
+        ("Tbe", 0), ("enlered", 0), ("frorn", 0)]
+    assert jobs.fix_group(b, [], "x") == 0 and jobs.fix_group(b, g["group"][2:], " ") == 0
+
+
+def test_group_right_as_read_keeps_the_translation(tmp_path, package):
+    b = _book_with_words(tmp_path, package, bad=BAD_WORDS)
+    jobs.check_pages(b, quiet=True)
+    g = jobs.word_rows(b)[0]
+    assert jobs.fix_group(b, g["group"], "", "right as read") == 3
+    assert _seg(b, "s2")["text"].startswith("(Tbe, ")
+    assert (b.work / "translations" / "p001.json").exists()
+    assert [r["ocr"] for r in jobs.word_rows(b)] == ["enlered", "frorn"]
+
+
+def test_window_answers_a_group_together(tmp_path, package, monkeypatch):
+    b = _book_with_words(tmp_path, package, bad=BAD_WORDS)
+    jobs.check_pages(b, quiet=True)
+    lib = Library(b.root.parent)
+    w, qapp = _window(tmp_path, monkeypatch, lib)
+    try:
+        assert "is one row (1 such)" in w.rescan_lbl.text() and "Unclear words (5)" in w.rescan_lbl.text()
+        row = next(i for i, r in enumerate(w._rows) if r.get("group"))
+        w.rescan_table.selectRow(row)
+        assert not w.b_group.isHidden() and w.b_group.text() == "Look at the 3 places…"
+        assert w.b_word_ok.isHidden() and w.b_type.isHidden() and not w.crop.isHidden()
+        from preserved_translations.desktop.ask_dialogs import WordGroupDialog
+        dlg = WordGroupDialog(w.book(), w._rows[row], w)
+        assert len(dlg.ticks) == 3 and not dlg.b_fix.isEnabled()          # nothing typed yet: only "is right"
+        assert dlg.b_right.text() == "“Tbe” is right in the 3 ticked"
+        dlg.text.setText("The")
+        dlg.ticks[2].setChecked(False)
+        assert dlg.b_fix.isEnabled() and dlg.b_fix.text() == "Put “The” in the 2 ticked"
+        dlg.b_fix.click()
+        text, how, entries = dlg.answer
+        assert (text, how, [e["seg"] for e in entries]) == ("The", "typed", ["s1", "s2"])
+        w.group_ask(ask=lambda r: None)
+        assert _seg(b, "s1")["text"].startswith("Tbe ")
+        w.group_ask(ask=lambda r: dlg.answer)
+        assert _seg(b, "s1")["text"].startswith("The ") and _seg(b, "s2")["text"].startswith("(The, ")
+        assert _seg(b, "s4")["text"].startswith("Tbe ") and "in 2 places" in w.log.toPlainText()
+        assert not [r for r in w._rows if r.get("group")]                 # the one left is a single word again
+        # a single word's row works as before
+        row = next(i for i, r in enumerate(w._rows) if r["action"] == "word")
+        w.rescan_table.selectRow(row)
+        assert w.b_group.isHidden() and not w.b_word_ok.isHidden()
+    finally:
+        w.close()
+        qapp.processEvents()
+
+
+def test_offered_quote_marks_are_grouped_too(tmp_path, package):
+    """Words this book writes with a quote mark, standing without one in
+    several places (spots.quote_marks offers them): one row, one answer."""
+    from sefer_ocr import layout as L
+    from preserved_translations import spots
+    b = _book_with_words(tmp_path, package, bad=((1, 0, "pg", 93), (2, 0, "(pg,", 93), (4, 0, "pg", 93)))
+    jobs.check_pages(b, quiet=True)
+    assert jobs.unclear_words(b) == []
+    rows = []
+    for sid, ocr in (("s1", "pg"), ("s2", "(pg,"), ("s4", "pg")):
+        ln = _seg(b, sid)["lines"][0]
+        pre, _, post = jobs.word_edges(ocr)
+        rows.append({"action": "word", "where": {"key": "p001", "image": "p001.png"}, "seg": sid, "line": 0, "word": 0,
+                     "ocr": ocr, "bbox": L.word_box(ln, L.line_words(ln)[0]), "line_bbox": ln["bbox"],
+                     "offer": f"{pre}pg'{post}"})
+    spots.offers_path(b.work).parent.mkdir(parents=True, exist_ok=True)
+    spots.offers_path(b.work).write_text(json.dumps({"p001": {"stamp": jobs._page_stamp(b, "p001"), "rows": rows}}),
+                                         encoding="utf-8")
+    (g,) = jobs.word_rows(b)
+    assert len(g["group"]) == 3 and (g["core"], g["core_offer"]) == ("pg", "pg'")
+    assert "this book writes “pg'”" in jobs.row_cells(g)[2]
+    assert jobs.fix_group(b, g["group"], "pg'", "typed") == 3
+    assert [_seg(b, s)["text"].split()[0] for s in ("s1", "s2", "s4")] == ["pg'", "(pg',", "pg'"]
+    assert jobs.word_rows(b) == [] and spots.quote_offers(b) == []

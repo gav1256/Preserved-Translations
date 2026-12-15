@@ -866,6 +866,12 @@ class Main(BookMenu, QMainWindow):
         self.b_word_ok.setToolTip("The word is printed as OCR read it. It is taken off the list.")
         self.b_word_use = QPushButton()
         self.b_word_use.setToolTip("Another reader read the boxed word this way. Use it if that is what is printed.")
+        self.b_twin = QPushButton("Which is printed?…")
+        self.b_twin.setToolTip("The running head was read two ways, one letter apart, on many pages. "
+                               "See both in print and answer once: every page is mended.")
+        self.b_group = QPushButton()
+        self.b_group.setToolTip("OCR read this word the same way in several places. See them together and give "
+                                "one answer; untick any place that differs.")
         self.crop = QLabel()
         self.crop.setAlignment(Qt.AlignCenter)
         self.crop.hide()
@@ -873,7 +879,8 @@ class Main(BookMenu, QMainWindow):
                       (self.b_move, self.rescan_move), (self.b_remove, self.rescan_remove), (self.b_skip, self.rescan_skip)):
             b.clicked.connect(fn)
             rrow.addWidget(b)
-        for b, fn in ((self.b_word_use, self.word_use), (self.b_type, self.spot_type), (self.b_word_ok, self.word_ok),
+        for b, fn in ((self.b_twin, self.twin_ask), (self.b_group, self.group_ask),
+                      (self.b_word_use, self.word_use), (self.b_type, self.spot_type), (self.b_word_ok, self.word_ok),
                       (self.b_close, self.spot_photo), (self.b_ai, self.spot_ai)):
             b.clicked.connect(fn)
             rrow.insertWidget(rrow.count() - 1, b)
@@ -1205,7 +1212,8 @@ class Main(BookMenu, QMainWindow):
         self.rescan_table.setRowCount(0)
         self._rows = rows
         words = [r for r in rows if r["action"] == "word"]
-        todo = [r for r in rows if not r.get("done") and r["action"] != "word"]
+        twins = [r for r in rows if r["action"] == "twin"]
+        todo = [r for r in rows if not r.get("done") and r["action"] not in ("word", "twin")]
         if not rows:
             self.rescan_box.hide()
             return
@@ -1214,17 +1222,25 @@ class Main(BookMenu, QMainWindow):
         notes = [r["text"] for r in rep.get("rescan", []) if r["action"] in ("order",)]
         n_words = jobs.word_count(b, rep) if words else 0
         head = (f"pages to rescan ({len(todo)}). Photograph these again and drop the photos here; the rest "
-                "of the book is kept." if todo or not words else "no pages to rescan.")
+                "of the book is kept." if todo or not (words or twins) else "no pages to rescan.")
+        if twins:
+            head += (f" Running head read two ways ({len(twins)}): one answer mends every page."
+                     if len(twins) == 1 else
+                     f" Running heads read two ways ({len(twins)}): one answer each mends every page.")
         if words:
+            shown = sum(len(r.get("group") or [r]) for r in words)
+            grouped = sum(1 for r in words if r.get("group"))
             head += (f" Unclear words ({n_words}): single words OCR was not sure of. Look at each one, type it "
                      "as printed or say it is right."
-                     + (f" The {len(words)} least sure are shown." if n_words > len(words) else ""))
+                     + (f" A word read the same in several places is one row ({grouped} such): one answer for all."
+                        if grouped else "")
+                     + (f" The {shown} least sure are shown." if n_words > shown else ""))
         from .. import gold
         record = gold.report(b, quick=True)["lines"][:1] if words else []      # the rest: Book → Readers' record
         self.rescan_lbl.setText(f"<b>{b.title}</b>: {head}{nums}"
                                 + ("<br>" + "<br>".join(notes + record) if notes or record else ""))
         icons = {"add": "➕", "retake": "📷", "move": "↕", "remove": "✂", "unclear": "✎", "word": "✎", "check": "🔍",
-                 "number": "#", "order": "⇄", "done": "✓"}
+                 "number": "#", "order": "⇄", "done": "✓", "twin": "≈"}
         self.rescan_table.setRowCount(len(rows))
         from .. import spots
         for i, e in enumerate(rows):
@@ -1253,15 +1269,23 @@ class Main(BookMenu, QMainWindow):
         self.b_move.setEnabled(not busy and act == "move")
         self.b_add.setEnabled(not busy and act == "add")
         self.b_remove.setEnabled(not busy and act == "remove")
-        self.b_skip.setEnabled(not busy and bool(e) and not e.get("done") and act not in ("order", "number"))
+        self.b_skip.setEnabled(not busy and bool(e) and not e.get("done") and act not in ("order", "number", "twin"))
         self.b_number.setVisible(act == "number")
         self.b_number.setEnabled(not busy)
         spot = act == "unclear"
-        word = act == "word"
+        twin = act == "twin"
+        group = act == "word" and bool(e.get("group"))
+        word = act == "word" and not group
+        self.b_twin.setVisible(twin)
+        self.b_twin.setEnabled(not busy)
+        self.b_group.setVisible(group)
+        self.b_group.setEnabled(not busy)
+        if group:
+            self.b_group.setText(f"Look at the {len(e['group'])} places…")
         for w in (self.b_type, self.b_close, self.b_ai):
             w.setVisible(spot)
             w.setEnabled(not busy)
-        self.b_ai.setVisible(spot or word)
+        self.b_ai.setVisible(spot or word or group)
         sugg = []
         if word and self.book():
             from .. import spots
@@ -1274,13 +1298,21 @@ class Main(BookMenu, QMainWindow):
         self.b_type.setText("Type the word…" if word else "Type the text…")
         self.b_word_ok.setVisible(word)
         self.b_word_ok.setEnabled(not busy)
-        self.b_skip.setVisible(not word)
+        self.b_skip.setVisible(not word and not group and not twin)
         for w in (self.b_replace, self.b_add, self.b_move, self.b_remove):
-            w.setVisible(not spot and not word)
+            w.setVisible(not spot and not word and not group and not twin)
         self.crop.hide()
         b = self.book()
         pic = None
-        if word and b:
+        if twin and b:
+            from .. import heads
+            from .ask_dialogs import pixmap
+            pm = pixmap(heads.picture(b, e["twin"], e["twin"]["words"][0]), 900, 44)
+            if pm is not None:
+                self.crop.setPixmap(pm)
+                self.crop.show()
+            return
+        if (word or group) and b:
             im = jobs.word_picture(b, e)
             if im is not None:
                 import io
@@ -1523,6 +1555,51 @@ class Main(BookMenu, QMainWindow):
         if ok and text.strip():
             self._word_fix(e, text)
 
+    def twin_ask(self, *_, ask=None):
+        """A running head read two ways: both shown from the print, one
+        answer for the whole book. ask(twin) stands in for the window (tests)."""
+        from .. import heads
+        e, b = self._entry(), self.book()
+        if not e or e["action"] != "twin" or not b:
+            return
+        if ask is not None:
+            printed = ask(e["twin"])
+        else:
+            from .ask_dialogs import HeadTwinDialog
+            dlg = HeadTwinDialog(b, e["twin"], self)
+            printed = dlg.printed if dlg.exec() else None
+        if printed is None:
+            return
+        r = heads.answer(b, e["twin"], printed)
+        b = self.book()                              # the answer is in book.json now
+        self.say(heads.said(r, printed))
+        self.show_rescan(b)
+
+    def group_ask(self, *_, ask=None):
+        """An unclear word read the same in several places: all shown
+        together, one answer for the ticked ones. ask(row) stands in for
+        the window (tests): (text, how, entries) or None."""
+        from .. import spots
+        e, b = self._entry(), self.book()
+        if not e or not e.get("group") or not b:
+            return
+        if ask is not None:
+            got = ask(e)
+        else:
+            from .ask_dialogs import WordGroupDialog
+            sugg = spots.word_suggestions(b, e)
+            dlg = WordGroupDialog(b, e, self, suggestion=sugg[0]["text"] if sugg else "")
+            got = dlg.answer if dlg.exec() else None
+        if not got:
+            return
+        text, how, entries = got
+        n = jobs.fix_group(b, entries, text, how)
+        ocr = e.get("core") or e.get("ocr", "")
+        self._word_done(e, bool(n), f"“{ocr}” is right as read in {n} place{'' if n == 1 else 's'}."
+                        if how == "right as read" else
+                        f"Saved “{text}” for “{ocr}” in {n} place{'' if n == 1 else 's'}; "
+                        f"{'that page' if n == 1 else 'those pages'} will be translated again.")
+
     def word_use(self):
         """The first reading another reader gave for the word."""
         from .. import spots
@@ -1605,7 +1682,12 @@ class Main(BookMenu, QMainWindow):
                             "mark stand without one: listed with the unclear words.")
             h = (r.get("heads") or {}).get("changed", 0)
             if h:
-                said.append(f"Running heads: {h} mended from the second reader.")
+                ht = (r.get("heads") or {}).get("translated", 0)
+                said.append(f"Running heads: {h} mended from the second reader"
+                            + (f" ({ht} on translated pages, which keep their translation)." if ht else "."))
+            tw = len((r.get("twins") or {}).get("pages") or [])
+            if tw:
+                said.append(f"Running heads: {tw} more mended by your earlier answer.")
             if said or not then:
                 self.say(" ".join(said) or "No unclear spots or words.")
             self.show_rescan(b)

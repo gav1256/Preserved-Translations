@@ -32,6 +32,9 @@ With --judge: an MQM-style error list from a model with a fixed rubric
 critical 10), as a 0-100 score and as weighted errors per 1000 source words.
 `calibrate` plants known errors (a dropped sentence, a changed number, a
 flipped ruling) into translations and reports how many the judge finds.
+`run --skip N` takes the passages after the first N of each genre (a held-out
+set). Requests made through the Anthropic provider are counted in tokens and
+USD at the end of `run` and `calibrate` (and in CACHE/spend.jsonl).
 """
 from __future__ import annotations
 
@@ -228,8 +231,11 @@ def load_passages(cache: Path, manifest: Path = MANIFEST) -> list[dict]:
     return out
 
 
-def choose(passages: list[dict], per_genre: int | None, genres=None, limit: int | None = None) -> list[dict]:
-    """The first `per_genre` of each genre, spread over that genre's books."""
+def choose(passages: list[dict], per_genre: int | None, genres=None, limit: int | None = None,
+           skip: int = 0) -> list[dict]:
+    """The first `per_genre` of each genre, spread over that genre's books.
+    skip: leave out the first `skip` of each genre in that same order and
+    take the next ones: a held-out set, passages a prompt was not tuned on."""
     by = defaultdict(list)
     for p in passages:
         if not genres or p["genre"] in genres:
@@ -241,11 +247,13 @@ def choose(passages: list[dict], per_genre: int | None, genres=None, limit: int 
             for p in ps:
                 books[p["title"]].append(p)
             pick = []
-            while len(pick) < per_genre and any(books.values()):
+            while len(pick) < skip + per_genre and any(books.values()):
                 for b in list(books):
-                    if books[b] and len(pick) < per_genre:
+                    if books[b] and len(pick) < skip + per_genre:
                         pick.append(books[b].pop(0))
-            ps = pick
+            ps = pick[skip:]
+        elif skip:
+            ps = ps[skip:]
         out += ps
     return out[:limit] if limit else out
 
@@ -328,11 +336,24 @@ def counted_provider(state: dict):
 
     def get(name, **kw):
         return Counter_(real(name, **kw), state)
+    real_check = T.chk.check
+
+    def check(source, translation, *a, **kw):
+        # what the free check found on any answer, the first one too (the one a
+        # second request replaces): kept per passage as "asked_again_for"
+        why = real_check(source, translation, *a, **kw)
+        if why:
+            seen = getattr(_MINE, "why", None)
+            if seen is not None:
+                seen.extend(w for w in why if w not in seen)
+        return why
     T.get_provider = get
+    T.chk.check = check
     try:
         yield
     finally:
         T.get_provider = real
+        T.chk.check = real_check
 
 
 def parse_conventions(pairs) -> dict:
@@ -490,7 +511,7 @@ def translate_passage(passage: dict, a, cache: Path, state: dict) -> dict:
     make_work(work, passage, texts, a.profile, a.src, tgt, conventions_of(a, sty, tgt) if chosen else None,
               marks, lang)
     kw = {"model": a.model} if a.model else {}
-    _MINE.n, t0 = 0, time.time()
+    _MINE.n, _MINE.why, t0 = 0, [], time.time()
     missing = T.translate(work, a.provider, src=a.src, tgt=tgt, style=a.style, glossaries=a.glossary or (),
                           chunk_chars=a.chunk_chars, edit_pass=a.edit_pass, audit_pass=a.audit_pass, **kw)
     paras = read_json(work / "translations" / "page_001.paras.json", {}) or {}
@@ -505,10 +526,12 @@ def translate_passage(passage: dict, a, cache: Path, state: dict) -> dict:
                       sent_text=sent, raw=raw)
         texts = [N.strip(t) for t in sent]
         paras = {k: N.strip(v) for k, v in paras.items()}
+    found, _MINE.why = list(_MINE.why), None
     res = {"ref": passage["ref"], "hash": ph, "source": texts, **({"markers": marked} if marked else {}),
            "translation": [paras.get(f"p{i}", "") for i in range(1, len(texts) + 1)],
            "terms": T.load_glossary(work), "flags": (read_json(work / "audit" / "flags.json", {}) or {}),
-           "missing": missing, "requests": getattr(_MINE, "n", 0), "seconds": round(time.time() - t0, 1)}
+           "missing": missing, "requests": getattr(_MINE, "n", 0), "seconds": round(time.time() - t0, 1),
+           "check_found": found}
     write_json(path, res)
     return res
 
@@ -575,15 +598,17 @@ def gematria(tok: str) -> int | None:
 
 def citations(source: str) -> list[list[int]]:
     """The bracketed source references of a Hebrew text, each as the numbers
-    written in it (chapter, verse, daf): "(שמות כ, ג)" -> [20, 3]. Brackets
-    without a numeral are not references."""
+    written in it (chapter, verse, daf): "(שמות כ, ג)" -> [20, 3], and as
+    Sefaria writes them, "(דברים לב:יז)" -> [32, 17], "(ערובין נד:)" -> [54].
+    Brackets without a numeral are not references."""
     out = []
     for m in _PAREN.finditer(strip_points(source)):
         toks = m.group(1).split()
         if len(toks) < 2 or len(toks) > 7:
             continue
         nums = []
-        for t in toks[1:]:  # the first word is the book's name
+        # the first word is the book's name; "לב:יז" and "ז,א" are two numerals each
+        for t in (x for t in toks[1:] for x in re.split(r"[:,]", t) if x):
             bare = re.sub(r"[\"'״׳.,:;]", "", t)
             marked = bool(re.search(r"[\"'״׳]", t))
             if bare in NOT_NUMBERS and not marked:
@@ -615,17 +640,18 @@ def score_paragraph(source: str, translation: str, tgt: str = "English", convent
     cites = citations(source)
     digits = set(re.findall(r"\d+", tr))
     ref_nums = [n for c in cites for n in c]
+    side = bool(re.search(r"\d[ab]\b", tr))   # "(עירובין כב א)" is Eruvin 22a: the side is a letter in English
     heb = sum(len(m) for m in _HEB_RUN.findall(tr))
     return {"returned": bool(tr), "he_letters": sn, "en_letters": tn,
             "ratio": round(tn / sn, 3) if sn else None,
             "length_ok": not any(w.startswith("much ") or w.startswith("nothing") for w in why),
             "numbers": sum(src_nums.values()), "numbers_kept": sum((src_nums & out_nums).values()),
             "citations": len(cites), "citations_kept": min(len(cites), len(_BRACKETS.findall(tr))),
-            "ref_numbers": len(ref_nums), "ref_numbers_kept": sum(str(n) in digits for n in ref_nums),
+            "ref_numbers": len(ref_nums), "ref_numbers_kept": sum(str(n) in digits or (n in (1, 2) and side) for n in ref_nums),
             "refs_out": len(_EN_REF.findall(tr)), "refs_src": len(_PAREN.findall(strip_points(source))),
             "hebrew_left": heb, "no_hebrew_left": heb < 4, "check": why,
             "lead_hebrew": any("opens in Hebrew" in w for w in why), "slips": slips,
-            "garbled": [w for w in why if w.startswith(("a word written", "two words run"))]}
+            "garbled": [w for w in why if w.startswith(("a word written", "a word with letters", "two words run"))]}
 
 
 def glossary_hits(fixed: list[dict], source: str, translation: str) -> tuple[int, int, list[str]]:
@@ -737,7 +763,8 @@ def score_passage(passage: dict, res: dict, fixed: list[dict], tgt: str = "Engli
            "garbled_words": sum(len(p["garbled"]) for p in paras),
            "chrf": round(chrf(hyp, ref), 2), "chrfpp": round(chrf(hyp, ref, word_order=2), 2),
            "flags": sorted({w.split(":")[0].split("(")[0].strip() for p in paras for w in p["check"]}),
-           "requests": res.get("requests", 0), "seconds": res.get("seconds", 0)}
+           "requests": res.get("requests", 0), "seconds": res.get("seconds", 0),
+           "check_found": res.get("check_found", [])}
     return out
 
 
@@ -840,7 +867,8 @@ def judge_request(passage: dict, source: list[str], translation: list[str], with
 
 
 _WITHDRAWN = re.compile(r"\b(?:no (?:real |actual )?error|not (?:a real |really |an |a )error|not an? (?:real )?(?:error|mistake)"
-                        r"|is acceptable(?: here)?[.;,]? (?:so )?(?:this is )?(?:no|not)|fine overall)\b", re.I)
+                        r"|is acceptable(?: here)?[.;,]? (?:so )?(?:this is )?(?:no|not)|fine overall"
+                        r"|^(?:the )?rendering is (?:correct|acceptable|fine|accurate))\b", re.I)
 
 
 def parse_errors(reply: str) -> list[dict]:
@@ -1018,7 +1046,7 @@ def cmd_run(a) -> int:
     from preserved_translations.styles import packs
     cache = Path(a.cache)
     passages = choose(load_passages(cache, a.manifest), a.per_genre,
-                      set(a.genres.split(",")) if a.genres else None, a.limit)
+                      set(a.genres.split(",")) if a.genres else None, a.limit, getattr(a, "skip", 0) or 0)
     if not passages:
         print("no passages in the cache: run `fetch` first")
         return 2
@@ -1172,6 +1200,50 @@ def cmd_compare(a) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- what the requests cost
+
+# USD per million tokens (input, output), Anthropic's list prices; a cache write costs 1.25 of
+# input, a cache read 0.1. A model not listed is counted in tokens only.
+PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.1, 0.5),
+          "claude-fable-5-2": (8.0, 40.0)}
+
+
+def cost_of(usage: dict) -> dict:
+    """{model: {requests, input, cache_write, cache_read, output}} with "usd"
+    on every model that has a price, and the sum under "total_usd"."""
+    out, total = {}, 0.0
+    for model, u in sorted((usage or {}).items()):
+        row = dict(u)
+        if model in PRICES:
+            pin, pout = PRICES[model]
+            row["usd"] = round((u.get("input", 0) + 1.25 * u.get("cache_write", 0) + 0.1 * u.get("cache_read", 0))
+                               * pin / 1e6 + u.get("output", 0) * pout / 1e6, 4)
+            total += row["usd"]
+        out[model] = row
+    out["total_usd"] = round(total, 4)
+    return out
+
+
+def report_spend(cache: Path, what: str) -> dict | None:
+    """Tokens and cost of this process's Anthropic requests: printed, and
+    added to CACHE/spend.jsonl so the cost of a round can be summed."""
+    try:
+        from preserved_translations.providers import anthropic_provider as AP
+    except Exception:  # noqa: BLE001 - no SDK: nothing was asked through it
+        return None
+    if not AP.USAGE:
+        return None
+    c = cost_of(AP.USAGE)
+    print("tokens: " + "; ".join(f"{m} {u['requests']} requests, in {u['input'] + u['cache_write'] + u['cache_read']}"
+                                 f" out {u['output']}" + (f", ${u['usd']:.2f}" if "usd" in u else "")
+                                 for m, u in c.items() if isinstance(u, dict)) + f"; total ${c['total_usd']:.2f}")
+    path = Path(cache) / "spend.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"when": time.strftime("%Y-%m-%d %H:%M:%S"), "what": what, **c}) + "\n")
+    return c
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1216,6 +1288,9 @@ def main(argv=None) -> int:
     r.add_argument("--lang-hints", action="store_true",
                    help="give the Gemara passages the paragraph language the page reader finds (lang: Aramaic)")
     r.add_argument("--per-genre", type=int, default=None)
+    r.add_argument("--skip", type=int, default=0,
+                   help="leave out the first N passages of each genre (a held-out set: with --per-genre 10 "
+                        "already used for tuning, --skip 10 --per-genre 4 takes the next four)")
     r.add_argument("--genres", default="")
     r.add_argument("--limit", type=int, default=None)
     r.add_argument("--judge", action="store_true")
@@ -1237,7 +1312,11 @@ def main(argv=None) -> int:
     m.add_argument("b")
 
     a = ap.parse_args(argv)
-    return {"fetch": cmd_fetch, "run": cmd_run, "calibrate": cmd_calibrate, "compare": cmd_compare}[a.cmd](a)
+    try:
+        return {"fetch": cmd_fetch, "run": cmd_run, "calibrate": cmd_calibrate, "compare": cmd_compare}[a.cmd](a)
+    finally:
+        if a.cmd in ("run", "calibrate"):
+            report_spend(Path(a.cache), f"{a.cmd} {getattr(a, 'out', None) or getattr(a, 'from_run', '')}")
 
 
 if __name__ == "__main__":

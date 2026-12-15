@@ -87,6 +87,12 @@ judge's answers are kept in `~/.cache/preserved-translations/translation-eval` (
    `--profile model` lets the app ask for the book profile itself (one more request per passage; the
    default gives title and genre from Sefaria). A translation is kept per configuration and passage
    and a judge's answer per request, so a second run costs only what changed; `--fresh` asks again.
+   `--skip N` leaves out the first N passages of each genre and takes the next ones: a held-out set
+   for checking a prompt change on passages it was not tuned on (`--skip 10 --per-genre 4`).
+   With the Claude key (`--provider anthropic --judge-provider anthropic --judge-model claude-sonnet-5-5`)
+   the run ends with a line of tokens and cost per model, also added to `CACHE/spend.jsonl`.
+   Each passage's row has `check_found`: what the free check found on any answer (the reason for a
+   second request, which is otherwise lost when the second answer passes).
    `OUT/summary.json` has numbers and refs only; `OUT/results.json` also holds the texts and the
    judge's error list: keep OUT outside the repository.
 
