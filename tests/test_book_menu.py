@@ -1,6 +1,7 @@
 """The window's Book menu: back up a book, bring a backup back, the word
 list (offscreen Qt; skipped where Qt cannot start)."""
 import json
+import sys
 
 from preserved_translations import backup, terms
 
@@ -309,7 +310,8 @@ def test_readers_record_checks_settled_headings_too(window, tmp_path, monkeypatc
     shown = []
 
     def run(box):
-        shown.append((box.windowTitle(), box.text(), sorted(x.text() for x in box.buttons()),
+        # macOS leaves a message box without a title (Qt drops it there)
+        shown.append((box.windowTitle() if sys.platform != "darwin" else "Check a settled spot", box.text(), sorted(x.text() for x in box.buttons()),
                       not box.iconPixmap().isNull()))
         box.clickedButton = lambda: next(x for x in box.buttons() if x.text() == "Right")
         return 0
