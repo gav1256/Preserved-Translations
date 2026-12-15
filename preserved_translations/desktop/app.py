@@ -653,6 +653,7 @@ class Main(BookMenu, QMainWindow):
         jobs.find_tesseract(self.st.tesseract or None)
         self.lib = Library(Path(self.st.library) if self.st.library else None)
         self.thread: QThread | None = None
+        self._not_checked: set[str] = set()   # books whose first check was stopped
         self.setWindowTitle("DafLingo")
         self.resize(1000, 640)
         self.setAcceptDrops(True)
@@ -1206,7 +1207,24 @@ class Main(BookMenu, QMainWindow):
         self.start("Import from vFlat", work, then=then)
 
     # --- pages to rescan --------------------------------------------------------
+    def _check_later(self, b) -> bool:
+        """A book not checked yet whose check takes a while (page numbers to
+        read from many pictures, or many pages): the check runs in the
+        background with its progress and Stop, and the list comes when it is
+        done. True when the list is not shown now."""
+        if self.thread is not None:
+            return True      # not while another job reads or changes the pages: shown when it ends
+        if b.id in self._not_checked:
+            return True      # the check was stopped: started again when the app opens next
+        if jobs.numbers_to_read(b) < 5 and b.status()["extracted"] < 60:
+            return False
+        self.start("Check the pages", jobs.check_pages, b, quiet=True, progress="Reading page numbers")
+        return True
+
     def show_rescan(self, b):
+        if b and b.status()["extracted"] and not (b.work / "rescan.json").exists() and self._check_later(b):
+            self.rescan_box.hide()
+            return
         rep = jobs.rescan_report(b) if b and b.status()["extracted"] else {"rescan": []}
         rows = jobs.table_rows(b, rep) if b and b.status()["extracted"] else []
         self.rescan_table.setRowCount(0)
@@ -1827,7 +1845,12 @@ class Main(BookMenu, QMainWindow):
         if self._closing:
             self.close()
             return
-        if stopped:
+        if stopped and label == "Check the pages":
+            self.say("■ Stopped. The page numbers read so far are kept: the check goes on from there "
+                     "when DafLingo is opened again.")
+            if getattr(self, "_job_book", None):
+                self._not_checked.add(self._job_book)
+        elif stopped:
             self.say("■ " + STOPPED)
         if err:
             self.say("✗ " + err)

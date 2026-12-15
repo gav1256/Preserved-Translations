@@ -70,6 +70,32 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         with contextlib.redirect_stdout(buf):
             return fn(*a, **kw)
 
+    def first_check(b, at_once: int = 40) -> str:
+        """A book not checked yet with many page numbers to read from its
+        pictures: read them `at_once` at a time (about a second each), so a
+        chat call does not run for minutes. "" when the check can be made now."""
+        from .errors import Stopped
+        if (b.work / "rescan.json").exists() or not (b.work / "layout").is_dir():
+            return ""
+        left = jobs.numbers_to_read(b)
+        if left <= at_once:
+            return ""
+        seen: list[int] = []
+
+        def progress(done, total, note=""):
+            seen.append(int(done))
+            if done >= at_once and done < total:
+                raise Stopped()
+        try:
+            jobs.read_page_numbers(b, progress=progress)
+        except Stopped:
+            pass
+        left = jobs.numbers_to_read(b)
+        if not left:
+            return ""
+        return (f"Checking the pages: the printed page numbers are read from the photos, {left} photos "
+                "left (about a second each). Call this tool again to go on.")
+
     @server.tool()
     def list_books() -> str:
         """Books in the Preserved Translations library with their progress
@@ -156,6 +182,9 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         translation for it."""
         from sefer_ocr import rescan
         b = lib.get(book_id)
+        wait = first_check(b)
+        if wait:
+            return wait
         rep = jobs.rescan_report(b)
         if not rep.get("images"):
             return "This book has not been read yet: call read_pages first."
@@ -444,6 +473,9 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         fix_unclear_word (for a group: with "places", one answer for all)."""
         from . import spots
         b = lib.get(book_id)
+        wait = first_check(b)
+        if wait:
+            return wait
         rep = jobs.rescan_report(b)
         found = [e for e in rep.get("rescan", []) if e.get("action") == "unclear"]
         rows = jobs.word_rows(b, rep, limit=60)
