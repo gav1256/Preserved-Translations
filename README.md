@@ -464,6 +464,11 @@ edition** and gives that as its result (`flow.pdf`, `flow.docx`, `flow-report.js
 - in Word: Title and Heading styles (the outline), `PT Flow ...` styles, a running head and a page number.
 - a note whose marker is known (`work/notes.json`) is a footnote at the foot of the page its marker falls on:
   linked both ways in the PDF, a real footnote in Word. Notes with no known marker stay under their page's label.
+- a **Glossary** as the last page, in the PDF and in Word, when the translation explained words in brackets
+  ("an asmachta (a scriptural support)": the word list keeps each one, `terms.glossary(book)`): the word, the
+  word in the book, what it means and the printed page where it is explained, in alphabetical order. A word
+  is explained once in the book: a later request is told to write it bare, and a gloss that comes back anyway
+  in the same words is taken out by the program (`glosses.strip_repeated`).
 
 `--flow` writes only the flowing edition, `--keep-layout` only the printed page's layout. The app's "Rebuild
 pages" follows the same rule (the translated files it puts beside the book are the flowing ones when the pages

@@ -9,6 +9,10 @@ and what comes back is scored.
     python tools/eval_translation.py leaks                       # are the prompts' examples from an eval text?
     python tools/eval_translation.py calibrate --from /tmp/tr-eval/base --n 12   # does the judge see seeded errors?
     python tools/eval_translation.py compare /tmp/tr-eval/base /tmp/tr-eval/new
+    python tools/eval_translation.py spread OUT1 OUT2 OUT3 --write   # runs of one wording (--take 2, 3): the spread
+    python tools/eval_translation.py run ... --against OLD_OUT       # is the new wording better? (fresh runs of both)
+    python tools/eval_translation.py run --from-run OUT --judge --judge-model M --out OUT2   # another judge, same translations
+    python tools/eval_translation.py agree OUT OUT2 --with B B2      # the errors two judges find, two translators
 
 No text of any book is kept in the repository: tools/translation_eval/refs.json
 names the passages, manifest.json records the versions, licences and a hash of
@@ -578,7 +582,17 @@ def run_key(a, system_prompt: str) -> str:
                bool(a.edit_pass), str(a.audit_pass), a.profile, a.noise, a.strip_points, a.src, system_prompt,
                *sorted(parse_conventions(getattr(a, "convention", None)).items()),
                *(["markers"] if getattr(a, "markers", False) else []),
-               *(["lang-hints"] if getattr(a, "lang_hints", False) else []))
+               *(["lang-hints"] if getattr(a, "lang_hints", False) else []),
+               *([f"take {a.take}"] if (getattr(a, "take", None) or 1) > 1 else []))
+
+
+def prompt_id(a) -> str:
+    """A short name for the wording a run translates with (the system
+    prompt of its translation type): two runs with one id used the same
+    instructions."""
+    from preserved_translations import styles
+    sty = styles.get(a.style)
+    return sha(sty.system(a.src, sty.target or "English"))
 
 
 def translate_passage(passage: dict, a, cache: Path, state: dict) -> dict:
@@ -594,7 +608,10 @@ def translate_passage(passage: dict, a, cache: Path, state: dict) -> dict:
     path = Path(cache) / "translations" / key / f"{ph}.json"
     kept = None if a.fresh else read_json(path)
     if kept is not None:
+        # an answer kept by an older tool does not say when it was made: its file does
+        kept.setdefault("made", round(path.stat().st_mtime))
         return dict(kept, cached=True)
+    made = time.time()
     texts = passage["he"]
     if a.noise:
         texts = [ocr_noise(t, a.noise, ph + str(i)) for i, t in enumerate(texts)]
@@ -631,7 +648,7 @@ def translate_passage(passage: dict, a, cache: Path, state: dict) -> dict:
            "translation": [paras.get(f"p{i}", "") for i in range(1, len(texts) + 1)],
            "terms": T.load_glossary(work), "flags": (read_json(work / "audit" / "flags.json", {}) or {}),
            "missing": missing, "requests": getattr(_MINE, "n", 0), "seconds": round(time.time() - t0, 1),
-           "check_found": found}
+           "check_found": found, "made": round(made)}
     write_json(path, res)
     return res
 
@@ -1159,6 +1176,9 @@ def cmd_calibrate(a) -> int:
     print(json.dumps(out, indent=1))
     # the planted sentences are text of the translation: kept with the run, outside the repository
     write_json(Path(a.from_run) / "calibration.json", dict(out, detail=cases))
+    # and under the judge's name, so several judges' answers to the same planted errors can be set side by side
+    name = re.sub(r"[^A-Za-z0-9.-]+", "_", a.judge_model or a.judge_provider)
+    write_json(Path(a.from_run) / f"calibration-{name}.json", dict(out, detail=cases))
     return 0
 
 
@@ -1181,11 +1201,35 @@ def cmd_run(a) -> int:
     jstate = {"n": 0, "limit": a.max_judge_requests}
     jprov = judge_provider(a) if a.judge else None
     rows, results, stopped = [], [], ""
+    kept_run = None
+    if getattr(a, "from_run", None):
+        # judging only: the translations another run kept (results.json), whatever wording made them
+        kept_run = read_json(Path(a.from_run) / "results.json")
+        if not kept_run:
+            print("no results.json in", a.from_run)
+            return 2
+        have = {r["hash"]: r for r in kept_run["passages"]}
+        left = [p["ref"] for p in passages if passage_hash(p) not in have]
+        passages = [p for p in passages if passage_hash(p) in have]
+        if left:
+            print(f"{len(left)} of the chosen passages are not in {a.from_run} and are left out", flush=True)
+        for k in ("provider", "model", "style", "glossary", "chunk_chars", "edit_pass", "audit_pass", "profile",
+                  "noise", "strip_points", "src"):
+            if k in (kept_run.get("config") or {}):
+                setattr(a, k, kept_run["config"][k])        # the run is named after the translator that made them
 
     def one(p):
-        res = translate_passage(p, a, cache, state)
+        if kept_run is not None:
+            r = have[passage_hash(p)]
+            res = {"ref": r["ref"], "hash": r["hash"], "source": r["source"], "translation": r["translation"],
+                   "terms": r.get("terms"), "flags": {}, "missing": [], "requests": r.get("requests", 0),
+                   "seconds": r.get("seconds", 0), "check_found": r.get("check_found", []), "made": r.get("made"),
+                   "cached": True}
+        else:
+            res = translate_passage(p, a, cache, state)
         row = score_passage(p, res, fixed, sty.target or "English", conv)
         row["hash"], row["split"] = res["hash"], p.get("split") or "held"
+        row["made"], row["kept"] = res.get("made"), bool(res.get("cached"))   # when it was translated (None: not known)
         if jprov is not None and any(res["translation"]):
             try:
                 j = judge(p, res["source"], res["translation"], jprov, a, cache, jstate)
@@ -1225,6 +1269,10 @@ def cmd_run(a) -> int:
     config["judge"] = bool(a.judge)
     config["conventions"] = conv
     config["split"] = split
+    config["take"] = getattr(a, "take", None) or 1
+    config["prompt"] = prompt_id(a) if kept_run is None else (kept_run.get("config") or {}).get("prompt", "")
+    config["from_run"] = str(getattr(a, "from_run", None) or "")
+    config["code_of"] = os.environ.get(CODE_ENV, "")
     by_split = split_lines(rows)
     # summary.json has numbers and refs only; results.json also holds the texts (keep OUT outside the repository)
     write_json(out / "summary.json", {
@@ -1266,6 +1314,358 @@ def cmd_run(a) -> int:
         write_json(out / "summary.json", data)
         print("note markers: " + json.dumps(tot, ensure_ascii=False))
     print(f"requests: {state['n']} translate, {jstate['n']} judge; wrote {out / 'summary.json'}")
+    if getattr(a, "against", None):
+        v = against(Path(a.against), out, read_json(Path(getattr(a, "spread", None) or SPREAD)),
+                    getattr(a, "fresh_hours", None) or FRESH_HOURS)
+        print()
+        print(v["text"])
+        data = read_json(out / "summary.json")
+        data["against"] = {k: x for k, x in v.items() if k != "text"}
+        write_json(out / "summary.json", data)
+        return 0 if v["verdict"] == "better" else 3
+    return 0
+
+
+# ---------------------------------------------------------------- how much a score moves by itself
+
+SPREAD = HERE / "spread.json"
+FRESH_HOURS = 24.0
+
+
+def held_line(run: dict) -> dict:
+    """Judge errors of a run's held-out passages (results.json):
+    {"refs", "errors", "major", "penalty", "words", "weighted"} with
+    "per" = errors by passage; None when a passage was not judged."""
+    rows = [r for r in (run or {}).get("passages") or [] if (r.get("split") or "held") == "held"]
+    if not rows or any(not r.get("judge") for r in rows):
+        return {}
+    per = {r["ref"]: r["judge"]["errors"] for r in rows}
+    errs = [e for es in per.values() for e in es]
+    words = sum(len(x.split()) for r in rows for x in r.get("source") or [])
+    return {"refs": list(per), "per": per, "errors": len(errs),
+            "major": sum(e.get("severity") in ("major", "critical") for e in errs),
+            "penalty": sum(SEVERITY[e["severity"]] for e in errs), "words": words,
+            "weighted": round(mean([r.get("err_per_1000w") for r in rows]) or 0.0, 3)}
+
+
+def only(line: dict, refs) -> dict:
+    """The same line over some of its passages."""
+    per = {r: line["per"][r] for r in line["refs"] if r in refs}
+    errs = [e for es in per.values() for e in es]
+    return dict(line, refs=list(per), per=per, errors=len(errs),
+                major=sum(e.get("severity") in ("major", "critical") for e in errs),
+                penalty=sum(SEVERITY[e["severity"]] for e in errs))
+
+
+def spread_of(runs: list[dict]) -> dict:
+    """What several runs of ONE wording on the same passages say about
+    chance: the judge's error count, the major ones and the weighted errors
+    per 1000 words of each run, and the largest difference between two of
+    them. runs: results.json of each."""
+    lines = [held_line(r) for r in runs]
+    if len(lines) < 2 or not all(lines):
+        return {}
+    refs = set(lines[0]["refs"]).intersection(*(l["refs"] for l in lines[1:]))
+    part = [only(l, refs) for l in lines]
+    weighted = []
+    for r in runs:
+        rows = [x for x in r["passages"] if x["ref"] in refs]
+        weighted.append(round(mean([x.get("err_per_1000w") for x in rows]) or 0.0, 3))
+    errs = [l["errors"] for l in part]
+    m = sum(errs) / len(errs)
+    in_all = sum(all(l["per"][ref] for l in part) for ref in refs)
+    in_some = sum(any(l["per"][ref] for l in part) for ref in refs)
+    return {"passages": len(refs), "runs": len(runs), "errors": errs, "major": [l["major"] for l in part],
+            "weighted": weighted, "errors_range": max(errs) - min(errs),
+            "major_range": max(l["major"] for l in part) - min(l["major"] for l in part),
+            "weighted_range": round(max(weighted) - min(weighted), 3),
+            "errors_mean": round(m, 2),
+            "errors_sd": round((sum((e - m) ** 2 for e in errs) / (len(errs) - 1)) ** 0.5, 2),
+            "passages_with_an_error_in_every_run": in_all, "passages_with_an_error_in_some_run": in_some}
+
+
+def cmd_spread(a) -> int:
+    """Runs of one wording on the same passages, side by side: how far the
+    judged errors move with nothing changed. --write keeps the numbers in
+    tools/translation_eval/spread.json, where `run --against` reads them."""
+    runs = [read_json(Path(x) / "results.json") for x in a.runs]
+    if not all(runs):
+        print("results.json is missing in one of the folders")
+        return 2
+    cfg = [r.get("config") or {} for r in runs]
+    for k, what in (("model", "translators"), ("judge_model", "judges"), ("prompt", "wordings")):
+        vals = {c.get(k) for c in cfg if c.get(k)}
+        if len(vals) > 1:
+            print(f"these runs have different {what} ({', '.join(sorted(map(str, vals)))}): "
+                  "their difference is not run-to-run spread")
+            return 2
+    same = [x for i, x in enumerate(a.runs) for y in a.runs[:i]
+            if [p["translation"] for p in read_json(Path(x) / "results.json")["passages"]]
+            == [p["translation"] for p in read_json(Path(y) / "results.json")["passages"]]]
+    if same:
+        print(f"{same[0]} holds the same translations as an earlier folder: translate afresh (--take 2, --take 3)")
+        return 2
+    sp = spread_of(runs)
+    if not sp:
+        print("two runs at least, each judged on its held-out passages")
+        return 2
+    sp.update(model=cfg[0].get("model"), judge_model=cfg[0].get("judge_model"), prompt=cfg[0].get("prompt") or "",
+              when=time.strftime("%Y-%m-%d"))
+    print(f"{sp['runs']} runs of one wording, {sp['passages']} held-out passages each "
+          f"({sp['model']}, judge {sp['judge_model']})")
+    print("| run | judge errors | major or worse | weighted errors / 1000 words |")
+    print("|---|---:|---:|---:|")
+    for x, e, mj, w in zip(a.runs, sp["errors"], sp["major"], sp["weighted"]):
+        print(f"| {Path(x).name} | {e} | {mj} | {w:.2f} |")
+    print(f"largest difference between two runs: {sp['errors_range']} errors, {sp['major_range']} major, "
+          f"{sp['weighted_range']:.2f} weighted / 1000 words (mean {sp['errors_mean']}, sd {sp['errors_sd']})")
+    print(f"passages with an error in every run: {sp['passages_with_an_error_in_every_run']}; in at least one: "
+          f"{sp['passages_with_an_error_in_some_run']} of {sp['passages']}")
+    if a.write:
+        write_json(Path(a.write), sp)
+        print(f"wrote {a.write}")
+    return 0
+
+
+def allowed(spread: dict, n: int) -> dict:
+    """The run-to-run spread carried over to a run of n passages: a count
+    of errors grows with the root of the number of passages, a mean per
+    1000 words shrinks with it."""
+    f = (n / max(1, spread["passages"])) ** 0.5
+    return {"errors": spread["errors_range"] * f, "major": spread.get("major_range", 0) * f,
+            "weighted": spread["weighted_range"] / f}
+
+
+def against(old_out: Path, new_out: Path, spread: dict | None, fresh_hours: float = FRESH_HOURS) -> dict:
+    """Is the new run's wording better than the old run's? Said only when
+    the comparison can carry it: both runs translated afresh, close together
+    in time, by one translator, judged by one judge, on the same held-out
+    passages, with two different wordings, and the difference larger than
+    what two runs of one wording differ by (spread.json). Otherwise the
+    answer is "no verdict" and the reasons. {"verdict": better | worse |
+    same | none, "why": [...], "old": {...}, "new": {...}, "text"}."""
+    A, B = read_json(Path(old_out) / "results.json"), read_json(Path(new_out) / "results.json")
+    why: list[str] = []
+    if not A or not B:
+        return {"verdict": "none", "why": ["results.json is missing in one of the folders"],
+                "text": "no verdict on the change:\n  - results.json is missing in one of the folders"}
+    ca, cb = A.get("config") or {}, B.get("config") or {}
+    la, lb = held_line(A), held_line(B)
+    if not la or not lb:
+        why.append("both runs need their held-out passages judged (--judge)")
+    for k, what in (("model", "translator"), ("judge_model", "judge")):
+        if ca.get(k) != cb.get(k):
+            why.append(f"the {what} differs ({ca.get(k)} / {cb.get(k)})")
+    if ca.get("prompt") and ca.get("prompt") == cb.get("prompt"):
+        why.append("both runs used the same wording: what they differ by is run-to-run spread (see `spread`)")
+    elif not ca.get("prompt") or not cb.get("prompt"):
+        why.append("a run does not say which wording it used (made by an older tool): run it again")
+    if la and lb and set(la["refs"]) != set(lb["refs"]):
+        why.append(f"not the same passages ({len(la['refs'])} / {len(lb['refs'])}, "
+                   f"{len(set(la['refs']) & set(lb['refs']))} in both)")
+    times = [r.get("made") for R in (A, B) for r in R["passages"] if (r.get("split") or "held") == "held"]
+    if any(t is None for t in times):
+        why.append("a kept translation of unknown age is in one of the runs: translate both wordings afresh "
+                   "(--take N keeps a new translation beside the old one)")
+    elif times and max(times) - min(times) > fresh_hours * 3600:
+        why.append(f"the two runs were translated {(max(times) - min(times)) / 3600:.0f} hours apart "
+                   f"(more than {fresh_hours:g}): a kept run against a fresh one is not a comparison; "
+                   "translate the old wording afresh (--code-of REV --take N)")
+    if not spread or not spread.get("passages"):
+        why.append("no measured run-to-run spread (tools/translation_eval/spread.json: see `spread --write`)")
+    elif spread.get("model") and spread["model"] != cb.get("model"):
+        why.append(f"the spread was measured for {spread['model']}, not for {cb.get('model')}")
+    out = {"old": {k: la.get(k) for k in ("errors", "major", "weighted")},
+           "new": {k: lb.get(k) for k in ("errors", "major", "weighted")}}
+    line = (f"held-out, old wording: {la.get('errors')} judge errors ({la.get('major')} major or worse), "
+            f"{la.get('weighted')} weighted / 1000 words; new wording: {lb.get('errors')} ({lb.get('major')}), "
+            f"{lb.get('weighted')}") if la and lb else ""
+    if why:
+        return dict(out, verdict="none", why=why,
+                    text="\n".join(x for x in [line, "no verdict on the change:"] + ["  - " + w for w in why] if x))
+    lim = allowed(spread, len(lb["refs"]))
+    d_err, d_w = lb["errors"] - la["errors"], lb["weighted"] - la["weighted"]
+    d_major = lb["major"] - la["major"]
+    said = (f"two runs of one wording differ by up to {lim['errors']:.1f} errors, {lim['major']:.1f} major and "
+            f"{lim['weighted']:.2f} weighted / 1000 words on {len(lb['refs'])} passages "
+            f"(measured on {spread['passages']}, {spread['runs']} runs)")
+    if d_err < -lim["errors"] and d_w <= lim["weighted"] and d_major <= lim["major"]:
+        verdict, head = "better", "the new wording is better"
+    elif d_err > lim["errors"] or d_w > lim["weighted"] or d_major > lim["major"]:
+        verdict, head = "worse", "the new wording is WORSE"
+    else:
+        verdict, head = "same", "no difference outside the run-to-run spread: not shown to be better"
+    return dict(out, verdict=verdict, why=[said], allowed={k: round(v, 2) for k, v in lim.items()},
+                text=f"{line}\n{head} ({d_err:+d} errors, {d_major:+d} major, {d_w:+.2f} weighted); {said}")
+
+
+# ---------------------------------------------------------------- the old wording through today's tool
+
+CODE_ENV = "PT_EVAL_CODE_OF"
+
+
+def code_of(rev: str, cache: Path) -> Path:
+    """The preserved_translations package as commit `rev` has it, unpacked
+    under CACHE/code/<commit>: the folder to put first on PYTHONPATH so
+    this tool translates with that commit's wording and code."""
+    import subprocess
+    import tarfile
+    full = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--verify", rev + "^{commit}"],
+                          capture_output=True, text=True, check=True).stdout.strip()
+    dest = Path(cache) / "code" / full[:16]
+    if not (dest / "preserved_translations" / "__init__.py").exists():
+        dest.mkdir(parents=True, exist_ok=True)
+        tar = subprocess.run(["git", "-C", str(ROOT), "archive", full, "preserved_translations"],
+                             capture_output=True, check=True).stdout
+        import io
+        with tarfile.open(fileobj=io.BytesIO(tar)) as t:
+            t.extractall(dest, filter="data")
+    return dest
+
+
+def rerun_with(rev: str, cache: Path, argv: list[str]) -> int:
+    """Run this same command in a new process whose preserved_translations
+    is commit `rev`'s."""
+    import subprocess
+    dest = code_of(rev, cache)
+    rest, skip = [], False
+    for x in argv:
+        if skip:
+            skip = False
+        elif x == "--code-of":
+            skip = True
+        elif not x.startswith("--code-of="):
+            rest.append(x)
+    env = dict(os.environ, PYTHONPATH=str(dest), **{CODE_ENV: rev})
+    print(f"translating with the code of {rev} ({dest})", flush=True)
+    return subprocess.run([sys.executable, str(Path(__file__).resolve()), *rest], env=env).returncode
+
+
+# ---------------------------------------------------------------- a judge that made neither translation
+
+_W = re.compile(r"[^\W\d_]{2,}")
+
+
+def _words_of(s: str) -> set[str]:
+    return {w.lower() for w in _W.findall(strip_points(s or ""))}
+
+
+def same_error(x: dict, y: dict) -> bool:
+    """Do two judges mean the same place: the same paragraph, and the
+    source words (or, failing those, the translation's words) they quote
+    share half of the shorter quotation."""
+    if x.get("id") != y.get("id"):
+        return False
+    for k in ("source", "translation"):
+        a, b = _words_of(x.get(k, "")), _words_of(y.get(k, ""))
+        if a and b and len(a & b) >= max(1, (min(len(a), len(b)) + 1) // 2):
+            return True
+    return False
+
+
+def agreed(lists: list[list[dict]], need: int = 2) -> list[dict]:
+    """The errors of one passage that `need` judges at least found, each
+    once: [{**the first judge's entry, "found_by": [judge index, ...],
+    "severity": the mildest any of them gave}]. lists: one error list per
+    judge. An error only one judge reports may be that judge's taste, or
+    its leaning towards its own model's work; one two judges report
+    independently is less likely either."""
+    groups: list[dict] = []
+    for j, errs in enumerate(lists):
+        for e in errs:
+            g = next((g for g in groups if j not in g["found_by"] and any(same_error(e, m) for m in g["members"])),
+                     None)
+            if g is None:
+                groups.append({"members": [e], "found_by": [j]})
+            else:
+                g["members"].append(e)
+                g["found_by"].append(j)
+    out = []
+    for g in groups:
+        if len(g["found_by"]) >= need:
+            sev = min((m["severity"] for m in g["members"]), key=lambda s: SEVERITY[s])
+            out.append(dict(g["members"][0], severity=sev, found_by=g["found_by"]))
+    return out
+
+
+def agree_runs(runs: list[dict], need: int = 2) -> dict:
+    """Runs that hold the SAME translations, each judged by another judge:
+    what each judge found and what `need` of them found, over the passages
+    all were judged on. {"passages", "words", "judges": [{"judge",
+    "errors", "major", "weighted"}], "agreed": {"errors", "major",
+    "weighted"}, "per": {ref: [agreed errors]}}; {"error": why} when the
+    folders do not hold one set of translations."""
+    by = [{r["ref"]: r for r in run["passages"] if r.get("judge")} for run in runs]
+    refs = [r for r in by[0] if all(r in b for b in by[1:])]
+    if not refs:
+        return {"error": "no passage is judged in every run"}
+    for ref in refs:
+        if any(b[ref]["translation"] != by[0][ref]["translation"] for b in by[1:]):
+            return {"error": f"{ref}: the runs do not hold the same translation (judge the kept answers of one run)"}
+    words = {ref: max(1, sum(len(s.split()) for s in by[0][ref]["source"])) for ref in refs}
+
+    def line(per: dict) -> dict:
+        errs = [e for es in per.values() for e in es]
+        return {"errors": len(errs), "major": sum(e["severity"] in ("major", "critical") for e in errs),
+                "weighted": round(mean([1000 * sum(SEVERITY[e["severity"]] for e in per[ref]) / words[ref]
+                                        for ref in refs]) or 0.0, 2),
+                "passages_with_none": sum(not per[ref] for ref in refs)}
+    judges = [dict(line({ref: b[ref]["judge"]["errors"] for ref in refs}),
+                   judge=(run.get("config") or {}).get("judge_model") or "?") for b, run in zip(by, runs)]
+    per = {ref: agreed([b[ref]["judge"]["errors"] for b in by], need) for ref in refs}
+    return {"passages": len(refs), "words": sum(words.values()), "need": need, "judges": judges,
+            "agreed": line(per), "per": per,
+            "translator": (runs[0].get("config") or {}).get("model") or "?"}
+
+
+def cmd_agree(a) -> int:
+    """`agree OUT1 OUT2 [OUT3]`: the same translations judged by several
+    judges; counts the errors --need of them found. With --with B1 B2 ...
+    (another translator's translations under the same judges, in the same
+    order) the two translators stand side by side over the passages both
+    have. With --calibration: the planted errors every judge caught."""
+    def load(paths):
+        runs = [read_json(Path(x) / "results.json") for x in paths]
+        return runs if all(runs) else None
+    if a.calibration:
+        cals = [read_json(Path(x)) for x in a.runs]
+        if not all(cals):
+            print("a calibration file is missing")
+            return 2
+        seen = [{(c["ref"], c["kind"], c.get("id")): c["caught"] for c in cal["detail"]} for cal in cals]
+        keys = [k for k in seen[0] if all(k in s for s in seen[1:])]
+        for cal, s in zip(cals, seen):
+            print(f"{cal['judge']}: {sum(s[k] for k in keys)} of {len(keys)} planted errors found")
+        n = sum(sum(s[k] for s in seen) >= a.need for k in keys)
+        print(f"found by {a.need} judges at least: {n} of {len(keys)}")
+        return 0
+    sets = [load(a.runs)] + ([load(a.other)] if a.other else [])
+    if not all(sets):
+        print("results.json is missing in one of the folders")
+        return 2
+    if len(sets) == 2:      # the passages both translators have under every judge
+        both = set.intersection(*({r["ref"] for run in runs for r in run["passages"] if r.get("judge")
+                                   if all(any(q["ref"] == r["ref"] and q.get("judge") for q in o["passages"])
+                                          for o in runs)} for runs in sets))
+        for runs in sets:
+            for run in runs:
+                run["passages"] = [r for r in run["passages"] if r["ref"] in both]
+    res = [agree_runs(runs, a.need) for runs in sets]
+    for r in res:
+        if r.get("error"):
+            print(r["error"])
+            return 2
+    print(f"{res[0]['passages']} passages, {res[0]['words']} source words; an error counts when "
+          f"{a.need} of {len(a.runs)} judges report it at the same place")
+    print("| translator | judge | errors | major or worse | weighted / 1000 words | passages with none |")
+    print("|---|---|---:|---:|---:|---:|")
+    for r in res:
+        for j in r["judges"] + [dict(r["agreed"], judge=f"{a.need} judges agree")]:
+            print(f"| {r['translator']} | {j['judge']} | {j['errors']} | {j['major']} | {j['weighted']:.2f} | "
+                  f"{j['passages_with_none']} |")
+    if a.out:
+        write_json(Path(a.out), [{k: v for k, v in r.items()} for r in res])
+        print(f"wrote {a.out}")
     return 0
 
 
@@ -1437,6 +1837,21 @@ def main(argv=None) -> int:
     r.add_argument("--jobs", type=int, default=1, help="passages translated at the same time")
     r.add_argument("--fresh", action="store_true", help="translate again even when a kept result exists")
     r.add_argument("--out", required=True, help="folder for summary.json and results.json (outside the repository)")
+    r.add_argument("--from-run", metavar="OUT", default=None,
+                   help="translate nothing: judge the translations this run kept (another judge over the same "
+                        "translations, whatever wording made them)")
+    r.add_argument("--take", type=int, default=1,
+                   help="the N-th translation of the same passages with the same settings: 2, 3 ... are translated "
+                        "and kept beside the first (run-to-run spread; a fresh run of an old wording)")
+    r.add_argument("--against", metavar="OUT",
+                   help="the run of the OLD wording: after this run, say whether the new wording is better. "
+                        "Refused unless both were translated afresh, close in time, by one translator and judge, "
+                        "on the same held-out passages, and differ by more than the measured spread")
+    r.add_argument("--spread", default=None, help="the measured run-to-run spread (default translation_eval/spread.json)")
+    r.add_argument("--fresh-hours", type=float, default=FRESH_HOURS,
+                   help="--against: both runs' translations must have been made within this many hours")
+    r.add_argument("--code-of", metavar="REV", default=None,
+                   help="translate with the preserved_translations of this commit (the old wording through today's tool)")
 
     c = sub.add_parser("calibrate", help="plant errors in a run's translations; report what the judge finds")
     common(c)
@@ -1449,14 +1864,30 @@ def main(argv=None) -> int:
     k.add_argument("--cache", default=str(default_cache()))
     k.add_argument("--manifest", default=str(MANIFEST))
 
+    s_ = sub.add_parser("spread", help="runs of one wording on the same passages: how far the score moves by itself")
+    s_.add_argument("runs", nargs="+")
+    s_.add_argument("--write", nargs="?", const=str(SPREAD), default=None,
+                    help="keep the numbers (default translation_eval/spread.json) for `run --against`")
+
+    g = sub.add_parser("agree", help="the same translations under several judges: the errors two of them find")
+    g.add_argument("runs", nargs="+", help="run folders that hold the same translations, one per judge")
+    g.add_argument("--with", dest="other", nargs="+", default=None,
+                   help="another translator's run folders under the same judges, to set beside the first")
+    g.add_argument("--need", type=int, default=2, help="judges that must report an error for it to count")
+    g.add_argument("--calibration", action="store_true",
+                   help="the arguments are calibration-<judge>.json files: planted errors every judge caught")
+    g.add_argument("--out", default=None, help="write the agreed errors here (outside the repository)")
+
     m = sub.add_parser("compare", help="two runs side by side")
     m.add_argument("a")
     m.add_argument("b")
 
     a = ap.parse_args(argv)
+    if a.cmd == "run" and a.code_of:
+        return rerun_with(a.code_of, Path(a.cache), list(sys.argv[1:] if argv is None else argv))
     try:
         return {"fetch": cmd_fetch, "run": cmd_run, "calibrate": cmd_calibrate, "compare": cmd_compare,
-                "leaks": cmd_leaks}[a.cmd](a)
+                "leaks": cmd_leaks, "spread": cmd_spread, "agree": cmd_agree}[a.cmd](a)
     finally:
         if a.cmd in ("run", "calibrate"):
             report_spend(Path(a.cache), f"{a.cmd} {getattr(a, 'out', None) or getattr(a, 'from_run', '')}")

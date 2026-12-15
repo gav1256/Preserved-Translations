@@ -538,3 +538,249 @@ def test_the_judges_tokens_are_counted_apart_from_the_translators():
         assert E.judge_provider(argparse.Namespace(judge_provider="x", judge_model="m")).usage_as == "m (judge)"
     finally:
         PR.get_provider = old
+
+
+# ---- round 12: run-to-run spread, a change judged against it, judges that agree, judging kept translations
+def _err(pid="p1", sev="minor", source="אמר רבי עקיבא", translation="Rabbi Akiva said", cat="accuracy"):
+    return {"id": pid, "category": cat, "severity": sev, "source": source, "translation": translation, "why": "x"}
+
+
+def _kept(tmp_path, name, errors, model="m1", judge="j1", prompt="w1", made=1000.0, refs=None, text="T"):
+    """A run folder as `run` leaves it: errors is {ref: [error, ...]}."""
+    refs = refs or list(errors)
+    rows = []
+    for ref in refs:
+        es = errors.get(ref, [])
+        pen = sum(E.SEVERITY[e["severity"]] for e in es)
+        rows.append({"ref": ref, "genre": "mishnah", "split": "held", "hash": E.sha(ref), "made": made, "kept": False,
+                     "source": ["אמר רבי עקיבא שלשה דברים הם"] * 20, "translation": [f"{text} {ref}"],
+                     "err_per_1000w": round(1000 * pen / 100, 1), "judge": {"penalty": pen, "errors": es}})
+    cfg = {"model": model, "judge_model": judge, "prompt": prompt, "split": "held"}
+    out = tmp_path / name
+    E.write_json(out / "results.json", {"config": cfg, "passages": rows})
+    E.write_json(out / "summary.json", {"config": cfg, "summary": {}, "passages": []})
+    return out
+
+
+REFS = [f"P {i}" for i in range(1, 9)]
+
+
+def test_a_take_is_translated_and_kept_beside_the_first(tmp_path, monkeypatch):
+    put_passages(tmp_path, [passage()])
+    model = FakeModel(dict(zip(HE, EN)))
+    monkeypatch.setattr(T, "get_provider", lambda name, **kw: model)
+    a1, a2 = args(tmp_path), args(tmp_path, take=2)
+    assert E.run_key(a1, "S") != E.run_key(a2, "S") and E.run_key(a1, "S") == E.run_key(args(tmp_path, take=1), "S")
+    assert E.cmd_run(a1) == 0 and E.cmd_run(a2) == 0 and len(model.calls) == 2      # the same passage, twice
+    r = json.loads((tmp_path / "out" / "results.json").read_text(encoding="utf-8"))
+    assert r["config"]["take"] == 2 and r["config"]["prompt"] == E.prompt_id(a2) and len(r["config"]["prompt"]) == 16
+    row = r["passages"][0]
+    assert row["kept"] is False and abs(row["made"] - __import__("time").time()) < 600
+    assert E.cmd_run(a2) == 0 and len(model.calls) == 2                             # the take is kept too
+    again = json.loads((tmp_path / "out" / "results.json").read_text(encoding="utf-8"))["passages"][0]
+    assert again["kept"] is True and again["made"] == row["made"]                   # and says when it was made
+    # an answer kept by an older tool (no "made") is dated by its file
+    kept = next((tmp_path / "cache" / "translations" / E.run_key(a1, __import__(
+        "preserved_translations.styles", fromlist=["x"]).get("general").system("Hebrew", "English"))).glob("*.json"))
+    d = json.loads(kept.read_text(encoding="utf-8"))
+    d.pop("made")
+    kept.write_text(json.dumps(d), encoding="utf-8")
+    __import__("os").utime(kept, (5000, 5000))
+    assert E.cmd_run(a1) == 0
+    assert json.loads((tmp_path / "out" / "results.json").read_text(encoding="utf-8"))["passages"][0]["made"] == 5000
+
+
+def test_spread_of_runs_of_one_wording(tmp_path, capsys):
+    a = _kept(tmp_path, "t1", {"P 1": [_err()]}, refs=REFS, text="A")
+    b = _kept(tmp_path, "t2", {"P 1": [_err()], "P 2": [_err(sev="major")], "P 3": [_err(), _err("p2")]}, refs=REFS,
+              text="B")
+    c = _kept(tmp_path, "t3", {"P 1": [_err(), _err("p2")], "P 4": [_err()]}, refs=REFS + ["P 9"], text="C")
+    sp = E.spread_of([E.read_json(x / "results.json") for x in (a, b, c)])
+    assert sp["passages"] == 8 and sp["runs"] == 3 and sp["errors"] == [1, 4, 3] and sp["major"] == [0, 1, 0]
+    assert sp["errors_range"] == 3 and sp["major_range"] == 1 and sp["errors_mean"] == 2.67
+    assert sp["weighted"] == [1.25, 10.0, 3.75] and sp["weighted_range"] == 8.75
+    assert sp["passages_with_an_error_in_every_run"] == 1 and sp["passages_with_an_error_in_some_run"] == 4
+    out = tmp_path / "spread.json"
+    ns = argparse.Namespace(runs=[str(a), str(b), str(c)], write=str(out))
+    assert E.cmd_spread(ns) == 0
+    said = capsys.readouterr().out
+    assert "largest difference between two runs: 3 errors, 1 major" in said and "| t2 | 4 | 1 | 10.00 |" in said
+    kept = json.loads(out.read_text(encoding="utf-8"))
+    assert kept["errors_range"] == 3 and kept["model"] == "m1" and kept["prompt"] == "w1" and "per" not in kept
+    assert "translation" not in json.dumps(kept)                    # numbers only: it lives in the repository
+    # another wording, another translator, or the same translations twice, is not spread
+    d = _kept(tmp_path, "t4", {}, refs=REFS, prompt="w2", text="D")
+    assert E.cmd_spread(argparse.Namespace(runs=[str(a), str(d)], write=None)) == 2
+    assert "different wordings" in capsys.readouterr().out
+    e = _kept(tmp_path, "t5", {}, refs=REFS, text="A")
+    assert E.cmd_spread(argparse.Namespace(runs=[str(a), str(e)], write=None)) == 2
+    assert "same translations" in capsys.readouterr().out
+    # the committed spread has what --against needs
+    real = json.loads(E.SPREAD.read_text(encoding="utf-8"))
+    assert real["runs"] >= 3 and real["passages"] >= 24 and real["errors_range"] >= 0 and real["model"]
+
+
+SP = {"passages": 8, "runs": 3, "errors_range": 3, "major_range": 1, "weighted_range": 2.0, "model": "m1"}
+
+
+def test_a_prompt_change_is_called_good_only_on_fresh_runs_of_both_wordings(tmp_path):
+    old = _kept(tmp_path, "old", {r: [_err()] for r in REFS[:6]}, refs=REFS, prompt="w1", made=10_000)
+    new = _kept(tmp_path, "new", {"P 1": [_err()]}, refs=REFS, prompt="w2", made=12_000)
+    v = E.against(old, new, SP)
+    assert v["verdict"] == "better" and v["old"]["errors"] == 6 and v["new"]["errors"] == 1
+    assert "the new wording is better (-5 errors" in v["text"] and "differ by up to 3.0 errors" in v["text"]
+    # the other way round it is worse; inside the spread it is neither
+    assert E.against(new, old, SP)["verdict"] == "worse"
+    near = _kept(tmp_path, "near", {r: [_err()] for r in REFS[:4]}, refs=REFS, prompt="w2", made=12_000)
+    v = E.against(old, near, SP)
+    assert v["verdict"] == "same" and "not shown to be better" in v["text"]
+    # fewer errors but more of them major than chance gives: not better
+    grave = _kept(tmp_path, "grave", {"P 1": [_err(sev="major")], "P 2": [_err(sev="critical")]}, refs=REFS,
+                  prompt="w2", made=12_000)
+    assert E.against(old, grave, SP)["verdict"] == "worse"
+    # twice as many passages: a count may differ by more (the root of the number of passages)
+    assert E.allowed(SP, 32) == {"errors": 6.0, "major": 2.0, "weighted": 1.0}
+
+    def refused(a, b, spread=SP, **kw):
+        v = E.against(a, b, spread, **kw)
+        assert v["verdict"] == "none" and v["text"].count("no verdict on the change") == 1
+        return " ".join(v["why"])
+    # the surprise of round 11: a fresh run of the new wording against a kept run of the old one
+    stale = _kept(tmp_path, "stale", {r: [_err()] for r in REFS[:6]}, refs=REFS, prompt="w1", made=12_000 - 30 * 3600)
+    assert "hours apart" in refused(stale, new) and "--code-of" in refused(stale, new)
+    assert E.against(stale, new, SP, fresh_hours=48)["verdict"] == "better"
+    undated = _kept(tmp_path, "undated", {r: [_err()] for r in REFS[:6]}, refs=REFS, prompt="w1", made=None)
+    assert "unknown age" in refused(undated, new)
+    same = _kept(tmp_path, "same", {}, refs=REFS, prompt="w1", made=12_000)
+    assert "same wording" in refused(old, same)
+    assert "no measured run-to-run spread" in refused(old, new, None)
+    assert "spread was measured for" in refused(old, new, dict(SP, model="other"))
+    assert "translator differs" in refused(old, _kept(tmp_path, "m2", {}, refs=REFS, prompt="w2", made=12_000, model="m2"))
+    assert "judge differs" in refused(old, _kept(tmp_path, "j2", {}, refs=REFS, prompt="w2", made=12_000, judge="j2"))
+    assert "not the same passages" in refused(old, _kept(tmp_path, "few", {}, refs=REFS[:5], prompt="w2", made=12_000))
+    unjudged = _kept(tmp_path, "unjudged", {}, refs=REFS, prompt="w2", made=12_000)
+    r = E.read_json(unjudged / "results.json")
+    r["passages"][0].pop("judge")
+    E.write_json(unjudged / "results.json", r)
+    assert "judged" in refused(old, unjudged)
+    assert "missing" in refused(tmp_path / "nothing", new)
+
+
+def test_run_against_a_kept_run_gives_no_verdict(tmp_path, monkeypatch, capsys):
+    put_passages(tmp_path, [passage("A 1"), passage("B 2")])
+    model, judge = FakeModel(dict(zip(HE, EN))), FakeJudge()
+    monkeypatch.setattr(T, "get_provider", lambda name, **kw: model)
+    monkeypatch.setattr(E, "judge_provider", lambda a: judge)
+    assert E.cmd_run(args(tmp_path, judge=True, out=str(tmp_path / "old"))) == 0
+    sp = tmp_path / "sp.json"
+    E.write_json(sp, dict(SP, model="m1"))
+    # the same wording again (a second take): fresh, but no change to judge
+    a = args(tmp_path, judge=True, take=2, against=str(tmp_path / "old"), spread=str(sp))
+    assert E.cmd_run(a) == 3
+    out = capsys.readouterr().out
+    assert "no verdict on the change" in out and "same wording" in out
+    s = json.loads((tmp_path / "out" / "summary.json").read_text(encoding="utf-8"))
+    assert s["against"]["verdict"] == "none" and s["against"]["old"]["errors"] == 0
+    # another wording, both fresh: a verdict (here: nothing outside the spread), still not "good"
+    r = E.read_json(tmp_path / "old" / "results.json")
+    r["config"]["prompt"] = "the old wording"
+    E.write_json(tmp_path / "old" / "results.json", r)
+    assert E.cmd_run(a) == 3
+    assert "not shown to be better" in capsys.readouterr().out
+    assert json.loads((tmp_path / "out" / "summary.json").read_text(encoding="utf-8"))["against"]["verdict"] == "same"
+    assert E.FRESH_HOURS == 24 and E.SPREAD.name == "spread.json"
+
+
+def test_errors_two_judges_find_at_the_same_place():
+    a, b = _err(), _err(source="רבי עקיבא", translation="", cat="terminology", sev="major")
+    assert E.same_error(a, b) and not E.same_error(a, dict(b, id="p2"))
+    assert not E.same_error(a, _err(source="משה לישראל", translation="Moshe to Israel"))
+    assert E.same_error(_err(source="", translation="Rabbi Akiva said"), _err(source="", translation="Akiva said that"))
+    assert E.same_error(_err(source="אָמַר רַבִּי"), _err(source="אמר רבי"))        # vowel points do not part them
+    other = _err("p2", source="שמרו את השבת", translation="keep Shabbat")
+    got = E.agreed([[a, other], [b], [_err("p3", source="דבר אחר")]])
+    assert len(got) == 1 and got[0]["found_by"] == [0, 1] and got[0]["severity"] == "minor"   # the milder of the two
+    assert E.agreed([[a, a]], 2) == []                     # one judge saying it twice is one judge
+    assert len(E.agreed([[a], [b], [a]], 3)) == 1 and E.agreed([[a], [b], [other]], 3) == []
+
+
+def test_agree_sets_two_translators_side_by_side(tmp_path, capsys):
+    e1, e2 = _err(), _err("p2", source="שמרו את השבת", translation="keep Shabbat", sev="major")
+    o1 = _kept(tmp_path, "o-j1", {"P 1": [e1, e2], "P 2": [e1]}, refs=REFS[:4], judge="j1", text="O")
+    o2 = _kept(tmp_path, "o-j2", {"P 1": [e2]}, refs=REFS[:3], judge="j2", text="O")
+    s1 = _kept(tmp_path, "s-j1", {"P 3": [e1]}, refs=REFS[:4], judge="j1", model="m2", text="S")
+    s2 = _kept(tmp_path, "s-j2", {"P 3": [e1, e2], "P 4": [e2]}, refs=REFS[:4], judge="j2", model="m2", text="S")
+    res = E.agree_runs([E.read_json(o1 / "results.json"), E.read_json(o2 / "results.json")])
+    assert res["passages"] == 3 and [j["errors"] for j in res["judges"]] == [3, 1]
+    assert res["agreed"] == {"errors": 1, "major": 1, "weighted": pytest.approx(13.89), "passages_with_none": 2}
+    assert [e["id"] for e in res["per"]["P 1"]] == ["p2"] and res["translator"] == "m1"
+    ns = argparse.Namespace(runs=[str(o1), str(o2)], other=[str(s1), str(s2)], need=2, calibration=False,
+                            out=str(tmp_path / "agree.json"))
+    assert E.cmd_agree(ns) == 0
+    out = capsys.readouterr().out
+    assert "3 passages" in out                              # the passages both translators have under both judges
+    assert "| m1 | 2 judges agree | 1 | 1 |" in out and "| m2 | 2 judges agree | 1 | 0 |" in out
+    assert "| m2 | j2 | 2 | 1 |" in out                     # P 4 is not among the three
+    assert len(json.loads((tmp_path / "agree.json").read_text(encoding="utf-8"))) == 2
+    # folders that do not hold one set of translations are refused
+    bad = E.agree_runs([E.read_json(o1 / "results.json"), E.read_json(s2 / "results.json")])
+    assert "do not hold the same translation" in bad["error"]
+    ns = argparse.Namespace(runs=[str(o1), str(s2)], other=None, need=2, calibration=False, out=None)
+    assert E.cmd_agree(ns) == 2
+    # planted errors every judge caught
+    for name, hits in (("c1", [True, True, False]), ("c2", [True, False, False])):
+        E.write_json(tmp_path / f"{name}.json", {"judge": name, "detail": [
+            {"ref": f"P {i}", "kind": "flip", "id": "p1", "caught": h} for i, h in enumerate(hits)]})
+    ns = argparse.Namespace(runs=[str(tmp_path / "c1.json"), str(tmp_path / "c2.json")], other=None, need=2,
+                            calibration=True, out=None)
+    assert E.cmd_agree(ns) == 0
+    out = capsys.readouterr().out
+    assert "c1: 2 of 3" in out and "c2: 1 of 3" in out and "found by 2 judges at least: 1 of 3" in out
+
+
+def test_another_judge_over_the_translations_a_run_kept(tmp_path, monkeypatch, capsys):
+    put_passages(tmp_path, [passage("A 1"), passage("B 2", "gemara")])
+    model, judge = FakeModel(dict(zip(HE, EN))), FakeJudge()
+    monkeypatch.setattr(T, "get_provider", lambda name, **kw: model)
+    monkeypatch.setattr(E, "judge_provider", lambda a: judge)
+    assert E.cmd_run(args(tmp_path, judge=True, out=str(tmp_path / "first"), limit=1)) == 0
+    assert len(model.calls) == 1 and judge.calls == 1
+    # another judge, another translator named on the command line: nothing is translated, the kept run's model stands
+    a = args(tmp_path, judge=True, judge_model="j2", model="someone-else", from_run=str(tmp_path / "first"))
+    assert E.cmd_run(a) == 0
+    assert len(model.calls) == 1 and judge.calls == 2
+    assert "1 of the chosen passages are not in" in capsys.readouterr().out
+    r = json.loads((tmp_path / "out" / "results.json").read_text(encoding="utf-8"))
+    first = json.loads((tmp_path / "first" / "results.json").read_text(encoding="utf-8"))
+    assert r["config"]["model"] == "m1" and r["config"]["judge_model"] == "j2" and r["config"]["from_run"]
+    assert [p["translation"] for p in r["passages"]] == [p["translation"] for p in first["passages"]]
+    assert r["passages"][0]["kept"] is True and r["passages"][0]["made"] == first["passages"][0]["made"]
+    assert r["config"]["prompt"] == first["config"]["prompt"]
+    assert E.agree_runs([first, r])["passages"] == 1
+    # calibration is kept under the judge's name too, so judges can be set side by side
+    assert E.cmd_calibrate(args(tmp_path, from_run=str(tmp_path / "out"), n=1, judge_model="j2")) == 0
+    assert (tmp_path / "out" / "calibration-j2.json").exists() and (tmp_path / "out" / "calibration.json").exists()
+
+
+def test_the_old_wording_through_todays_tool(tmp_path, monkeypatch):
+    import subprocess
+    try:
+        there = subprocess.run(["git", "-C", str(E.ROOT), "rev-parse", "HEAD"], capture_output=True).returncode == 0
+    except OSError:
+        there = False
+    if not there:
+        pytest.skip("not a git checkout")
+    dest = E.code_of("HEAD", tmp_path)
+    assert (dest / "preserved_translations" / "prompt.py").exists() and dest.parent == tmp_path / "code"
+    assert E.code_of("HEAD", tmp_path) == dest                                # unpacked once
+    seen = {}
+
+    def fake_run(cmd, env=None, **kw):
+        seen.update(cmd=cmd, env=env)
+        return argparse.Namespace(returncode=7)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(E, "code_of", lambda rev, cache: dest)
+    argv = ["run", "--code-of", "abc123", "--take", "2", "--out", "x", "--code-of=zzz"]
+    assert E.rerun_with("abc123", tmp_path, argv) == 7
+    assert seen["cmd"][2:] == ["run", "--take", "2", "--out", "x"] and seen["cmd"][1].endswith("eval_translation.py")
+    assert seen["env"]["PYTHONPATH"] == str(dest) and seen["env"][E.CODE_ENV] == "abc123"

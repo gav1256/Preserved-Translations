@@ -123,6 +123,37 @@ judge's answers are kept in `~/.cache/preserved-translations/translation-eval` (
    today's rules and the second run's conventions, over the passages both have, so an old run is
    measured the same way as the new one (the judge's numbers are the kept ones).
 
+5. How far does the score move with nothing changed? Translate the same passages again with the same
+   wording (`--take 2`, `--take 3`: kept beside the first) and set the runs side by side:
+
+       python tools/eval_translation.py spread /tmp/tr-eval/take1 /tmp/tr-eval/take2 /tmp/tr-eval/take3 --write
+
+   `--write` keeps the numbers (no text) in `translation_eval/spread.json`. Round 12, Opus, 24 held-out
+   passages, judge Sonnet: 1, 4 and 10 judged errors (0, 1, 2 major) in three runs of one wording.
+
+6. Is a change of wording better? Run the new wording with `--against OLD_OUT`. The tool says "better"
+   only when both runs were translated afresh and within `--fresh-hours` (24) of each other, by one
+   translator, under one judge, on the same held-out passages, with two different wordings, and the
+   new run has fewer errors by more than two runs of one wording differ (`spread.json`, carried over to
+   the number of passages). Otherwise it prints "no verdict on the change" with the reasons, or "not
+   shown to be better", and ends with exit code 3. The old wording is run through today's tool with
+   `--code-of REV` (the `preserved_translations` of that commit, unpacked under `CACHE/code/`):
+
+       python tools/eval_translation.py run ... --code-of HEAD~1 --take 2 --out /tmp/tr-eval/old
+       python tools/eval_translation.py run ... --take 2 --against /tmp/tr-eval/old --out /tmp/tr-eval/new
+
+   (`--take 2` on both, so neither is an answer kept from another day.)
+
+7. A judge that made neither translation. `run --from-run OUT --judge --judge-model M` translates
+   nothing: it puts another judge over the translations a run kept. `agree` then counts the errors
+   several judges report at the same place (same paragraph, quoted words in common):
+
+       python tools/eval_translation.py agree OPUS-by-sonnet OPUS-by-opus OPUS-by-fable \
+           --with SONNET-by-sonnet SONNET-by-opus SONNET-by-fable --need 2
+
+   `calibrate` also writes `calibration-<judge>.json`; `agree --calibration A.json B.json` counts the
+   planted errors every judge caught.
+
 | number | meaning (1.0 or 100 is best unless said) |
 |---|---|
 | `det` | 0-100, mean of the free checks below that apply |
