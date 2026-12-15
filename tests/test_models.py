@@ -33,3 +33,15 @@ def test_resolve_and_cache(tmp_path, monkeypatch):
     monkeypatch.delenv("XAI_API_KEY", raising=False)
     assert M.refresh("xai", api_key=None) is None  # no key: nothing read, nothing lost
     assert M.models_for("anthropic")[0] == "claude-opus-6-0"
+
+
+def test_what_was_measured_for_a_model_is_one_line_for_the_picker():
+    assert "Half the cost of Opus" in M.note("claude-sonnet-5-5")
+    assert M.note("anthropic/claude-haiku-5.5") == M.note("claude-haiku-5-5") and "three times" in M.note("claude-haiku-5-5")
+    assert M.note("claude-haiku-5-5-20261001") == M.note("claude-haiku-5-5")
+    assert M.note("gpt-6.3-astra") == "" and M.note(None) == "" and M.note("auto") == ""
+    for m, row in M.MEASURED.items():
+        assert m in M.FALLBACK["anthropic"] and row["note"] and row["usd_per_1000_words"] > 0
+    # the cheaper the model, the less it costs here too
+    cost = [M.MEASURED[m]["usd_per_1000_words"] for m in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")]
+    assert cost == sorted(cost, reverse=True)

@@ -42,6 +42,7 @@ from pathlib import Path
 
 from sefer_ocr import flow
 from . import check as chk
+from . import glosses
 from . import notes as nt
 from .files import read_json, write_json, write_text
 from .prompt import PROFILE_SYSTEM, conventions_text, request_text, with_places
@@ -333,6 +334,12 @@ def merge_terms(terms: list[dict], new: list, page: str, fixed: list[dict] = (),
         if not k or any(f in have for f in forms):
             was = next((own[f] for f in forms if f in own), None)
             tgt = " ".join(str(t["target"]).split())
+            if was is not None and was.get("by") == "gloss":
+                # a word known only from a gloss in the text (glosses.py) is now a term the translator chose
+                was.update(target=tgt, note=t.get("note") or was.get("note", ""))
+                del was["by"]
+                n += 1
+                continue
             if was is not None and not same_rendering(was.get("target", ""), tgt):
                 v = was.setdefault("variants", {}).setdefault(tgt, {"n": 0, "first": page})
                 v["n"] += 1
@@ -382,8 +389,10 @@ def terms_in(terms: list[dict], text: str) -> list[tuple[dict, bool]]:
 def relevant_terms(terms: list[dict], text: str) -> list[dict]:
     """Glossary entries whose term occurs in the text being translated: as
     whole words, or with Hebrew prefix letters joined to its first word.
-    Terms found as written come first."""
-    hits = [x for x, _ in terms_in(terms, text)]
+    Terms found as written come first. A word that is in the list only
+    because the text once glossed it (by "gloss": glosses.py) is not a
+    rendering to follow and is not sent here."""
+    hits = [x for x, _ in terms_in([t for t in terms if not (isinstance(t, dict) and t.get("by") == "gloss")], text)]
     return [{k: v for k, v in x.items() if k in ("source", "target", "note") and v} for x in hits[:GLOSSARY_MAX]]
 
 
@@ -917,6 +926,10 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
     budget = chunk_budget(sty, provider, chunk_chars)
     state = _state(work, sty.id)
     sys_prompt = sty.system(src, tgt)
+    # glosses the translation gives ("asmachta (a scriptural support)") are kept in the word list, so a
+    # word is glossed once in the book (glosses.py); a type with its own fixed glosses does that itself
+    collect_glosses = tgt == "English" and not sty.first_glosses
+    page_now = [""]
     before = Before()
     vocab = chk.vocabulary(())    # the words of the book's translation so far: tells a garbled word from a rare one
     if only_paras:
@@ -938,6 +951,10 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
         pl = {"book": book_ctx, "glossary": relevant_terms(fixed + terms, text)}
         if sty.first_glosses:
             pl["already_glossed"] = list(state["glossed"])
+        elif collect_glosses:
+            glossed = glosses.already(terms, text, page_now[0])
+            if glossed:     # said in the request itself: the instructions stay as they were measured
+                pl["glossed_earlier"] = {"words": glossed, "rule": glosses.RULE}
         pl.update(before=before.of(i["_stream"] for i in items if not i.get("keep")),
                   paragraphs=[{k: v for k, v in i.items() if not k.startswith("_")} for i in items],
                   after=after)
@@ -1109,6 +1126,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             missing.append(stem)
             continue
         at[0] = k
+        page_now[0] = stem
         tick(stem)
         units, items = [], []
         for para in lay["paragraphs"]:
@@ -1217,6 +1235,10 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             if sty.first_glosses:
                 _note_glosses(state, sty, got.values())
                 write_json(work / "style_state.json", state, indent=None)
+            elif collect_glosses and glosses.collect(
+                    terms, [(nt.strip(it["text"]), got.get(it["id"])) for it in chunk if not it.get("keep")],
+                    stem, fixed):
+                save_glossary(work, terms)
             if len(chunks) > 1:
                 print(f"  {stem}: request {ci + 1} of {len(chunks)} done", flush=True)
         if waiting:

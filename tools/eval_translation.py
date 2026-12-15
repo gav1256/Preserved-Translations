@@ -5,7 +5,8 @@ and what comes back is scored.
 
     python tools/eval_translation.py fetch                       # passages from Sefaria -> ~/.cache
     python tools/eval_translation.py run --provider gemini --model gemini-flash-latest \
-        --per-genre 4 --judge --out /tmp/tr-eval/base             # translate, score, judge
+        --per-genre 4 --judge --out /tmp/tr-eval/base             # translate, score, judge (held-out passages)
+    python tools/eval_translation.py leaks                       # are the prompts' examples from an eval text?
     python tools/eval_translation.py calibrate --from /tmp/tr-eval/base --n 12   # does the judge see seeded errors?
     python tools/eval_translation.py compare /tmp/tr-eval/base /tmp/tr-eval/new
 
@@ -32,8 +33,12 @@ With --judge: an MQM-style error list from a model with a fixed rubric
 critical 10), as a 0-100 score and as weighted errors per 1000 source words.
 `calibrate` plants known errors (a dropped sentence, a changed number, a
 flipped ruling) into translations and reports how many the judge finds.
-`run --skip N` takes the passages after the first N of each genre (a held-out
-set). Requests made through the Anthropic provider are counted in tokens and
+refs.json names the passages a prompt may be tuned on ("tune"); every other
+passage is held out, and `run` scores the held-out ones unless told otherwise
+(--split tune / all). `fetch` also writes fingerprints.json (hashes of word
+triples of the published translations, no text), and `leaks` looks for the
+example sentences of the prompts in the eval texts: an example taken from a
+passage would be tuning on the test. Requests made through the Anthropic provider are counted in tokens and
 USD at the end of `run` and `calibrate` (and in CACHE/spend.jsonl).
 """
 from __future__ import annotations
@@ -191,7 +196,12 @@ def cmd_fetch(a) -> int:
     refs = read_json(a.refs)
     cache = Path(a.cache) / "passages"
     cache.mkdir(parents=True, exist_ok=True)
-    rows, skipped = [], []
+    rows, skipped, prints = [], [], {}
+    tune = set(refs.get("tune") or [])
+    unknown = tune - {r for items in refs["genres"].values() for r in items}
+    if unknown:
+        print("in \"tune\" but in no genre: " + ", ".join(sorted(unknown)))
+        return 2
     for genre, items in refs["genres"].items():
         for ref in items:
             path = cache / (sha(ref) + ".json")
@@ -209,16 +219,101 @@ def cmd_fetch(a) -> int:
                     continue
                 p["genre"] = genre
                 write_json(path, p)
-            rows.append({"ref": ref, "genre": genre, "hash": passage_hash(p), "paragraphs": len(p["he"]),
+            prints[passage_hash(p)] = "".join(sorted(fingerprint(" ".join(p["en"]))))
+            rows.append({"ref": ref, "genre": genre, "split": "tune" if ref in tune else "held",
+                         "hash": passage_hash(p), "paragraphs": len(p["he"]),
                          "he_letters": sum(he_letters(t) for t in p["he"]),
                          "en_chars": sum(len(t) for t in p["en"]),
                          "he_version": p["he_version"], "he_licence": p["he_licence"],
                          "en_version": p["en_version"], "en_licence": p["en_licence"]})
     write_json(a.manifest, {"source": "Sefaria API v3; texts are cached outside the repository",
                             "passages": rows, "skipped": skipped})
+    write_json(Path(a.manifest).with_name("fingerprints.json"), {
+        "note": "Per passage (its hash in manifest.json): the first 5 hex digits of a hash of every run of "
+                f"{GRAM} words of the published translation, joined. No text. Written by `fetch`; "
+                "tests/test_eval_translation.py checks the prompts' example sentences against it.",
+        "passages": prints})
     by = Counter(r["genre"] for r in rows)
-    print(f"{len(rows)} passages ({', '.join(f'{g} {n}' for g, n in by.items())}); {len(skipped)} skipped")
+    held = sum(r["split"] == "held" for r in rows)
+    print(f"{len(rows)} passages ({', '.join(f'{g} {n}' for g, n in by.items())}); "
+          f"{len(rows) - held} to tune on, {held} held out; {len(skipped)} skipped")
     return 0
+
+
+# ---------------------------------------------------------------- examples of the prompt against the eval texts
+
+GRAM = 3        # words in a run
+SHARED = 2      # an example shares at least this many runs with one passage, and at least
+SHARE = 0.5     # this part of all its runs: it was taken from that passage
+
+
+def _grams(text: str) -> set[str]:
+    w = re.findall(r"[a-z]+", unicodedata.normalize("NFKD", text).lower().replace("'", "").replace("’", ""))
+    return {" ".join(w[i:i + GRAM]) for i in range(len(w) - GRAM + 1)}
+
+
+def fingerprint(text: str) -> set[str]:
+    return {hashlib.sha256(g.encode()).hexdigest()[:5] for g in _grams(text)}
+
+
+def quoted(text: str) -> list[str]:
+    """What stands in double quotes in an instruction text (the mark inside
+    a Hebrew abbreviation, רמב"ם, is not a quote)."""
+    text = re.sub(r'(?<=[א-ת])"(?=[א-ת])', "״", text)
+    return [re.sub(r"\s+", " ", m).strip() for m in text.split('"')[1::2]]
+
+
+def prompt_examples() -> list[str]:
+    """The example sentences of every instruction text the app sends: what
+    stands in double quotes there, when it is long enough to be a sentence
+    (the names of JSON fields and single words are not examples)."""
+    from preserved_translations import prompt as P
+    from preserved_translations import styles
+    texts = [P.SYSTEM, *P.EXTRA.values(), P.EDIT_TASK, P.AUDIT, P.PROFILE_SYSTEM,
+             *(c for group in P.CONVENTIONS.values() for c in group.values())]
+    for sty in styles.STYLES.values():
+        texts.append(sty.system("Hebrew", sty.target or "English"))
+    out = []
+    for t in texts:
+        for m in quoted(t):
+            if len(_grams(m)) >= SHARED and m not in out:
+                out.append(m)
+    return out
+
+
+def leaks(examples: list[str], prints: dict[str, set[str]]) -> list[tuple[str, str]]:
+    """(example, passage) for every example taken from a passage: SHARED or
+    more of its word runs, and SHARE of them all, stand in that one passage.
+    prints: {passage: set of fingerprints}."""
+    out = []
+    for ex in examples:
+        f = fingerprint(ex)
+        need = max(SHARED, -(-len(f) * SHARE // 1))
+        out += [(ex, name) for name, have in prints.items() if len(f & have) >= need]
+    return out
+
+
+def cmd_leaks(a) -> int:
+    """The prompts' examples against the eval texts themselves (the cache):
+    the published translations and every kept translation of a model, which
+    is where an example copied out of a judged run would show."""
+    cache = Path(a.cache)
+    prints, names = {}, {}
+    for p in load_passages(cache, a.manifest):
+        names[passage_hash(p)] = p["ref"]
+        prints[p["ref"]] = fingerprint(" ".join(p["en"]))
+    for path in sorted((cache / "translations").glob("*/*.json")):
+        res = read_json(path) or {}
+        ref = res.get("ref") or names.get(path.stem)
+        if ref:
+            prints.setdefault(ref, set()).update(fingerprint(" ".join(res.get("translation") or [])))
+    ex = prompt_examples()
+    found = leaks(ex, prints)
+    for e, ref in found:
+        print(f"  \"{e}\" is in {ref}")
+    print(f"{len(ex)} example sentences against {len(prints)} passages: "
+          + (f"{len(found)} taken from an eval text" if found else "none from an eval text"))
+    return 1 if found else 0
 
 
 def load_passages(cache: Path, manifest: Path = MANIFEST) -> list[dict]:
@@ -227,22 +322,27 @@ def load_passages(cache: Path, manifest: Path = MANIFEST) -> list[dict]:
         p = read_json(Path(cache) / "passages" / (sha(row["ref"]) + ".json"))
         if p is not None:
             p["genre"] = row["genre"]
+            p["split"] = row.get("split") or "held"   # only what refs.json names under "tune" is tuned on
             out.append(p)
     return out
 
 
 def choose(passages: list[dict], per_genre: int | None, genres=None, limit: int | None = None,
-           skip: int = 0) -> list[dict]:
+           skip: int = 0, split: str | None = None) -> list[dict]:
     """The first `per_genre` of each genre, spread over that genre's books.
-    skip: leave out the first `skip` of each genre in that same order and
-    take the next ones: a held-out set, passages a prompt was not tuned on."""
+    split: "tune" (the passages refs.json lets a prompt be tuned on), "held"
+    (all the others, in the order refs.json has them, so that a small run is
+    the head of a larger one) or None / "all".
+    skip: leave out the first `skip` of each genre in that same order."""
     by = defaultdict(list)
     for p in passages:
-        if not genres or p["genre"] in genres:
+        if (not genres or p["genre"] in genres) and split in (None, "all", p.get("split") or "held"):
             by[p["genre"]].append(p)
     out = []
     for g, ps in by.items():
-        if per_genre:
+        if split == "held":
+            ps = ps[skip:skip + per_genre] if per_genre else ps[skip:]
+        elif per_genre:
             books = defaultdict(list)
             for p in ps:
                 books[p["title"]].append(p)
@@ -807,6 +907,26 @@ def summarise(rows: list[dict], cons: dict | None = None) -> dict:
     return out
 
 
+SPLIT_NAMES = {"held": "held-out", "tune": "tuning set"}
+
+
+def split_lines(rows: list[dict]) -> dict:
+    """The run's numbers apart for held-out passages and for those a prompt
+    may be tuned on: the held-out line is the one to report."""
+    out = {}
+    for name in ("held", "tune"):
+        rs = [r for r in rows if (r.get("split") or "held") == name]
+        if not rs:
+            continue
+        errs = [e for r in rs for e in (r.get("judge") or {}).get("errors", [])]
+        judged = [r for r in rs if r.get("judge")]
+        out[name] = {"passages": len(rs), "chrf": mean([r.get("chrf") for r in rs]),
+                     "err_per_1000w": mean([r.get("err_per_1000w") for r in rs]),
+                     "errors": len(errs) if judged else None,
+                     "major": sum(e.get("severity") in ("major", "critical") for e in errs) if judged else None}
+    return out
+
+
 def table(summary: dict) -> str:
     cols = [("passages", "n"), ("det_score", "det"), ("mqm", "mqm"), ("err_per_1000w", "err/1000w"),
             ("chrf", "chrF"), ("chrfpp", "chrF++"), ("ratio", "len"), ("ids_returned", "ids"),
@@ -911,7 +1031,10 @@ def judge(passage: dict, source: list[str], translation: list[str], provider, a,
 def judge_provider(a):
     from preserved_translations.providers import get_provider
     kw = {"model": a.judge_model} if a.judge_model else {}
-    return get_provider(a.judge_provider, **kw)
+    prov = get_provider(a.judge_provider, **kw)
+    if hasattr(prov, "usage_as"):       # the judge's tokens apart from the translator's, also when one model does both
+        prov.usage_as = f"{prov.usage_as} (judge)"
+    return prov
 
 
 # ---------------------------------------------------------------- seeded errors (does the judge see them?)
@@ -1045,8 +1168,9 @@ def cmd_run(a) -> int:
     from preserved_translations import styles
     from preserved_translations.styles import packs
     cache = Path(a.cache)
+    split = getattr(a, "split", None) or "held"
     passages = choose(load_passages(cache, a.manifest), a.per_genre,
-                      set(a.genres.split(",")) if a.genres else None, a.limit, getattr(a, "skip", 0) or 0)
+                      set(a.genres.split(",")) if a.genres else None, a.limit, getattr(a, "skip", 0) or 0, split)
     if not passages:
         print("no passages in the cache: run `fetch` first")
         return 2
@@ -1061,7 +1185,7 @@ def cmd_run(a) -> int:
     def one(p):
         res = translate_passage(p, a, cache, state)
         row = score_passage(p, res, fixed, sty.target or "English", conv)
-        row["hash"] = res["hash"]
+        row["hash"], row["split"] = res["hash"], p.get("split") or "held"
         if jprov is not None and any(res["translation"]):
             try:
                 j = judge(p, res["source"], res["translation"], jprov, a, cache, jstate)
@@ -1100,9 +1224,11 @@ def cmd_run(a) -> int:
                                          "judge_provider", "judge_model")}
     config["judge"] = bool(a.judge)
     config["conventions"] = conv
+    config["split"] = split
+    by_split = split_lines(rows)
     # summary.json has numbers and refs only; results.json also holds the texts (keep OUT outside the repository)
     write_json(out / "summary.json", {
-        "config": config, "summary": summary, "consistency": cons,
+        "config": config, "summary": summary, "by_split": by_split, "consistency": cons,
         "requests": {"translate": state["n"], "judge": jstate["n"]}, "stopped": stopped,
         "passages": [{k: v for k, v in r.items() if k != "judge"} for r in rows]})
     write_json(out / "results.json", {"config": config, "passages": [
@@ -1111,6 +1237,14 @@ def cmd_run(a) -> int:
         for r, res in zip(rows, results)]})
     print()
     print(table(summary))
+    print()
+    for name, b in by_split.items():
+        print(f"{SPLIT_NAMES[name]}: {b['passages']} passages"
+              + (f", {b['errors']} judge errors ({b['major']} major or worse), "
+                 f"{b['err_per_1000w']:.2f} weighted errors / 1000 words" if b.get("err_per_1000w") is not None else "")
+              + (f", chrF {b['chrf']:.1f}" if b.get("chrf") is not None else ""))
+    if "held" not in by_split:
+        print("no held-out passage in this run: these numbers are of passages a prompt may have been tuned on")
     print(f"\noverall {summary['ALL']['overall']}  consistency {cons['probe_consistency']} "
           f"({cons['probe_words']} recurring words; mixed: {', '.join(cons['mixed']) or 'none'})")
     mk = [res["markers"] for res in results if res.get("markers")]
@@ -1210,12 +1344,14 @@ PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "cla
 
 def cost_of(usage: dict) -> dict:
     """{model: {requests, input, cache_write, cache_read, output}} with "usd"
-    on every model that has a price, and the sum under "total_usd"."""
+    on every model that has a price, and the sum under "total_usd". The
+    judge's requests stand under "<model> (judge)", so what translating
+    costs can be read apart from what scoring it costs."""
     out, total = {}, 0.0
     for model, u in sorted((usage or {}).items()):
         row = dict(u)
-        if model in PRICES:
-            pin, pout = PRICES[model]
+        if model.split(" (")[0] in PRICES:
+            pin, pout = PRICES[model.split(" (")[0]]
             row["usd"] = round((u.get("input", 0) + 1.25 * u.get("cache_write", 0) + 0.1 * u.get("cache_read", 0))
                                * pin / 1e6 + u.get("output", 0) * pout / 1e6, 4)
             total += row["usd"]
@@ -1289,8 +1425,10 @@ def main(argv=None) -> int:
                    help="give the Gemara passages the paragraph language the page reader finds (lang: Aramaic)")
     r.add_argument("--per-genre", type=int, default=None)
     r.add_argument("--skip", type=int, default=0,
-                   help="leave out the first N passages of each genre (a held-out set: with --per-genre 10 "
-                        "already used for tuning, --skip 10 --per-genre 4 takes the next four)")
+                   help="leave out the first N passages of each genre of the chosen set and take the next ones")
+    r.add_argument("--split", choices=("held", "tune", "all"), default="held",
+                   help="held (default): the passages no prompt was tuned on; tune: those refs.json names "
+                        "for tuning; all: both, with a line for each")
     r.add_argument("--genres", default="")
     r.add_argument("--limit", type=int, default=None)
     r.add_argument("--judge", action="store_true")
@@ -1307,13 +1445,18 @@ def main(argv=None) -> int:
     c.add_argument("--n", type=int, default=12)
     c.add_argument("--max-requests", type=int, default=None)
 
+    k = sub.add_parser("leaks", help="are the prompts' example sentences taken from an eval text?")
+    k.add_argument("--cache", default=str(default_cache()))
+    k.add_argument("--manifest", default=str(MANIFEST))
+
     m = sub.add_parser("compare", help="two runs side by side")
     m.add_argument("a")
     m.add_argument("b")
 
     a = ap.parse_args(argv)
     try:
-        return {"fetch": cmd_fetch, "run": cmd_run, "calibrate": cmd_calibrate, "compare": cmd_compare}[a.cmd](a)
+        return {"fetch": cmd_fetch, "run": cmd_run, "calibrate": cmd_calibrate, "compare": cmd_compare,
+                "leaks": cmd_leaks}[a.cmd](a)
     finally:
         if a.cmd in ("run", "calibrate"):
             report_spend(Path(a.cache), f"{a.cmd} {getattr(a, 'out', None) or getattr(a, 'from_run', '')}")
