@@ -371,6 +371,8 @@ def check_pages(book: Book, quiet: bool = False) -> dict:
 def item_id(entry: dict) -> str:
     """A name for one rescan request that stays the same when the book is
     checked again (the page keys, not the image numbers, which shift)."""
+    if entry.get("action") == "twin":
+        return f"twin:{entry['twin']['id']}"
     if entry.get("action") == "word":
         return f"word:{entry['where']['key']}:{entry['seg']}:{entry['line']}:{entry['word']}"
     refs = [entry.get(k) for k in ("where", "after", "before") if entry.get(k)]
@@ -627,6 +629,73 @@ def _page_refs(book: Book, rep: dict) -> dict:
 
 def word_count(book: Book, report: dict | None = None) -> int:
     return len(unclear_words(book, report, limit=None))
+
+
+GROUP_MIN = 2       # unclear words OCR read the same in this many places or more are one row of the table
+_EDGE = "()[],.;:!?-–—*"    # signs that stand round a word and are not part of it ("(פר" and "פר," are one word)
+
+
+def word_edges(token: str) -> tuple[str, str, str]:
+    """(what stands before the word, the word, what stands after): "(פר," -> ("(", "פר", ",")."""
+    core = token.strip(_EDGE)
+    if not core:
+        return "", token, ""
+    i = token.index(core)
+    return token[:i], core, token[i + len(core):]
+
+
+def word_rows(book: Book, report: dict | None = None, limit: int | None = WORD_ROWS) -> list[dict]:
+    """The unclear words as the table shows them: grouped by word. Words
+    OCR read with the same letters and marks (and, for an offered quote
+    mark, with the same offer) in GROUP_MIN places or more are one row: its
+    least sure place, with "group": all its places (that one first, then
+    in page order) and "core": the word without the signs round it, so
+    one look and one answer settle them together ("עמ: 5 places"). A comma
+    or bracket beside the word does not part them ("(פר" with "פר,"). A
+    word of one letter is never grouped. The LIMIT least sure rows of the
+    book; groups first (the most places first), then the single words in
+    page order."""
+    words = unclear_words(book, report, limit=None)
+    by: dict[tuple, list[dict]] = {}
+    for e in words:
+        by.setdefault((word_edges(e["ocr"])[1], word_edges(e.get("offer") or "")[1]), []).append(e)
+    conf = lambda e: e["conf"] if e["conf"] is not None else 100  # noqa: E731
+    groups, singles = [], []
+    for (core, offer), es in by.items():
+        if len(es) >= GROUP_MIN and len(core) >= 2:
+            first = min(es, key=conf)
+            groups.append({**first, "group": [first] + [e for e in es if e is not first], "core": core,
+                           "core_offer": offer})
+        else:
+            singles += es
+    rows = groups + singles
+    if limit is not None and len(rows) > limit:
+        keep = {id(r) for r in sorted(rows, key=conf)[:limit]}
+        rows = [r for r in rows if id(r) in keep]
+    order = {id(e): i for i, e in enumerate(words)}
+    singles = sorted((r for r in rows if "group" not in r), key=lambda r: order.get(id(r), 0))
+    return sorted((r for r in rows if "group" in r), key=lambda r: -len(r["group"])) + singles
+
+
+def fix_group(book: Book, entries: list[dict], text: str, how: str = "typed") -> int:
+    """The person looked at the places of one row of word_rows together and
+    gave them one answer: the word TEXT for each of ENTRIES (how='typed';
+    the signs round the word in each place stay: "(פר" becomes "(פר'"), or
+    each is right as read (how='right as read'; TEXT is not used). Each
+    place is the person's own answer (they saw every one), so each counts
+    in the readers' record. Returns how many took the answer."""
+    right = how.startswith("right as read")
+    text = word_edges(" ".join((text or "").split()))[1].strip()
+    if not (text or right) or not entries:
+        return 0
+    n = 0
+    # from the end of each line backwards, so a text of two words moves no word still to do
+    for e in sorted(entries, key=lambda e: (e["where"]["key"], e["seg"], e["line"], -e["word"])):
+        pre, _, post = word_edges(e.get("ocr", ""))
+        n += fix_word(book, e, e.get("ocr", "") if right else pre + text + post, how, recheck=False)
+    if len(text.split()) != 1 or n < len(entries):
+        check_pages(book, quiet=True)
+    return n
 
 
 def word_picture(book: Book, entry: dict, pad: float = 6.0):
@@ -1180,6 +1249,10 @@ def book_overview(book: Book) -> dict:
         out["photos"] = {names[k]: v for k, v in acts.items() if k in names}
         out["unclear_spots"] = acts.get("unclear", 0)
         out["unclear_words"] = word_count(book, rep)
+        from . import heads
+        twins = heads.twins(book)
+        if twins:                           # running heads read two ways: one answer each mends every page
+            out["head_twins"] = len(twins)
         sg = script_suggestion(book)
         if sg:
             out["pages_read_as"] = sg["label"]
@@ -1192,7 +1265,8 @@ def book_overview(book: Book) -> dict:
         out["next"] = "read the pages"
     elif st["translated"] < st["extracted"]:
         out["next"] = "translate"
-    elif out.get("paragraphs_to_look_at") or out.get("unclear_spots") or out.get("unclear_words"):
+    elif out.get("paragraphs_to_look_at") or out.get("unclear_spots") or out.get("unclear_words") \
+            or out.get("head_twins"):
         out["next"] = "look at what is listed, then make the editions"
     else:
         out["next"] = "make the editions" if not made else "done"
@@ -1354,6 +1428,11 @@ def row_cells(entry: dict) -> tuple[str, str, str]:
                                                  if " of " in entry["text"].split(":")[0] else ""))
     if act in ("order", "assumed"):
         return ("", "", entry["text"])
+    if act == "twin":
+        t = entry["twin"]
+        return (f"{sum(t['pages'].values())} pages", "running head",
+                "Which is printed: " + " or ".join(f"“{w}”\u200e ({t['pages'][w]})" for w in t["words"])
+                + "? One answer mends every page")
     w = entry.get("where") or {}
     img = _image_name(w) + (f", {w['side']} page" if w.get("side") else "")
     text = entry["text"]
@@ -1365,6 +1444,17 @@ def row_cells(entry: dict) -> tuple[str, str, str]:
     elif act == "unclear":
         reason = f"Unclear spot: OCR read “{entry.get('ocr', '')[:50]}”" + \
                  (" (clear photo, unusual type: type it)" if entry.get("clear") else "")
+    elif act == "word" and entry.get("group"):
+        n = len(entry["group"])
+        pages = []
+        for g in entry["group"]:
+            pg = _row_page(g) or str((g.get("where") or {}).get("image", ""))
+            if pg and pg not in pages:
+                pages.append(pg)
+        reason = (f"Unclear word in {n} places: OCR read “{(entry.get('core') or entry.get('ocr', ''))[:40]}”"
+                  + (f"; this book writes “{entry.get('core_offer') or entry['offer']}”" if entry.get("offer") else "")
+                  + ". Look at them together: one answer")
+        return (f"{n} places", ", ".join(pages[:4]) + ("…" if len(pages) > 4 else ""), reason)
     elif act == "word":
         reason = f"Unclear word: OCR read “{entry.get('ocr', '')[:40]}”"
     elif act == "move":
@@ -1396,7 +1486,7 @@ def place_on_row(book: Book, entry: dict, photos: list[Path], number_check: bool
     number_check, a photo whose printed page number is read and does not fit
     the row is not placed: {"ok": False, "number": n, "expected": "p. 12"}."""
     act = entry["action"]
-    if act in ("move", "remove", "order", "assumed", "word") or entry.get("done"):
+    if act in ("move", "remove", "order", "assumed", "word", "twin") or entry.get("done"):
         return {"ok": False, "reason": "this row takes no photo"}
     copies = [p for p in photos if book.copy_of(p)]
     photos = [p for p in photos if p not in copies]
@@ -1502,7 +1592,9 @@ def place_photo_files(book: Book, files: list[Path]) -> dict:
 def table_rows(book: Book, report: dict | None = None) -> list[dict]:
     """The rows of the "Pages to rescan" table: rows already done (a photo
     placed for them) first, with done=True, then what the check asks for,
-    with each page whose number was assumed as a row of its own."""
+    with each page whose number was assumed as a row of its own, then the
+    running heads read two ways (heads.rows) and the unclear words, grouped
+    by word (word_rows)."""
     rep = report or rescan_report(book)
     rows = []
     for d in book.info.get("rescan_done") or []:
@@ -1516,4 +1608,5 @@ def table_rows(book: Book, report: dict | None = None) -> list[dict]:
                                      f"counted as {r.get('printed')} from the pages around it."})
         else:
             rows.append(e)
-    return rows + unclear_words(book, rep)
+    from . import heads
+    return rows + heads.rows(book) + word_rows(book, rep)

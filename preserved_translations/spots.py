@@ -255,14 +255,17 @@ def resolve(book, chain: list[str] | None = None, ai: str = "", progress=None, *
     (resolve_words), through the readers of `chain`, then the quote marks
     of the pages not yet translated (quote_marks) and their running heads
     (running_heads). Returns what resolve_spots returns, with "words": what
-    resolve_words returns, "quotes": what quote_marks returns and "heads":
-    what running_heads returns. progress(done, total, page) is
+    resolve_words returns, "quotes": what quote_marks returns, "heads":
+    what running_heads returns and "twins": what heads.apply_answers returns (a book with such answers). progress(done, total, page) is
     called per page of the quote marks (the long part of a large book)."""
     r = resolve_spots(book, chain, ai, **ai_kw)
     r["words"] = resolve_words(book, chain, ai, **ai_kw)
     if chain is None or "heocr" in chain:
         r["quotes"] = quote_marks(book, progress=progress)
         r["heads"] = running_heads(book)
+    from . import heads
+    if heads.answers(book):                     # the person's answers on head twins, for pages read since
+        r["twins"] = heads.apply_answers(book)
     return r
 
 

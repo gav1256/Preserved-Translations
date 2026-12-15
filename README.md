@@ -194,7 +194,11 @@ letters and the word list knows the word; it is changed only to a known word
 in place of an unknown one. An AI model's word is only ever a suggestion
 unless such a reader read the same. What is left shows the readings (*Use
 "…"*). After you answer one word, the other unclear words OCR read the same
-way can take the same answer (*Fix 4 more like this*). In **Learn**, the
+way can take the same answer (*Fix 4 more like this*). A word OCR read the
+same in several places is one row of the table ("6 places"): *Look at the 6
+places…* shows each cut from its page with the word boxed and a tick; untick
+any that differs and give one answer for the rest (a bracket or comma beside
+the word stays as it is in each place). In **Learn**, the
 page's unclear words are boxed in red on the page itself: click one to mark
 it right, take a reader's reading, or type it.
 
@@ -231,6 +235,17 @@ right on about half). The second reader reads each head; where the two
 differ, its reading is taken when all its words are words the book's heads
 share, and OCR's are not (or the word list knows its word better and OCR read
 that word in a head elsewhere too). Noted and checkable like any settled spot.
+
+**A head read two ways: asked once.** Some misreadings no reader can settle,
+because OCR makes them page after page (`שעד` for `שער`: on one book 151
+pages against 134). Where a head has two readings one letter apart, each on
+many pages and mixed through the book, the table asks *Which is printed?* and
+shows a head of each cut from its page. One answer mends every page (four
+answers mended 240 heads of that book), and is kept for pages read later.
+*Both are printed* changes nothing and is not asked again. Pages already
+translated keep their translation: only the head changes, and where the same
+head, read right, is translated elsewhere in the book, that translation is
+put in without asking any model.
 
 **Update this book (Book menu).** A book read by an older version gets the
 newer repairs without any page being read again: quote marks of abbreviations

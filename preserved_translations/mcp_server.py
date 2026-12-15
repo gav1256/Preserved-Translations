@@ -41,7 +41,8 @@ how far it is. Before translating a Hebrew book into English, show the person
 names_and_terms and ask if they want a change. After translating, show
 paragraphs_to_look_at and words_to_look_at (change a word everywhere with
 change_word). readers_record says how often each reader was right by the
-person's own answers. book_overview says where a book stands in one
+person's own answers. head_twins lists running heads read two ways (one
+answer mends every page). book_overview says where a book stands in one
 call. Other editions (clean rebuilt pages, the flowing
 edition, facing pages, the website) come from make_outputs; backup_book saves
 the whole book as one file."""
@@ -482,6 +483,38 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
                 f" OCR read {len(like)} more unclear words just the same way: ask the person whether they get "
                 "the same answer, then call again for one of them with also_same true." if like else "")
         return ("Kept as read." if same else "Saved. The page will be translated again.") + more
+
+    @server.tool()
+    def head_twins(book_id: str) -> str:
+        """Running heads the book has in two (or more) readings one letter
+        apart, each on many pages (OCR misreads a head the same way page
+        after page): "words" with the number of pages each stands on, and
+        the word the Hebrew word list knows best ("word_list_prefers": a
+        hint, not the answer). Ask the person which is printed (they can see
+        the book), then call answer_head_twin: one answer mends every page."""
+        from . import heads
+        b = lib.get(book_id)
+        got = [{"twin": t["id"], "words": [{"word": w, "pages": t["pages"][w], "first_page": t["keys"][w][0]}
+                                           for w in t["words"]], "word_list_prefers": t["suggest"]}
+               for t in heads.twins(b)]
+        return json.dumps(got, ensure_ascii=False, indent=1) if got else "No running head is read two ways."
+
+    @server.tool()
+    def answer_head_twin(book_id: str, twin: str, printed: str = "") -> str:
+        """The person's answer for one entry of head_twins: printed = the
+        word they say is printed (one of its words; never your own guess);
+        empty = more than one of them is printed (different heads: nothing
+        changes, not asked again). Every head with one of the other words
+        is mended; translated pages keep their translation."""
+        from . import heads
+        b = lib.get(book_id)
+        t = next((t for t in heads.twins(b) if t["id"] == twin), None)
+        if t is None:
+            return "No such entry: see head_twins."
+        printed = " ".join(printed.split())
+        if printed and printed not in t["words"]:
+            return "Not saved: printed must be one of " + ", ".join(t["words"]) + ", or empty."
+        return heads.said(quiet(heads.answer, b, t, printed), printed)
 
     @server.tool()
     def set_spot_text(book_id: str, page_key: str, spot: str, text: str) -> str:
