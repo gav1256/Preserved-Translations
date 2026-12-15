@@ -17,9 +17,10 @@ doubt score for each stored word. The app's part is here:
     paragraph more or less) is translated again as a whole: its
     translation moves to work/audit/earlier/, as for any page translated
     again;
-* offer(book): should the app offer the update? Asked once: a "Not now"
-  is remembered for exactly these changes, so a newer engine that would
-  change something else is offered again.
+* offer(book): should the app offer the update? Looked at once per engine
+  version, and asked once: a "Not now" is remembered for exactly these
+  changes, so a newer engine that would change something else is offered
+  again.
 """
 from __future__ import annotations
 
@@ -218,10 +219,13 @@ def apply(book, copy: bool = True) -> dict:
 
 
 def stale(book) -> bool:
-    """Has the book or the engine changed since offer() last looked (so
-    that it would make its dry run again)?"""
+    """Would offer() make its dry run? Only for a book it has not looked at
+    with this engine yet. Pages the person fixes or reads again later are
+    this engine's own work, so they do not call for another look (a look
+    after every fixed word would cost a second or two of the computer each
+    time)."""
     c = book.info.get("update_check")
-    return not isinstance(c, dict) or c.get("layouts") != layout_stamp(book.work) or c.get("engine") != engine_stamp()
+    return not isinstance(c, dict) or c.get("engine") != engine_stamp()
 
 
 def note_check(book, rep: dict, stamp: list | None = None) -> dict:
@@ -236,8 +240,8 @@ def note_check(book, rep: dict, stamp: list | None = None) -> dict:
 def offer(book, force: bool = False) -> dict | None:
     """Should the app offer to update this book? {"pages": n, "of": n,
     "digest"} or None. The dry run (a second or two for a large book) is
-    made only when the book's layouts or the engine changed since the last
-    look (stale); its answer is kept in the book's info."""
+    made once per book and engine version (stale); its answer is kept in
+    the book's info."""
     stamp = layout_stamp(book.work)
     if not stamp[0]:
         return None

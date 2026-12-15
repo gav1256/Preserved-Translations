@@ -134,7 +134,10 @@ def test_offered_once_and_again_only_for_other_changes(old, monkeypatch):
     assert update.offer(b)["digest"] == "other"
     monkeypatch.undo()
     update.apply(b)
+    assert update.stale(b)                                # looked at again after an update, once
     assert update.offer(b) is None and not update.stale(b)
+    (b.work / "layout" / "page_003.json").touch()         # a page changed later: no new look
+    assert not update.stale(b)
     # a book with no pages read, and one made before the engine kept its layouts this way
     lib = Library(b.root.parent)
     empty = lib.root / "empty"

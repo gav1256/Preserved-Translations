@@ -224,6 +224,10 @@ def test_update_offered_once_and_run_from_the_menu(window, monkeypatch):  # noqa
     as_read_by_engine(b.work)
     translated(b.work, "page_001")
     w.show_book()
+    w.qapp.processEvents()
+    assert not update.stale(b) and w.update_row.isHidden()     # looked at once per engine version, not after every change
+    b.save_info(update_check=None)                             # as when a newer engine is installed
+    w.show_book()
     assert wait_for(w.qapp, lambda: not w.update_row.isHidden())
     assert w.update_lbl.text() == ("This book was read by an older version. 3 pages can be updated without "
                                    "reading again.")
