@@ -197,6 +197,9 @@ def test_bad_translation_scores_lower_and_judge_is_scored(tmp_path, monkeypatch)
     # "Moses" and "Sabbath" in a book that writes Moshe and Shabbat: counted, and listed by passage
     assert row["conventions_kept"] == 0.5 and any("Moses" in w for w in row["convention_slips"])
     assert s["config"]["conventions"]["divine_name"] == "hashem"
+    # what the free check found on any answer of the passage (the reasons for a second request) is kept
+    assert any("much shorter" in w for w in row["check_found"]) and any("Moses" in w for w in row["check_found"])
+    assert T.chk.check.__module__ == "preserved_translations.check"   # the wrapper is taken off again
     out = tmp_path / "cmp"
     E.write_json(out / "summary.json", s)
     assert E.cmd_compare(argparse.Namespace(a=str(tmp_path / "out"), b=str(out))) == 0
@@ -364,3 +367,57 @@ def test_garbled_words_are_counted_per_passage():
     row = E.score_passage(passage(), res, [])
     assert row["garbled_words"] == 1
     assert E.score_passage(passage(), {"source": list(HE), "translation": list(EN)}, [])["garbled_words"] == 0
+
+
+def test_references_as_sefaria_writes_them_and_the_side_of_a_daf():
+    assert E.citations("(דברים לב:יז) וכן (שמות ז,א) וכן (משלי ה׳:י״ט) וכן (ערובין נד:)") == [[32, 17], [7, 1], [5, 19], [54]]
+    row = E.score_paragraph("כמו שאמרו (עירובין כב א) וכן נאמר (דברים לב:יז) זבחו",
+                            "As they said (Eruvin 22a), and so it is said (Devarim 32:17): they sacrificed")
+    assert (row["ref_numbers"], row["ref_numbers_kept"]) == (4, 4)
+    lost = E.score_paragraph("וכן נאמר (דברים לב:יז) זבחו", "And so it is said (Devarim 32): they sacrificed")
+    assert (lost["ref_numbers"], lost["ref_numbers_kept"]) == (2, 1)
+
+
+def test_a_held_out_set_is_the_passages_after_the_first_ones():
+    ps = [dict(passage(f"A {i}"), title="A") for i in range(4)] + [dict(passage(f"B {i}"), title="B") for i in range(2)]
+    first = [p["ref"] for p in E.choose(ps, 3)]
+    held = [p["ref"] for p in E.choose(ps, 2, skip=3)]
+    assert first == ["A 0", "B 0", "A 1"] and held == ["B 1", "A 2"] and not set(first) & set(held)
+    assert [p["ref"] for p in E.choose(ps, None, skip=5)] == ["B 1"]
+
+
+def test_cost_of_requests_and_spend_file(tmp_path, capsys):
+    c = E.cost_of({"claude-opus-5-5": {"requests": 2, "input": 1_000_000, "cache_write": 0, "cache_read": 0,
+                                       "output": 100_000},
+                   "some-other-model": {"requests": 1, "input": 5, "cache_write": 0, "cache_read": 0, "output": 5}})
+    assert c["claude-opus-5-5"]["usd"] == pytest.approx(6.0) and "usd" not in c["some-other-model"]
+    assert c["total_usd"] == pytest.approx(6.0)
+    from preserved_translations.providers import anthropic_provider as AP
+    old = dict(AP.USAGE)
+    AP.USAGE.clear()
+    try:
+        assert E.report_spend(tmp_path, "nothing asked") is None and not (tmp_path / "spend.jsonl").exists()
+
+        class U:
+            input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens = 100, 50, 2000, None
+        AP._count("claude-sonnet-5-5", U())
+        AP._count("claude-sonnet-5-5", U())
+        AP._count("claude-sonnet-5-5", None)
+        assert AP.USAGE["claude-sonnet-5-5"] == {"requests": 2, "input": 200, "cache_write": 4000, "cache_read": 0,
+                                                 "output": 100}
+        got = E.report_spend(tmp_path, "run x")
+        assert got["total_usd"] == pytest.approx((200 + 1.25 * 4000) * 2 / 1e6 + 100 * 10 / 1e6, abs=1e-4)
+        line = json.loads((tmp_path / "spend.jsonl").read_text(encoding="utf-8").splitlines()[0])
+        assert line["what"] == "run x" and line["claude-sonnet-5-5"]["requests"] == 2
+        assert "claude-sonnet-5-5 2 requests" in capsys.readouterr().out
+    finally:
+        AP.USAGE.clear()
+        AP.USAGE.update(old)
+
+
+def test_judge_entries_that_call_the_rendering_correct_are_not_counted():
+    reply = json.dumps({"errors": [
+        {"id": "p1", "category": "accuracy", "severity": "minor", "why": "The rendering is correct."},
+        {"id": "p1", "category": "accuracy", "severity": "minor", "why": "Rendering is acceptable, but X is clearer."},
+        {"id": "p1", "category": "accuracy", "severity": "major", "why": "The rendering is incorrect: the son asks."}]})
+    assert [e["severity"] for e in E.parse_errors(reply)] == ["major"]

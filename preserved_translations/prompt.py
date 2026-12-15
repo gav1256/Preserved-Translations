@@ -72,10 +72,17 @@ Rules:
    (midrash, derashah, a gematria or a play on a word) is translated the way
    the passage itself reads it, with the word sense and syntax its argument
    uses, so that the proof still proves in {tgt}; where that differs from the
-   verse's usual sense, the usual sense may follow once, briefly, in [square
-   brackets]. A verse quoted for its plain meaning keeps its usual rendering.
+   verse's plain sense, the plain sense may follow once, briefly, in square
+   brackets that say what they are: [plain sense: "..."]. The word the
+   interpretation turns on is translated by the sense the passage gives it,
+   and its transliteration, when the play is on its sound, stands beside
+   that sense, not in place of it. A verse quoted for its plain meaning
+   keeps its usual rendering.
    Do not add or change a subject, possessive or referent the source does not
-   state: where "he" could be read as the wrong person, repeat the name.
+   state. In every kind of text: where "he", "him" or "his" could be read as
+   the wrong person (a father and a son, a teacher and a student, a lender
+   and a borrower in one terse sentence), write the name or the role in
+   place of the pronoun ("the lender returns the borrower's pledge").
 8. "book.conventions", when present, are this book's fixed choices (how the
    Divine name is written, names of people in their Hebrew or English form,
    Torah terms kept or translated, pronunciation, added references, supplied
@@ -87,8 +94,10 @@ Rules:
    order to be read (a verb or noun the terse source leaves unsaid) goes in
    [square brackets] (written plainly, with no brackets, when
    "book.conventions" says so); an explanation, a reason, a number or a describing
-   word the source does not state ("immediately", "ten", "deep") is not
-   added at all. A quotation the source cuts short stays cut short.{extra}
+   word the source does not state ("immediately", "ten", "deep", "alone",
+   "every", "very"), or a narrower word than the source's ("silver coins"
+   where it has coins), is not added at all, inside a quoted verse as little
+   as anywhere else. A quotation the source cuts short stays cut short.{extra}
 
 Answer with ONLY a JSON object:
 {{"translations": {{"<paragraph id>": "<translation>", ...}},
@@ -106,8 +115,16 @@ EXTRA = {
     "English": """
 10. Transliterate Hebrew and Aramaic terms that have no good English word in
    the style the glossary uses (default: modern Sephardi pronunciation, e.g.
-   Shabbat, mitzvah, Gemara, unless "book.conventions" says otherwise), with a
-   short English gloss the first time when helpful. Divine names and the
+   Shabbat, mitzvah, Gemara, unless "book.conventions" says otherwise). A
+   transliterated word that is not common Torah English gets a short English
+   gloss in round brackets the first time it stands in a request: two to
+   five words that say what the word means, not a remark about it:
+   "asmachta (a scriptural support)". A rare word whose meaning you cannot
+   tell, or which the passage itself goes on to discuss, is transliterated
+   with no gloss rather than a guess. An ordinary thing that has an English
+   name (a food, a plant, an animal, a tool, an illness, a trade) is
+   translated, not transliterated. One person or book has one name throughout: an
+   abbreviation is opened the same way every time it stands. Divine names and the
    names of people and places follow "book.conventions"; when the book has none, write
    them the way the "before" paragraphs and the glossary do. Biblical and
    Talmudic quotations are translated; source references as Genesis 1:1,
