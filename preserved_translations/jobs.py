@@ -511,6 +511,13 @@ def _overlap(a: list, b: list) -> float:
     return w * h / both if both > 0 else 0.0
 
 
+def _inside(a, b) -> bool:
+    """Does most of box A lie in box B?"""
+    w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    area = (a[2] - a[0]) * (a[3] - a[1])
+    return w > 0 and h > 0 and area > 0 and w * h >= 0.5 * area
+
+
 def restore_fixes(book: Book) -> int:
     """Put back spots that were settled (typed by the person, read from a
     close-up, or settled by other readers) and then lost: the page was read
@@ -533,12 +540,17 @@ def restore_fixes(book: Book) -> int:
             if h.get("kind") == "word":
                 words.append(h)
                 continue
+            if h.get("joined"):      # pieces of a running head made one box (heads.join): what was noted
+                for k in [k for k in last if k[0] == h["key"] and _inside(k[1], h["bbox"])]:   # for a piece is over
+                    del last[k]
             last[(h["key"], tuple(h["bbox"]))] = h
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
     n = 0
     for h in last.values():
         lp = book.work / "layout" / f"{h['key']}.json"
+        if h.get("joined"):
+            continue                 # after a re-read the pieces are joined again by heads.apply_answers
         if not h.get("page") or h["page"] != _page_stamp(book, h["key"]) or not lp.exists():
             continue
         try:
@@ -1430,8 +1442,18 @@ def row_cells(entry: dict) -> tuple[str, str, str]:
         return ("", "", entry["text"])
     if act == "twin":
         t = entry["twin"]
+        if t.get("kind") == "whole":             # a head in pieces (heads.find_whole)
+            return (f"{t['pages']} page{'' if t['pages'] == 1 else 's'}", "running head",
+                    f"In pieces or cut short: is “{t['head']}”\u200e printed whole there? One answer mends them")
+        like = t.get("like") or []
+        reads = lambda ws: ", ".join(f"“{w}”\u200e ({t['pages'][w]})" for w in ws)  # noqa: E731
+        if len(t["words"]) == 1:                 # a head word with readings like it and no twin
+            return (f"{sum(t['pages'][w] for w in like)} pages", "running head",
+                    f"Is “{t['words'][0]}”\u200e printed here too: {reads(like[:5])}{'…' if len(like) > 5 else ''}? "
+                    "One answer mends every page")
         return (f"{sum(t['pages'].values())} pages", "running head",
                 "Which is printed: " + " or ".join(f"“{w}”\u200e ({t['pages'][w]})" for w in t["words"])
+                + (f" (and {len(like)} reading{'' if len(like) == 1 else 's'} like them)" if like else "")
                 + "? One answer mends every page")
     w = entry.get("where") or {}
     img = _image_name(w) + (f", {w['side']} page" if w.get("side") else "")

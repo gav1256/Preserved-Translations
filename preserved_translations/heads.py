@@ -24,9 +24,22 @@ cut from its page and asks which is printed, and answer() mends every page.
   book, that translation is put in (no request to any model); otherwise the
   head's translation stays as it was.
 
+* Readings like a head word (round 11): a word that stands where a head
+  word stands (the same neighbours), is LIKE letters or fewer from it (a
+  letter changed, put in or left out: שכוחה, שממחה beside שמחה), is rare
+  beside it, mixed among its pages, and unknown to the word list (or far
+  rarer there) joins that word's question as "like": shown with a tick
+  each, mended by the same answer. A head word with such readings and no
+  twin is a question too ("is “שמחה” printed there too?").
+* A head in pieces (find_whole): the boxes of one row that together read a
+  head the book has whole on many pages ("פניני" and "שמחה" side by side),
+  or one box with a part of it where the whole head stands on the pages
+  around ("שמחה" alone). One question per head ("kind": "whole"): the boxes
+  are joined into one with the whole head, or the part gets the whole text.
+
 Each mended head is noted in work/rescan/history.jsonl as "typed, as on
-<page shown>" with the rule "head-twin": put back after a re-read, and no
-entry of the readers' record (it is the copy of one answer).
+<page shown>" with the rule "head-twin" (or "head-whole"): put back after a
+re-read, and no entry of the readers' record (it is the copy of one answer).
 """
 from __future__ import annotations
 
@@ -42,6 +55,17 @@ MIXED = 0.2           # the head changes from one twin to the other at least thi
 MIXED_MIN = 3         # ... and at least this many times
 SHOW = 6              # heads kept per word to cut a picture from (the first whose page picture is at hand)
 RULE = "head-twin"
+LIKE = 2              # a reading like a head word: at most this many letters changed, put in or left out ...
+LIKE_LONG = 4         # ... two only in words of this many letters or more
+LIKE_SHARE = 0.25     # ... on at most this share of the word's pages
+LIKE_LEX = 10         # ... and unknown to the word list, or this many times rarer in it than the head word
+LIKE_KNOWN = 0.02     # a reading the word list knows beside a head word it does not: on this share of its pages at most
+WHOLE_RULE = "head-whole"
+GAP = 3.0             # boxes of one line may be pieces of one head when the space between them is under this many heights
+NEAR = 6              # a head counts as standing "around" a page within this many pages with heads
+SPLIT_OFF = 2         # pieces that read the whole head but for this many letters (in a head of SPLIT_LONG letters) ...
+SPLIT_LONG = 8        # ... one letter in a shorter head
+PART_MIN = 3          # one box with a part of the head: at least this many letters of it
 
 
 def cache_path(work: Path) -> Path:
@@ -85,25 +109,57 @@ def _heads(work: Path):
                 yield lp.stem, lay, sg
 
 
+def _scan(work: Path) -> list[tuple]:
+    """(page key, page width, reading right to left?, head box) for every running head, in page order."""
+    out = []
+    for key, lay, sg in _heads(work):
+        size = lay.get("size") or [0, 0]
+        out.append((key, float(size[0] or 0), lay.get("direction", "rtl") != "ltr", sg))
+    return out
+
+
+def _apart(a: str, b: str, most: int = LIKE) -> int:
+    """How many letters apart two words are (a letter changed, put in or
+    left out), counted up to MOST + 1."""
+    if abs(len(a) - len(b)) > most:
+        return most + 1
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        new = [i]
+        for j, y in enumerate(b, 1):
+            new.append(min(row[j] + 1, new[j - 1] + 1, row[j - 1] + (x != y)))
+        if min(new) > most:
+            return most + 1
+        row = new
+    return min(row[-1], most + 1)
+
+
 def _words(text: str) -> list[str]:
     return [w for w in (_letters(t) for t in str(text or "").translate(_QUOTE).split()) if w]
 
 
-def find(work: Path, gone: set | None = None) -> list[dict]:
+def find(work: Path, gone: set | None = None, apart: set | None = None, both: list | None = None,
+         scan: list | None = None) -> list[dict]:
     """The twins of a book, by its layouts alone: [{"id", "words" (the one
-    on most pages first), "pages": {word: n}, "keys": {word: [page keys]},
-    "show": {word: [[page key, box id, bbox], ...]}, "suggest"}], the
-    family on most pages first. Twins that share a word are one family
-    (שמחה, שטחה, שמהה: one question). GONE: words the person already said
-    are not printed (they are mended, not asked about). "show": heads to
-    cut from their pages for each word, of the usual height, reading like
-    the most common head with that word."""
+    on most pages first), "like": readings like them (see _like), "pages":
+    {word: n}, "keys": {word: [page keys]}, "show": {word: [[page key, box
+    id, bbox], ...]}, "suggest"}], the family on most pages first. Twins
+    that share a word are one family (שמחה, שטחה, שמהה: one question). A
+    head word without a twin is listed when it has readings like it (one
+    word in "words"). GONE: words the person already said are not printed
+    (they are mended, not asked about). APART: readings the person said
+    are other heads (never offered as "like" again). BOTH: families the
+    person said are different heads (sets of words): not twins, but each
+    word may still have readings like it. "show": heads to cut from their
+    pages for each word, of the usual height, reading like the most common
+    head with that word."""
     pages: dict[str, list[str]] = {}            # word -> page keys, in order
     beside: dict[str, Counter] = {}             # word -> (side, neighbour) -> pages
+    place: dict[str, dict] = {}                 # word -> (word before, word after) -> page keys
     texts: dict[str, Counter] = {}              # word -> head text -> times
     boxes: dict[tuple, list] = {}               # (word, head text) -> heads to show
     with_head = set()
-    for key, lay, sg in _heads(work):
+    for key, _, _, sg in scan if scan is not None else _scan(work):
         ws = _words(sg["text"])
         with_head.add(key)
         for i, w in enumerate(ws):
@@ -112,14 +168,17 @@ def find(work: Path, gone: set | None = None) -> list[dict]:
             if not pages.get(w) or pages[w][-1] != key:
                 pages.setdefault(w, []).append(key)
             near = beside.setdefault(w, Counter())
-            near[("before", ws[i - 1] if i else "")] += 1
-            near[("after", ws[i + 1] if i + 1 < len(ws) else "")] += 1
+            before, after = ws[i - 1] if i else "", ws[i + 1] if i + 1 < len(ws) else ""
+            near[("before", before)] += 1
+            near[("after", after)] += 1
+            place.setdefault(w, {}).setdefault((before, after), []).append(key)
             texts.setdefault(w, Counter())[" ".join(ws)] += 1
             if sg.get("bbox") and not sg.get("fixed_by"):
                 boxes.setdefault((w, " ".join(ws)), []).append([key, sg["id"], list(sg["bbox"])])
     least = max(HEAD_PAGES, -(-len(with_head) * HEAD_SHARE // 1))
     many = sorted((w for w in pages if len(pages[w]) >= least), key=lambda w: (-len(pages[w]), w))
     group = {w: w for w in many}                # each word's family, named by its first word
+    both = [set(x) for x in both or []]
 
     def top(w):
         while group[w] != w:
@@ -127,7 +186,7 @@ def find(work: Path, gone: set | None = None) -> list[dict]:
         return w
     for i, a in enumerate(many):
         for b in many[i + 1:]:
-            if not _one_off(a, b):
+            if not _one_off(a, b) or any(a in x and b in x for x in both):
                 continue
             if not any(n >= HEAD_PAGES and beside[b][k] >= HEAD_PAGES for k, n in beside[a].items()):
                 continue
@@ -141,21 +200,211 @@ def find(work: Path, gone: set | None = None) -> list[dict]:
         lex = lexicon.load() or {}
     except Exception:  # noqa: BLE001 - without the word list the head on most pages is suggested
         lex = {}
-    out = []
-    for first in many:
-        words = [w for w in many if top(w) == first]
-        if first != top(first) or len(words) < 2:
+    families = [[w for w in many if top(w) == first] for first in many if first == top(first)]
+    in_twins = {w for f in families if len(f) > 1 for w in f}
+    out, taken = [], set()
+    for words in families:                      # the family on most pages first: it takes its readings first
+        if words[0] in taken:
+            continue
+        like = [w for w in pages if w not in in_twins and w not in taken and w not in words
+                and w not in (apart or ()) and not any(w in x and x & set(words) for x in both)
+                and _like(w, words, pages, beside, place, lex)]
+        like.sort(key=lambda w: (-len(pages[w]), w))
+        taken.update(like)
+        if len(words) < 2 and not like:
             continue
         show = {}
-        for w in words:
+        for w in words + like:
             cand = next((boxes[(w, t)] for t, _ in texts[w].most_common() if (w, t) in boxes), [])
             mid = sorted(c[2][3] - c[2][1] for c in cand)[len(cand) // 2] if cand else 0
             show[w] = sorted(cand, key=lambda c: abs((c[2][3] - c[2][1]) - mid))[:SHOW]
         # the word the word list knows best is the likelier print; else the one on most pages (the first)
-        out.append({"id": twin_id(words), "words": words, "pages": {w: len(pages[w]) for w in words},
-                    "keys": {w: pages[w] for w in words}, "show": show,
+        out.append({"id": twin_id(words), "words": words, "like": like,
+                    "pages": {w: len(pages[w]) for w in words + like},
+                    "keys": {w: pages[w] for w in words + like}, "show": show,
                     "suggest": max(words, key=lambda w: lex.get(w) or 0)})
     return out
+
+
+def _like(s: str, words: list[str], pages: dict, beside: dict, place: dict, lex: dict) -> bool:
+    """Is the head word S a misreading of one of WORDS (a family of head
+    words, the one on most pages first)? It is LIKE letters or fewer from
+    one of them, on few pages beside theirs, unknown to the word list (or
+    far rarer in it), stands where they stand (the word before and the
+    word after are words they have beside them on HEAD_PAGES pages), and
+    is mixed among their pages there: a page or two at a time, with their
+    pages before and after. A real head of its own (the next chapter's)
+    stands on pages in a row, at one end of theirs."""
+    if not s.isalpha() or len(pages[s]) > LIKE_SHARE * len(pages[words[0]]):
+        return False
+    most = lambda w: LIKE if min(len(s), len(w)) >= LIKE_LONG else 1  # noqa: E731
+    if not any(1 <= _apart(s, w, most(w)) <= most(w) for w in words):
+        return False
+    known, best = lex.get(s) or 0, max(lex.get(w) or 0 for w in words)
+    if known and (known * LIKE_LEX > best if best else len(pages[s]) > LIKE_KNOWN * len(pages[words[0]])):
+        return False
+    before = Counter()
+    after = Counter()
+    for w in words:
+        for (side, nb), n in beside[w].items():
+            (before if side == "before" else after)[nb] += n
+    there = [c for c in place[s] if before[c[0]] >= HEAD_PAGES and after[c[1]] >= HEAD_PAGES]
+    if 3 * sum(len(place[s][c]) for c in there) < 2 * sum(len(v) for v in place[s].values()):
+        return False
+    theirs, mine = set(), set()
+    for c in there:
+        mine.update(place[s][c])
+        for w in words:
+            theirs.update(place[w].get(c, ()))
+    mine -= theirs
+    run = [k in mine for k in sorted(theirs | mine)]
+    turns = sum(x != y for x, y in zip(run, run[1:]))
+    runs = sum(x and not y for x, y in zip(run, [False] + run))
+    return bool(mine) and turns >= 2 and 2 * runs >= len(mine)
+
+
+# --- a head in pieces ----------------------------------------------------------
+def whole_id(head: str) -> str:
+    return "whole:" + head
+
+
+def form_id(head: str, read: str) -> str:
+    return head + "|" + read
+
+
+def whole_answers(book) -> dict:
+    """{form id (the whole head | the pieces as read): True (put it whole) or False (leave them)}."""
+    got = book.info.get("head_whole")
+    return {k: bool(v) for k, v in got.items()} if isinstance(got, dict) else {}
+
+
+def _rows(boxes: list, rtl: bool) -> list[list]:
+    """The head boxes of one page as runs of neighbours: boxes on one line
+    (half of the lower one's height shared), in reading order, with less
+    than GAP heights of space between one and the next."""
+    runs: list[list] = []
+    left = sorted(boxes, key=lambda sg: -sg["bbox"][2] if rtl else sg["bbox"][0])
+    for sg in left:
+        bb = sg["bbox"]
+        last = runs[-1][-1]["bbox"] if runs else None
+        if last is not None:
+            share = min(bb[3], last[3]) - max(bb[1], last[1])
+            h = min(bb[3] - bb[1], last[3] - last[1])
+            gap = (last[0] - bb[2]) if rtl else (bb[0] - last[2])
+            lap = 0.8 * min(bb[2] - bb[0], last[2] - last[0])          # two boxes may hold some of the same print
+            if h > 0 and share >= 0.5 * h and -lap <= gap < GAP * max(bb[3] - bb[1], last[3] - last[1]):
+                runs[-1].append(sg)
+                continue
+        runs.append([sg])
+    return runs
+
+
+def find_whole(work: Path, scan: list | None = None, doubt: set | None = None) -> list[dict]:
+    """Heads that stand in pieces, by the layouts alone. A whole head is a
+    head of two words or more that one box has on many pages (HEAD_PAGES,
+    and one page in a hundred). Its pieces on another page:
+
+    * "split": two boxes or more side by side on one line that together
+      read the head: letter for letter, or but for a letter or two where
+      the head stands whole within NEAR pages and no box of the book reads
+      what the pieces read on two pages (that would be a head of its own);
+    * "part": one box that reads a part of the head (PART_MIN letters or
+      more, in order), stands where the head's box stands on a page within
+      NEAR pages (of the head that is nearest, when it is a part of
+      several), and has no head box beside it on the side the rest of the
+      head would stand.
+
+    DOUBT: words still asked about (find: a twin, a reading like a head
+    word); a head with one of them is not taken for a whole head yet.
+
+    Returns [{"kind": "whole", "id", "head": the whole head as most pages
+    write it, "pages": n, "forms": [{"id", "read": the pieces as read
+    (" | " between boxes), "how": "split" or "part", "places": [[page key,
+    [box ids in reading order], the box round them all], ...]}]}], the
+    head with most pieces first; a form's places in page order."""
+    scan = scan if scan is not None else _scan(work)
+    by_page: dict[str, list] = {}
+    width, rtl_of = {}, {}
+    one = Counter()                              # what one box reads (its words) -> pages
+    raw: dict[tuple, Counter] = {}
+    where: dict[tuple, list] = {}                # whole head -> [(page index, x0, x1 as shares of the width)]
+    for key, w, rtl, sg in scan:
+        if not sg.get("bbox"):
+            continue
+        by_page.setdefault(key, []).append(sg)
+        width[key], rtl_of[key] = w, rtl
+    order = {k: i for i, k in enumerate(by_page)}
+    for key, sgs in by_page.items():
+        for sg in sgs:
+            ws = tuple(_words(sg["text"]))
+            one[ws] += 1
+            raw.setdefault(ws, Counter())[_norm(sg["text"])] += 1
+            if width[key]:
+                where.setdefault(ws, []).append((order[key], sg["bbox"][0] / width[key], sg["bbox"][2] / width[key]))
+    least = max(HEAD_PAGES, -(-len(by_page) * HEAD_SHARE // 1))
+    wholes = [t for t, n in one.most_common() if n >= least and len(t) >= 2 and not set(t) & (doubt or set())]
+    letters = {t: "".join(t) for t in wholes}
+
+    def near(t, i):
+        return any(abs(j - i) <= NEAR for j, _, _ in where.get(t, ()))
+    found: dict[tuple, dict] = {}
+
+    def put(t, read, how, key, sgs):
+        bb = [min(s["bbox"][0] for s in sgs), min(s["bbox"][1] for s in sgs),
+              max(s["bbox"][2] for s in sgs), max(s["bbox"][3] for s in sgs)]
+        found.setdefault(t, {}).setdefault((read, how), []).append([key, [s["id"] for s in sgs], bb])
+    for key, sgs in by_page.items():
+        i = order[key]
+        for run in _rows(sgs, rtl_of[key]):
+            if not all(_ours(s) for s in run):
+                continue                         # what the person typed stays as typed
+            used = set()
+            for same in (True, False):           # letter for letter first, then but for a letter or two
+                for n in range(len(run), 1, -1):                         # the longest stretch of boxes first
+                    for a in range(0, len(run) - n + 1):
+                        part = run[a:a + n]
+                        if used & {id(s) for s in part}:
+                            continue
+                        words = tuple(w for s in part for w in _words(s["text"]))
+                        got = "".join(words)
+                        best = None
+                        for t in wholes:
+                            off = 0 if same else SPLIT_OFF if len(letters[t]) >= SPLIT_LONG else 1
+                            d = _apart(got, letters[t], off)
+                            if d <= off and (same or (one[words] < 2 and near(t, i))):
+                                if best is None or d < best[0]:
+                                    best = (d, t)
+                        if best:
+                            put(best[1], " | ".join(_norm(s["text"]) for s in part), "split", key, part)
+                            used |= {id(s) for s in part}
+            for n, sg in enumerate(run):
+                ws = tuple(_words(sg["text"]))
+                got = "".join(ws)
+                if id(sg) in used or not width[key] or len(got) < PART_MIN or ws in letters:
+                    continue
+                x0, x1 = sg["bbox"][0] / width[key], sg["bbox"][2] / width[key]
+                best = None
+                for t in wholes:
+                    at = letters[t].find(got)
+                    if got == letters[t] or at < 0:
+                        continue
+                    # where the rest of the head would stand there is no head box (it would be the rest, misread)
+                    if (at > 0 and n > 0) or (at + len(got) < len(letters[t]) and n + 1 < len(run)):
+                        continue
+                    for j, a, b in where[t]:
+                        if abs(j - i) <= NEAR and j != i and x0 >= a - 0.04 and x1 <= b + 0.04:
+                            if best is None or abs(j - i) < best[0]:
+                                best = (abs(j - i), t)
+                if best:
+                    put(best[1], _norm(sg["text"]), "part", key, [sg])
+    out = []
+    for t, forms in found.items():
+        head = raw[t].most_common(1)[0][0]
+        fs = [{"id": form_id(head, read), "read": read, "how": how, "places": places}
+              for (read, how), places in sorted(forms.items(), key=lambda kv: (-len(kv[1]), kv[0]))]
+        out.append({"kind": "whole", "id": whole_id(head), "head": head,
+                    "pages": len({pl[0] for f in fs for pl in f["places"]}), "forms": fs})
+    return sorted(out, key=lambda w: (-w["pages"], w["head"]))
 
 
 def gone_words(book) -> dict[str, str]:
@@ -165,18 +414,36 @@ def gone_words(book) -> dict[str, str]:
         words = tid.split("|")
         if printed and printed in words:
             out.update({w: printed for w in words if w != printed})
+    likes = book.info.get("head_likes")
+    for w, printed in (likes.items() if isinstance(likes, dict) else ()):
+        if isinstance(printed, str) and printed and w != printed:
+            out[w] = printed                     # a reading like a head word, said to be that word
     return out
 
 
+def apart_words(book) -> set:
+    """Readings the person said are heads of their own (not offered as "like" again)."""
+    got = book.info.get("head_apart")
+    return set(got) if isinstance(got, list) else set()
+
+
+def has_answers(book) -> bool:
+    return bool(gone_words(book) or any(whole_answers(book).values()))
+
+
 def twins(book) -> list[dict]:
-    """The twins still to ask the person about (find(), without those
-    answered). Counted once per state of the layouts and answers
-    (work/rescan/head_twins.json): the window asks after every answer."""
+    """The questions on running heads still to ask the person: find()
+    without the twins answered, then find_whole() without the forms
+    answered (entries with "kind": "whole"). Counted once per state of the
+    layouts and answers (work/rescan/head_twins.json): the window asks
+    after every answer."""
     from . import jobs
     if not jobs.is_hebrew_letters(book):
         return []
-    done = answers(book)
-    stamp = _stamp(book.work) + [sorted(done.items())]
+    done, whole = answers(book), whole_answers(book)
+    info = book.info
+    stamp = _stamp(book.work) + [sorted(done.items()), sorted((info.get("head_likes") or {}).items()),
+                                 sorted(apart_words(book)), sorted(whole.items()), 11]
     p = cache_path(book.work)
     try:
         kept = json.loads(p.read_text(encoding="utf-8"))
@@ -185,9 +452,15 @@ def twins(book) -> list[dict]:
     if isinstance(kept, dict) and kept.get("stamp") == json.loads(json.dumps(stamp)) \
             and isinstance(kept.get("twins"), list):
         return kept["twins"]
-    found = find(book.work, set(gone_words(book)))
-    both = [set(tid.split("|")) for tid, printed in done.items() if not printed]
-    found = [t for t in found if not any(set(t["words"]) <= b for b in both)]
+    scan = _scan(book.work)
+    found = find(book.work, set(gone_words(book)), apart_words(book),
+                 [tid.split("|") for tid, printed in done.items() if not printed], scan)
+    doubt = {w for t in found for w in (t["words"] if len(t["words"]) > 1 else []) + t["like"]}
+    for w in find_whole(book.work, scan, doubt):
+        w["forms"] = [f for f in w["forms"] if f["id"] not in whole]
+        w["pages"] = len({pl[0] for f in w["forms"] for pl in f["places"]})
+        if w["forms"]:
+            found.append(w)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps({"stamp": stamp, "twins": found}, ensure_ascii=False), encoding="utf-8")
@@ -199,10 +472,23 @@ def twins(book) -> list[dict]:
 LRM = "\u200e"        # after a Hebrew word in an English sentence, so the number that follows stays behind it
 
 
+def _n(n: int, what: str = "page") -> str:
+    return f"{n} {what}{'' if n == 1 else 's'}"
+
+
 def row_text(t: dict) -> str:
+    if t.get("kind") == "whole":
+        return (f"The running head “{t['head']}”{LRM} stands in pieces or cut short on {_n(t['pages'])}. "
+                "Is it printed whole there? One answer mends them.")
     n = t["pages"]
-    reads = ", ".join(f"“{w}”{LRM} on {n[w]} page{'' if n[w] == 1 else 's'}" for w in t["words"])
-    return f"The running head reads {reads}: one letter apart. Which is printed? One answer mends every page."
+    reads = ", ".join(f"“{w}”{LRM} on {_n(n[w])}" for w in t["words"])
+    like = t.get("like") or []
+    more = (f" {_n(len(like), 'more reading')} like {'it' if len(t['words']) == 1 else 'them'} on "
+            f"{_n(sum(n[w] for w in like))} ({', '.join(like[:6])}{'…' if len(like) > 6 else ''}).") if like else ""
+    if len(t["words"]) == 1:
+        return (f"The running head reads {reads}.{more} Is “{t['words'][0]}”{LRM} printed there too? "
+                "One answer mends every page.")
+    return f"The running head reads {reads}: one letter apart.{more} Which is printed? One answer mends every page."
 
 
 def rows(book) -> list[dict]:
@@ -243,6 +529,32 @@ def picture(book, twin: dict, word: str, pad: float = 0.6):
                 if im is not None:
                     return im
     return None
+
+
+def place_picture(book, place: list, pad: float = 4.0):
+    """The pieces of a head (a place of find_whole: [page key, box ids, the
+    box round them]) cut from the page with room on both sides, where the
+    rest of the head would stand; None without the page's picture."""
+    from PIL import Image, ImageDraw
+    try:
+        lay = json.loads((book.work / "layout" / f"{place[0]}.json").read_text(encoding="utf-8"))
+        with Image.open(book.work / "pages" / lay.get("image", "")) as im:
+            x0, y0, x1, y1 = place[2]
+            h = max(8, y1 - y0)
+            box = (max(0, int(x0 - pad * h)), max(0, y0 - h // 2), min(im.width, int(x1 + pad * h)),
+                   min(im.height, y1 + h // 2))
+            cut = im.convert("RGB").crop(box)
+            m = max(2, h // 8)
+            ImageDraw.Draw(cut).rectangle((x0 - box[0] - m, y0 - box[1] - m, x1 - box[0] + m, y1 - box[1] + m),
+                                          outline=(200, 60, 40), width=max(1, h // 20))
+            return cut
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return None
+
+
+def _ours(sg: dict) -> bool:
+    """May a question's answer change this head? Not one the person typed themselves."""
+    return str(sg.get("fixed_by") or "auto").startswith(("auto", "typed, as on"))
 
 
 def _swap(text: str, to: dict[str, str]) -> str | None:
@@ -313,13 +625,137 @@ def mend(book, key: str, seg: str, text: str, how: str, donors: dict[str, str] |
     return "translated"
 
 
+def join(book, key: str, segs: list[str], text: str, how: str, donors: dict[str, str] | None = None) -> str:
+    """The head boxes SEGS of a page (pieces of one head, in reading
+    order) become one box that reads TEXT: the first box grows round the
+    others, which leave the layout with their paragraphs. A page not yet
+    translated: "mended". A translated page keeps its translation; the
+    head's is taken from DONORS where the same head is translated
+    elsewhere ("translated"), else the pieces' translations are put
+    together ("kept"); the page's picture is made again (a box is gone).
+    Noted in history.jsonl with "joined": not put back box by box after a
+    re-read (apply_answers joins the pieces again). KeyError: no such box."""
+    import time
+    from . import jobs
+    from .files import read_json, write_json
+    work = book.work
+    lp = work / "layout" / f"{key}.json"
+    lay = json.loads(lp.read_text(encoding="utf-8"))
+    by = {sg.get("id"): sg for sg in lay["segments"]}
+    parts = [by[i] for i in segs]
+    first, gone = parts[0], {sg["id"] for sg in parts[1:]}
+    if not gone:
+        raise KeyError(f"one box is not pieces: {segs!r}")
+    text = " ".join(text.split())
+    bb = [min(sg["bbox"][0] for sg in parts), min(sg["bbox"][1] for sg in parts),
+          max(sg["bbox"][2] for sg in parts), max(sg["bbox"][3] for sg in parts)]
+    old = " ".join(str(sg.get("ocr_text", sg.get("text", ""))) for sg in parts)
+    line = {k: v for k, v in ((first.get("lines") or [{}])[0]).items() if k in ("conf", "body")}
+    first.update(ocr_text=old, text=text, fixed_by=how, bbox=bb, joined=sorted(gone),
+                 lines=[{**line, "bbox": list(bb), "text": text, "height": bb[3] - bb[1]}])
+    lay["segments"] = [sg for sg in lay["segments"] if sg.get("id") not in gone]
+    left = set()
+    for para in lay.get("paragraphs") or []:
+        if para.get("segs") and set(para["segs"]) <= gone:
+            left.add(para.get("id"))
+        elif para.get("segs"):
+            para["segs"] = [x for x in para["segs"] if x not in gone]
+    if left:
+        lay["paragraphs"] = [para for para in lay["paragraphs"] if para.get("id") not in left]
+        for st in lay.get("streams") or []:
+            if isinstance(st.get("paragraphs"), list):
+                st["paragraphs"] = [x for x in st["paragraphs"] if x not in left]
+    for el in lay.get("elements") or []:
+        if isinstance(el, dict) and isinstance(el.get("holds"), list):
+            el["holds"] = [x for x in el["holds"] if x not in gone]
+    write_json(lp, lay)
+    hp = jobs.history_path(work)
+    hp.parent.mkdir(parents=True, exist_ok=True)
+    with hp.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"when": time.strftime("%Y-%m-%dT%H:%M:%S"), "key": key, "seg": first["id"], "bbox": bb,
+                            "old": old, "new": text, "how": how, "page": jobs._page_stamp(book, key),
+                            "rule": WHOLE_RULE, "joined": sorted(gone)}, ensure_ascii=False) + "\n")
+    tp, pp = work / "translations" / f"{key}.json", work / "translations" / f"{key}.paras.json"
+    (work / "out" / f"{key}.jpg").unlink(missing_ok=True)
+    tr = read_json(tp, None) if tp.exists() else None
+    if not isinstance(tr, dict):
+        return "mended"
+    if tr.get("_partial"):
+        return "kept"
+    new = (donors or {}).get(_norm(text))
+    what = "translated" if new else "kept"
+    new = new or " ".join(tr[i].strip() for i in segs if isinstance(tr.get(i), str) and tr[i].strip())
+    for i in gone:
+        tr.pop(i, None)
+    if new:
+        tr[first["id"]] = new
+    write_json(tp, tr)
+    paras = read_json(pp, None)
+    if isinstance(paras, dict):
+        for pid in left:
+            paras.pop(pid, None)
+        for para in lay.get("paragraphs") or []:
+            if para.get("segs") == [first["id"]] and new and para.get("id") in paras:
+                paras[para["id"]] = new
+        write_json(pp, paras)
+    return what
+
+
+def _apply_whole(book, forms: list[dict], head: str) -> dict:
+    """Put HEAD whole at the places of FORMS (find_whole): pieces are
+    joined, a part gets the whole text. When a box that leaves the layout
+    is on the list of pages to rescan, it is taken off the list."""
+    out = {"mended": 0, "translated": 0, "kept": 0, "pages": []}
+    donors, left = None, set()
+    for f in forms:
+        for key, segs, _ in f["places"]:
+            if donors is None:
+                donors = translated_heads(book.work)
+            try:
+                if len(segs) > 1:
+                    what = join(book, key, segs, head, f"typed, as on {key}", donors)
+                    left.update((key, x) for x in segs[1:])
+                else:
+                    what = mend(book, key, segs[0], head, f"typed, as on {key}", donors, {"rule": WHOLE_RULE})
+            except (KeyError, OSError, ValueError, StopIteration):
+                continue
+            out[what] += 1
+            if key not in out["pages"]:
+                out["pages"].append(key)
+    rp = book.work / "rescan.json"
+    if left and rp.exists():                     # a box that left a layout is no spot or word to ask about
+        from .files import read_json, write_json
+        rep = read_json(rp, None)
+        there = lambda e: isinstance(e, dict) and ((e.get("where") or {}).get("key"), e.get("seg")) in left  # noqa: E731
+        if isinstance(rep, dict):
+            n = len(rep.get("rescan") or []) + len(rep.get("unclear_words") or [])
+            for k in ("rescan", "unclear_words"):
+                if isinstance(rep.get(k), list):
+                    rep[k] = [e for e in rep[k] if not there(e)]
+            if len(rep.get("rescan") or []) + len(rep.get("unclear_words") or []) != n:
+                write_json(rp, rep)
+    return out
+
+
+def answer_whole(book, whole: dict, yes: list[str] | None = None, no: list[str] | None = None) -> dict:
+    """The person's answer for a head in pieces (an entry of twins() with
+    "kind": "whole"): YES: the ids of the forms where the head is printed
+    whole (None: every form; the pieces are joined, a part gets the whole
+    text), NO: the ids of the forms to leave as they are (not asked
+    again). Returns as answer()."""
+    ids = [f["id"] for f in whole["forms"]]
+    no = [i for i in (no or []) if i in ids]
+    yes = [i for i in (ids if yes is None else yes) if i in ids and i not in no]
+    book.save_info(head_whole={**whole_answers(book), **{i: True for i in yes}, **{i: False for i in no}})
+    return _apply_whole(book, [f for f in whole["forms"] if f["id"] in yes], whole["head"])
+
+
 def _apply(book, to: dict[str, str], shown: str) -> dict:
     """Mend every head that has a word TO names. Heads the person typed
     themselves are left as typed."""
     out = {"mended": 0, "translated": 0, "kept": 0, "pages": []}
     donors = None
-    todo = [(key, sg["id"], _swap(sg["text"], to)) for key, _, sg in _heads(book.work)
-            if str(sg.get("fixed_by") or "auto").startswith(("auto", "typed, as on"))]
+    todo = [(key, sg["id"], _swap(sg["text"], to)) for key, _, sg in _heads(book.work) if _ours(sg)]
     for key, seg, text in todo:
         if text is None:
             continue
@@ -335,28 +771,55 @@ def _apply(book, to: dict[str, str], shown: str) -> dict:
     return out
 
 
-def answer(book, twin: dict, printed: str | None) -> dict:
+def answer(book, twin: dict, printed: str | None, like: list[str] | None = None,
+           apart: list[str] | None = None) -> dict:
     """The person's answer for a twin: PRINTED is one of its words (every
     head with one of the others is mended), or None/"" for "more than one
-    is printed" (nothing changes; not asked again). Returns {"mended":
+    is printed" (nothing changes; not asked again). LIKE: the readings of
+    twin["like"] that are the printed word misread (mended with the
+    others; needs PRINTED). APART: the readings of twin["like"] that are
+    heads of their own (left, and not offered again). Returns {"mended":
     heads on pages not yet translated, "translated": heads on translated
     pages that got a translation from the same head elsewhere, "kept":
     heads on translated pages whose translation stays, "pages": [...]}."""
     printed = printed or ""
+    if twin.get("kind") == "whole":
+        raise ValueError("a head in pieces: see answer_whole")
     if printed and printed not in twin["words"]:
         raise ValueError(f"{printed!r} is not one of {twin['words']!r}")
-    book.save_info(head_twins={**answers(book), twin["id"]: printed})
-    if not printed:
+    offered = twin.get("like") or []
+    apart = [w for w in apart or [] if w in offered]
+    like = [w for w in like or [] if w in offered and w not in apart] if printed else []
+    info = {}
+    if len(twin["words"]) > 1:
+        info["head_twins"] = {**answers(book), twin["id"]: printed}
+    if like:
+        kept = book.info.get("head_likes")
+        info["head_likes"] = {**(kept if isinstance(kept, dict) else {}), **{w: printed for w in like}}
+    if apart:
+        info["head_apart"] = sorted(apart_words(book) | set(apart))
+    if info:
+        book.save_info(**info)
+    to = {w: printed for w in [*twin["words"], *like] if w != printed} if printed else {}
+    if not to:
         return {"mended": 0, "translated": 0, "kept": 0, "pages": []}
     shown = next((s[0] for s in (twin.get("show") or {}).get(printed) or []), "")
-    return _apply(book, {w: printed for w in twin["words"] if w != printed}, shown)
+    return _apply(book, to, shown)
 
 
 def apply_answers(book) -> dict:
     """The answers given before, on the pages read since: every head that
-    still has a word the person said is not printed. Returns as answer()."""
+    still has a word the person said is not printed, then the heads in
+    pieces of the forms the person said are printed whole. Returns as
+    answer()."""
     gone = gone_words(book)
     out = _apply(book, gone, "") if gone else {"mended": 0, "translated": 0, "kept": 0, "pages": []}
+    yes = {i for i, v in whole_answers(book).items() if v}
+    for w in find_whole(book.work) if yes else []:
+        r = _apply_whole(book, [f for f in w["forms"] if f["id"] in yes], w["head"])
+        for k in ("mended", "translated", "kept"):
+            out[k] += r[k]
+        out["pages"] += [k for k in r["pages"] if k not in out["pages"]]
     if out["pages"]:
         print(f"running heads: {len(out['pages'])} more mended by your earlier answer", flush=True)
     return out

@@ -41,8 +41,10 @@ how far it is. Before translating a Hebrew book into English, show the person
 names_and_terms and ask if they want a change. After translating, show
 paragraphs_to_look_at and words_to_look_at (change a word everywhere with
 change_word). readers_record says how often each reader was right by the
-person's own answers. head_twins lists running heads read two ways (one
-answer mends every page). book_overview says where a book stands in one
+person's own answers. head_twins lists running heads read two ways, misread
+or in pieces (one answer mends every page). unclear_spots groups a word read
+the same in several places: one fix_unclear_word call with "places" settles
+them. book_overview says where a book stands in one
 call. Other editions (clean rebuilt pages, the flowing
 edition, facing pages, the website) come from make_outputs; backup_book saves
 the whole book as one file."""
@@ -54,6 +56,9 @@ PROMPT = """Translate the book "{title}" with Preserved Translations.
 4. Repeat get_next_page / save_page, one page at a time, in order, until no page is left.
 5. Show me paragraphs_to_look_at, if any.
 6. Call render_book and tell me where the PDF is. Ask if I also want the clean rebuilt pages or a backup."""
+
+
+GROUP_PLACES = 30     # places of one word group listed at a time (as the app's window shows)
 
 
 def build(library: Library | None = None, remote: bool = False) -> _Server:
@@ -429,50 +434,98 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
     @server.tool()
     def unclear_spots(book_id: str) -> str:
         """Places the OCR could not read with confidence. "spots": whole
-        boxes (page key, spot id, what OCR read, other readers' suggestions).
-        "words": single words (page key, spot, line, word, what OCR read, the
-        line around it with the word in [[ ]], other readers' suggestions,
-        and "same": how many more unclear words OCR read just so). Text only.
-        Ask the person what is printed there, then call set_spot_text or
-        fix_unclear_word."""
+        boxes (page key, spot id, what OCR read, suggestions). "words":
+        single words (page key, spot, line, word, what OCR read, the line
+        with the word in [[ ]], suggestions, "same": how many more OCR read
+        just so). "word_groups": a word read the same in several places:
+        "ocr_read", "places", "book_writes" (the book's spelling, if
+        offered), "where": each place with its line. Text only. Ask the
+        person what is printed, then call set_spot_text or
+        fix_unclear_word (for a group: with "places", one answer for all)."""
         from . import spots
         b = lib.get(book_id)
         rep = jobs.rescan_report(b)
         found = [e for e in rep.get("rescan", []) if e.get("action") == "unclear"]
-        words = jobs.unclear_words(b, rep, limit=60)
-        if not found and not words:
+        rows = jobs.word_rows(b, rep, limit=60)
+        if not found and not rows:
             return "No unclear spots."
         out = [{"page_key": e["where"]["key"], "spot": e["seg"], "printed_page": e["where"].get("printed"),
                 "file": e["where"].get("file"), "ocr_read": e.get("ocr", ""),
                 "suggestions": spots.suggestions_for(b, e)} for e in found[:80]]
         more = f"\n({len(found) - 80} more)" if len(found) > 80 else ""
-        if not words:                               # as before: a plain list of spots
+        if not rows:                                # as before: a plain list of spots
             return json.dumps(out, ensure_ascii=False, indent=1) + more
         n = jobs.word_count(b, rep)
-        ws = [{"page_key": e["where"]["key"], "spot": e["seg"], "line": e["line"], "word": e["word"],
-               "printed_page": e["where"].get("printed"), "file": e["where"].get("file"),
+        place = lambda e: {"page_key": e["where"]["key"], "spot": e["seg"], "line": e["line"],  # noqa: E731
+                           "word": e["word"], "printed_page": e["where"].get("printed")}
+        ws = [{**place(e), "file": e["where"].get("file"),
                "ocr_read": e["ocr"], "in_line": jobs.word_context(b, e),
                "suggestions": [{"text": x["text"], "by": x["by"]} for x in spots.word_suggestions(b, e)],
-               "same": len(jobs.same_words(b, e, rep))} for e in words]
-        return json.dumps({"spots": out, "words": ws}, ensure_ascii=False, indent=1) + more + \
-            (f"\n({n - len(ws)} more words; the least sure are listed)" if n > len(ws) else "")
+               "same": len(jobs.same_words(b, e, rep))} for e in rows if not e.get("group")]
+        groups = []
+        for e in rows:
+            if not e.get("group"):
+                continue
+            g = {"ocr_read": e.get("core") or e["ocr"], "places": len(e["group"])}
+            if e.get("offer"):
+                g["book_writes"] = e.get("core_offer") or e["offer"]
+            sg = [{"text": x["text"], "by": x["by"]} for x in spots.word_suggestions(b, e)]
+            if sg:
+                g["suggestions"] = sg
+            g["where"] = [{**place(x), "reads": x["ocr"], "in_line": jobs.word_context(b, x)}
+                          for x in e["group"][:GROUP_PLACES]]
+            if len(e["group"]) > GROUP_PLACES:
+                g["more_places"] = len(e["group"]) - GROUP_PLACES     # listed after these are answered
+            groups.append(g)
+        shown = len(ws) + sum(len(e["group"]) for e in rows if e.get("group"))
+        res = {"spots": out, "words": ws}
+        if groups:
+            res["word_groups"] = groups
+        return json.dumps(res, ensure_ascii=False, indent=1) + more + \
+            (f"\n({n - shown} more words; the least sure are listed)" if n > shown else "")
 
     @server.tool()
     def fix_unclear_word(book_id: str, page_key: str, spot: str, line: int, word: int, text: str,
-                         also_same: bool = False) -> str:
-        """Set ONE unclear word (from unclear_spots "words") to what the
-        person says is printed (never your own guess). The same text as
-        ocr_read means "it is right as read". Only that word changes.
-        also_same: the person agreed to give the same answer to the other
-        unclear words OCR read just the same way (the word's "same")."""
+                         also_same: bool = False, places: list[dict] | None = None) -> str:
+        """Set ONE unclear word (from unclear_spots) to what the person
+        says is printed (never your own guess). The same text as ocr_read
+        means "it is right as read". also_same: the person agreed to give
+        the same answer to the other words OCR read just so ("same").
+        places: more places of the same word_groups entry ({"page_key",
+        "spot", "line", "word"} each) the person answered for after seeing
+        their lines: one call settles the group. Give the word without the
+        comma or bracket beside it; each place keeps its own."""
         b = lib.get(book_id)
-        e = next((e for e in jobs.unclear_words(b, limit=None) if e["where"]["key"] == page_key
-                  and e["seg"] == spot and e["line"] == line and e["word"] == word), None)
+        every = jobs.unclear_words(b, limit=None)
+        at = lambda k, s_, ln, w: next((e for e in every if e["where"]["key"] == k and e["seg"] == s_  # noqa: E731
+                                        and e["line"] == ln and e["word"] == w), None)
+        e = at(page_key, spot, line, word)
         if e is None:
             return "No such unclear word: see unclear_spots."
         text = " ".join(text.split())
         if not text or len(text) > 60:
             return "Not saved: give the one word printed there."
+        if places:
+            core = jobs.word_edges(e["ocr"])[1]
+            group, missing = [e], 0
+            for pl in places:
+                try:
+                    x = at(str(pl["page_key"]), str(pl["spot"]), int(pl["line"]), int(pl["word"]))
+                except (KeyError, TypeError, ValueError):
+                    return 'Not saved: each of places needs "page_key", "spot", "line" and "word".'
+                if x is None:
+                    missing += 1
+                elif jobs.word_edges(x["ocr"])[1] != core:
+                    return (f"Not saved: OCR read “{x['ocr']}” on {x['where']['key']}, not “{core}”: places takes "
+                            "the places of one word_groups entry.")
+                elif all(x is not y for y in group):
+                    group.append(x)
+            same = jobs.word_edges(text)[1] == core
+            n = quiet(jobs.fix_group, b, group, text, "right as read (chat)" if same else "typed (chat)")
+            return ((f"Kept as read in {n} place{'' if n == 1 else 's'}." if same else
+                     f"Saved in {n} place{'' if n == 1 else 's'}. Those pages will be translated again.")
+                    + (f" {len(group) - n} could not be set (the page was read again since)." if n < len(group) else "")
+                    + (f" {missing} of the places are not on the list (any more)." if missing else ""))
         same = text == e["ocr"]
         like = jobs.same_words(b, e)
         ok, n = quiet(jobs.fix_words_like, b, e, text, "right as read (chat)" if same else "typed (chat)",
@@ -486,35 +539,73 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
 
     @server.tool()
     def head_twins(book_id: str) -> str:
-        """Running heads the book has in two (or more) readings one letter
-        apart, each on many pages (OCR misreads a head the same way page
-        after page): "words" with the number of pages each stands on, and
-        the word the Hebrew word list knows best ("word_list_prefers": a
-        hint, not the answer). Ask the person which is printed (they can see
-        the book), then call answer_head_twin: one answer mends every page."""
+        """Questions on the running heads, one answer each for the whole
+        book. "words": the head in readings one letter apart, each on many
+        pages, with "word_list_prefers" (a hint, not the answer).
+        "read_like_it": rarer readings in the same place, a letter or two
+        off (likely the same word misread); with one word only, the
+        question is about these. "whole_head": a head some pages have in
+        pieces or cut short ("read_as": each way it was read; "split" =
+        boxes side by side, "part" = a part only). Ask the person what is
+        printed, then call answer_head_twin."""
         from . import heads
         b = lib.get(book_id)
-        got = [{"twin": t["id"], "words": [{"word": w, "pages": t["pages"][w], "first_page": t["keys"][w][0]}
-                                           for w in t["words"]], "word_list_prefers": t["suggest"]}
-               for t in heads.twins(b)]
+        got = []
+        for t in heads.twins(b):
+            if t.get("kind") == "whole":
+                got.append({"twin": t["id"], "whole_head": t["head"], "pages": t["pages"],
+                            "read_as": [{"form": f["read"], "how": f["how"], "pages": len(f["places"]),
+                                         "first_page": f["places"][0][0]} for f in t["forms"]]})
+                continue
+            e = {"twin": t["id"], "words": [{"word": w, "pages": t["pages"][w], "first_page": t["keys"][w][0]}
+                                            for w in t["words"]], "word_list_prefers": t["suggest"]}
+            if t.get("like"):
+                e["read_like_it"] = [{"word": w, "pages": t["pages"][w], "first_page": t["keys"][w][0]}
+                                     for w in t["like"]]
+            if len(t["words"]) == 1:
+                e.pop("word_list_prefers")
+            got.append(e)
         return json.dumps(got, ensure_ascii=False, indent=1) if got else "No running head is read two ways."
 
     @server.tool()
-    def answer_head_twin(book_id: str, twin: str, printed: str = "") -> str:
-        """The person's answer for one entry of head_twins: printed = the
-        word they say is printed (one of its words; never your own guess);
-        empty = more than one of them is printed (different heads: nothing
-        changes, not asked again). Every head with one of the other words
-        is mended; translated pages keep their translation."""
+    def answer_head_twin(book_id: str, twin: str, printed: str = "", same_word: list[str] | None = None,
+                         other_heads: list[str] | None = None) -> str:
+        """The person's answer for one entry of head_twins (never your own
+        guess). printed = the word they say is printed (one of "words");
+        empty = more than one is printed (nothing changes, not asked
+        again). same_word: the readings of "read_like_it" that are that
+        word misread (mended too); other_heads: those that are heads of
+        their own (left, not asked again). For a "whole_head" entry:
+        same_word = the forms where the whole head is printed, other_heads
+        = the forms to leave. Translated pages keep their translation."""
         from . import heads
         b = lib.get(book_id)
         t = next((t for t in heads.twins(b) if t["id"] == twin), None)
         if t is None:
             return "No such entry: see head_twins."
+        same, other = [" ".join(str(x).split()) for x in same_word or []], \
+            [" ".join(str(x).split()) for x in other_heads or []]
+        if t.get("kind") == "whole":
+            ids = {f["read"]: f["id"] for f in t["forms"]}
+            bad = [x for x in same + other if x not in ids]
+            if bad or not (same or other):
+                return "Not saved: same_word and other_heads take the forms of read_as: " + "; ".join(ids) + "."
+            r = quiet(heads.answer_whole, b, t, [ids[x] for x in same], [ids[x] for x in other])
+            return heads.said(r, t["head"]) if same else "Left as they are. Not asked again."
         printed = " ".join(printed.split())
         if printed and printed not in t["words"]:
             return "Not saved: printed must be one of " + ", ".join(t["words"]) + ", or empty."
-        return heads.said(quiet(heads.answer, b, t, printed), printed)
+        bad = [x for x in same + other if x not in (t.get("like") or [])]
+        if bad:
+            return "Not saved: not among read_like_it: " + ", ".join(bad) + "."
+        if same and not printed:
+            return "Not saved: same_word needs printed (the word those readings are)."
+        if len(t["words"]) == 1 and not (same or other):
+            return "Not saved: say which of read_like_it are the same word (same_word) and which are other heads."
+        r = quiet(heads.answer, b, t, printed, same, other)
+        if not printed and len(t["words"]) == 1:
+            return "Noted: they are other heads. Not asked again."
+        return heads.said(r, printed)
 
     @server.tool()
     def set_spot_text(book_id: str, page_key: str, spot: str, text: str) -> str:

@@ -264,7 +264,7 @@ def resolve(book, chain: list[str] | None = None, ai: str = "", progress=None, *
         r["quotes"] = quote_marks(book, progress=progress)
         r["heads"] = running_heads(book)
     from . import heads
-    if heads.answers(book):                     # the person's answers on head twins, for pages read since
+    if heads.has_answers(book):                 # the person's answers on running heads, for pages read since
         r["twins"] = heads.apply_answers(book)
     return r
 

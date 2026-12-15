@@ -251,3 +251,54 @@ def test_head_twins_through_the_chat_tools(tmp_path):
     assert "5 pages" in said and "1 translated page got" in said
     assert _head(b, "p002") == GOOD and (b.work / "translations" / "p002.json").exists()
     assert call("head_twins", book_id=b.id) == "No running head is read two ways."
+
+
+def test_head_likes_and_pieces_through_the_chat_tools(tmp_path):
+    from .test_heads import _book, _boxes, _head, _heads_of, PN
+    texts = [PN] * 12 + ["פניני שכוחה", PN, PN, "פניני שממחה", PN, PN, None, PN, PN]
+    b = _book(tmp_path, texts)
+    _boxes(b, "p019", [("פניני", 420, 500), ("שמחה", 300, 400)])
+    call = caller(mcp_server.build(Library(b.root.parent)))
+    t, w = json.loads(call("head_twins", book_id=b.id))             # a word with readings like it; a head in pieces
+    assert w["whole_head"] == PN
+    assert [w["word"] for w in t["words"]] == ["שמחה"] and "word_list_prefers" not in t
+    assert [(w["word"], w["pages"]) for w in t["read_like_it"]] == [("שכוחה", 1), ("שממחה", 1)]
+    assert "same_word" in call("answer_head_twin", book_id=b.id, twin=t["twin"], printed="שמחה")
+    assert "not among" in call("answer_head_twin", book_id=b.id, twin=t["twin"], printed="שמחה", same_word=["שלום"])
+    said = call("answer_head_twin", book_id=b.id, twin=t["twin"], printed="שמחה", same_word=["שכוחה"],
+                other_heads=["שממחה"])
+    assert "1 page" in said and _head(b, "p013") == PN and _head(b, "p016") == "פניני שממחה"
+    (t,) = json.loads(call("head_twins", book_id=b.id))             # the head in pieces is left
+    assert t["whole_head"] == PN and t["pages"] == 1
+    assert t["read_as"] == [{"form": "פניני | שמחה", "how": "split", "pages": 1, "first_page": "p019"}]
+    assert "take the forms" in call("answer_head_twin", book_id=b.id, twin=t["twin"], same_word=["x"])
+    said = call("answer_head_twin", book_id=b.id, twin=t["twin"], same_word=["פניני | שמחה"])
+    assert "1 page" in said and _heads_of(b, "p019") == [PN]
+    assert call("head_twins", book_id=b.id) == "No running head is read two ways."
+
+
+def test_word_groups_through_the_chat_tools(tmp_path, package):
+    from .test_heads import BAD_WORDS
+    from .test_words import _book_with_words, _seg
+    b = _book_with_words(tmp_path, package, bad=BAD_WORDS)
+    jobs.check_pages(b, quiet=True)
+    call = caller(mcp_server.build(Library(tmp_path / "lib")))
+    got = json.loads(call("unclear_spots", book_id=b.id))
+    assert [w["ocr_read"] for w in got["words"]] == ["enlered", "frorn"]
+    (g,) = got["word_groups"]
+    assert g["ocr_read"] == "Tbe" and g["places"] == 3 and [x["reads"] for x in g["where"]] == ["Tbe", "(Tbe,", "Tbe"]
+    assert all("[[" in x["in_line"] for x in g["where"])
+    first, rest = g["where"][0], g["where"][1:]
+    args = {k: first[k] for k in ("page_key", "spot", "line", "word")}
+    places = [{k: x[k] for k in ("page_key", "spot", "line", "word")} for x in rest]
+    assert "needs" in call("fix_unclear_word", book_id=b.id, text="The", places=[{"page_key": "x"}], **args)
+    other = next(w for w in got["words"] if w["ocr_read"] == "frorn")       # a place of another word is refused
+    assert "not “Tbe”" in call("fix_unclear_word", book_id=b.id, text="The", **args,
+                               places=[{k: other[k] for k in ("page_key", "spot", "line", "word")}])
+    said = call("fix_unclear_word", book_id=b.id, text="The", places=places + [{**places[0], "word": 99}], **args)
+    assert said.startswith("Saved in 3 places") and "1 of the places are not on the list" in said
+    assert _seg(b, "s2")["text"].startswith("(The, ")                       # each place keeps its signs
+    got = json.loads(call("unclear_spots", book_id=b.id))
+    assert "word_groups" not in got and len(got["words"]) == 2
+    from preserved_translations import gold
+    assert len(gold.entries(b.work)) == 3                                  # each place: the person's own answer
