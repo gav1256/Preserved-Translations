@@ -277,3 +277,90 @@ def test_a_request_turned_away_as_busy_is_not_counted():
     assert state["n"] == 0 and c.complete("s", "u") == "{}" and state["n"] == 1
     with pytest.raises(E.Budget):
         c.complete("s", "u")
+
+
+# ---------------------------------------------------------------- planted note markers, language hints, the judge's withdrawals
+
+class MarkerModel:
+    """Gives every [^x] back at the same share of the text; can lose one."""
+
+    def __init__(self, lose_first=False):
+        self.lose_first, self.calls = lose_first, []
+
+    def complete(self, system, user):
+        import re
+        req = json.loads(user)
+        self.calls.append(req)
+        out, lose = {}, self.lose_first
+        for p in req["paragraphs"]:
+            words = []
+            for w in p["text"].split():
+                m = re.match(r"\[\^[^\]]+\]", w)
+                if m:
+                    if not lose:
+                        words.append(m.group(0))
+                    lose = False
+                else:
+                    words.append("word" + ("." if w.endswith((".", ":")) else ""))
+            out[p["id"]] = " ".join(words)
+        return json.dumps({"translations": out, "terms": []})
+
+
+LONG = ["ויאמר משה אל העם זכור את היום הזה אשר יצאתם ממצרים מבית עבדים כי בחזק יד הוציא ה׳ אתכם מזה. " * 4,
+        "ולא יאכל חמץ היום אתם יוצאים בחדש האביב והיה כי יביאך ה׳ אל ארץ הכנעני והחתי והאמרי. " * 3]
+
+
+def test_planted_markers_are_real_markers_and_are_scored(tmp_path, monkeypatch):
+    texts, marks = E.plant_markers(LONG, "seed")
+    assert sum(len(m) for m in marks) >= 5 and E.plant_markers(LONG, "seed") == (texts, marks)   # repeatable
+    for t, ms in zip(texts, marks):
+        for w, lab in ms:
+            assert t.split()[w] == lab
+    p = dict(passage("Marked 1", "gemara"), he=list(LONG), en=["x", "y"])
+    put_passages(tmp_path, [p])
+    model = MarkerModel()
+    monkeypatch.setattr(T, "get_provider", lambda name, **kw: model)
+    assert E.cmd_run(args(tmp_path, markers=True, lang_hints=True)) == 0
+    sent = model.calls[0]["paragraphs"]
+    assert "[^" in sent[0]["text"] and sent[0]["lang"] == "Aramaic"      # the app's own tokens; the reader's language
+    s = json.loads((tmp_path / "out" / "summary.json").read_text(encoding="utf-8"))
+    n = sum(len(m) for m in marks)
+    assert s["markers"]["sent"] == n == s["markers"]["in_translation"] and s["markers"]["put_back_by_program"] == 0
+    assert s["markers"]["passages_in_order"] == 1 and s["markers"]["mean_drift"] < 0.1
+    assert s["markers"]["at_clause_end_in_source"] == s["markers"]["of_them_at_clause_end"] > 0
+    r = json.loads((tmp_path / "out" / "results.json").read_text(encoding="utf-8"))["passages"][0]
+    assert "[^" not in " ".join(r["translation"]) and "[^" in r["markers"]["raw"][0]   # scored without the tokens
+    # a run without markers is another configuration, with no "lang"
+    plain = MarkerModel()
+    monkeypatch.setattr(T, "get_provider", lambda name, **kw: plain)
+    assert E.cmd_run(args(tmp_path)) == 0
+    assert "[^" not in plain.calls[0]["paragraphs"][0]["text"] and "lang" not in plain.calls[0]["paragraphs"][0]
+
+
+def test_a_marker_the_model_lost_is_counted_as_put_back(tmp_path, monkeypatch):
+    p = dict(passage("Marked 2", "halacha"), he=list(LONG), en=["x", "y"])
+    put_passages(tmp_path, [p])
+    model = MarkerModel(lose_first=True)
+    monkeypatch.setattr(T, "get_provider", lambda name, **kw: model)
+    assert E.cmd_run(args(tmp_path, markers=True)) == 0
+    s = json.loads((tmp_path / "out" / "summary.json").read_text(encoding="utf-8"))
+    assert s["markers"]["put_back_by_program"] == 1 and len(model.calls) == 2      # asked once more, then mended
+    assert s["markers"]["in_translation"] == s["markers"]["sent"]                  # the program put it back
+
+
+def test_judge_entries_that_say_no_error_are_not_counted():
+    reply = json.dumps({"errors": [
+        {"id": "p1", "category": "accuracy", "severity": "major", "source": "x", "translation": "y",
+         "why": "The published text does give 'yield', so this is not an error; no error here."},
+        {"id": "p1", "category": "omission", "severity": "minor", "source": "x", "translation": "y",
+         "why": "The meaning is preserved; no real error."},
+        {"id": "p2", "category": "accuracy", "severity": "minor", "source": "x", "translation": "y",
+         "why": "The source says until, not unless."}]})
+    assert [e["id"] for e in E.parse_errors(reply)] == ["p2"]
+
+
+def test_garbled_words_are_counted_per_passage():
+    res = {"source": list(HE), "translation": [EN[0].replace("there are", "there are andwith"), EN[1]]}
+    row = E.score_passage(passage(), res, [])
+    assert row["garbled_words"] == 1
+    assert E.score_passage(passage(), {"source": list(HE), "translation": list(EN)}, [])["garbled_words"] == 0
