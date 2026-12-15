@@ -53,7 +53,8 @@ QUOTE_SURE = 0.90     # quote marks all through the book: the second reader's le
 FORM_MIN = 3          # a word "this book writes with a quote mark": read so at least this many times,
 FORM_RATIO = 4        # and at least this many times as often as without one
 GERESH_MAX = 4        # a word with a geresh at its end is an abbreviation only up to this many letters
-HEAD_PAGES = 3        # running heads: a word counts as one of the book's head words from this many pages on
+HEAD_PAGES = 3        # running heads: a word counts as one of the book's head words from this many pages on,
+HEAD_SHARE = 0.01     # and from this share of the pages that have a head (a misreading comes back too in a long book)
 _NIQQUD = re.compile(r"[֑-ׇ]")
 _STRIP = "()[],.;:\"'׳״!?-–—*"
 
@@ -613,7 +614,8 @@ def resolve_words(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
     lex = lexicon.load() if hebrew else None
     seen = book_words(book.work)
     sugg = load_suggestions(book.work)
-    pol = gold.policy(book.work, lex, seen) if gold.notes(book.work) else None
+    series = gold.series_scores(book, lex) if gold.series_name(book) else None
+    pol = gold.policy(book.work, lex, seen, series=series) if gold.notes(book.work) or series else None
     store = {k: v for k, v in gold.load_readings(book.work).items() if not k.startswith("word:")}
     by_conf = sorted(words, key=lambda e: e["conf"] if e["conf"] is not None else 100)
     web_ok = {jobs.item_id(e) for e in by_conf[:WEB_WORDS]}
@@ -1016,17 +1018,14 @@ def _head_words(text: str) -> list[str]:
 
 
 def _one_off(a: str, b: str) -> bool:
-    """Do the two words differ by one letter (changed, added or left out)?"""
-    if a == b or abs(len(a) - len(b)) > 1:
-        return False
-    if len(a) == len(b):
-        return sum(x != y for x, y in zip(a, b)) == 1
-    a, b = (a, b) if len(a) < len(b) else (b, a)
-    return any(b[:i] + b[i + 1:] == a for i in range(len(b)))
+    """Do the two words differ in exactly one letter, at the same length
+    (ח for ה, ר for ד)? A letter more or less is another word as often as
+    a misreading (השמחה beside שמחה), so it does not count."""
+    return len(a) == len(b) and sum(x != y for x, y in zip(a, b)) == 1
 
 
 def _outvoted(w: str, vocab: list[str], pages) -> bool:
-    """Is there a head word one letter off that more pages have?"""
+    """Is there a head word of the same length, one letter different, that more pages have?"""
     n = pages(w)
     return any(_one_off(w, c) and pages(c) > n for c in vocab)
 
@@ -1034,8 +1033,8 @@ def _outvoted(w: str, vocab: list[str], pages) -> bool:
 def running_heads(book, write: bool = True) -> dict:
     """The second reader as another opinion on the running heads. A head
     is the same few words on many pages, so the pages vouch for each other:
-    a word read in the heads of HEAD_PAGES pages or more, by either reader,
-    is one of the book's head words. Where OCR's head and the second
+    a word read in the heads of HEAD_PAGES pages or more (and of one page
+    in a hundred), by either reader, is one of the book's head words. Where OCR's head and the second
     reader's differ (the second reader's readings are kept by quote_marks,
     work/rescan/heads.json), the second reader's is taken when all its
     words are head words, none of its new words is one letter off a head
@@ -1091,7 +1090,9 @@ def running_heads(book, write: bool = True) -> dict:
     except Exception:  # noqa: BLE001 - without the word list only heads with a word no page shares are mended
         lex = {}
     pages = lambda w: len(ocr_pages.get(w, set()) | sec_pages.get(w, set()))  # noqa: E731
-    good = lambda w: pages(w) >= HEAD_PAGES  # noqa: E731
+    with_head = len(set().union(*ocr_pages.values())) if ocr_pages else 0
+    least = max(HEAD_PAGES, -(-with_head * HEAD_SHARE // 1))
+    good = lambda w: pages(w) >= least  # noqa: E731
     vocab = [w for w in set(ocr_pages) | set(sec_pages) if good(w)]
     found = []
     for key, seg, text, reading in rows:

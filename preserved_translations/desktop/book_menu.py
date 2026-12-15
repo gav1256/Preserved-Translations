@@ -286,6 +286,16 @@ class ReadersDialog(QDialog):
         self.lines.setWordWrap(True)
         self.lines.setTextInteractionFlags(Qt.TextSelectableByMouse)
         v.addWidget(self.lines, 1)
+        srow = QHBoxLayout()
+        srow.addWidget(QLabel("Series:"))
+        self.series = QLineEdit(self.gold.series_name(book))
+        self.series.setPlaceholderText("a name for books of one print, e.g. the publisher's (optional)")
+        self.series.setToolTip("Books printed alike (one publisher, one type) can share their record. Give them "
+                               "the same name here. A new book then starts from what the others showed, with "
+                               "twice the usual number of answers, until it has answers of its own.")
+        self.series.editingFinished.connect(self.set_series)
+        srow.addWidget(self.series, 1)
+        v.addLayout(srow)
         row = QHBoxLayout()
         self.settled = QLabel()
         self.b_check = QPushButton("Check 10 of them")
@@ -300,6 +310,12 @@ class ReadersDialog(QDialog):
         bb.accepted.connect(self.accept)
         v.addWidget(bb)
         self.fill()
+
+    def set_series(self):
+        name = " ".join(self.series.text().split())
+        if name != self.gold.series_name(self.book):
+            self.book.save_info(series=name)
+            self.fill()
 
     def fill(self):
         rep = self.gold.report(self.book)

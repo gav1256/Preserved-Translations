@@ -228,3 +228,11 @@ def test_settled_spots_through_the_chat_tools(chat):
     assert call("check_settled_word", book_id=b.id, page_key="page_001", spot="s1", line=-1, word=-1) == "Noted as right."
     assert gold.scores(b.work)["rules"] == {"heads": {"n": 1, "right": 1}}
     assert json.loads(call("readers_record", book_id=b.id))["to_check"] == 0
+
+
+def test_series_set_through_the_chat_tool(chat):
+    call, b, _ = chat
+    assert json.loads(call("set_book", book_id=b.id, series=" Mossad   Press "))["series"] == "Mossad Press"
+    assert b.info["series"] == "Mossad Press"
+    assert json.loads(call("set_book", book_id=b.id))["series"] == "Mossad Press"
+    assert json.loads(call("set_book", book_id=b.id, series="-"))["series"] == ""

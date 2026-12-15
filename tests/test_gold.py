@@ -498,3 +498,83 @@ def test_unclear_spots_only_suggested_once_the_record_turned_them_off(tmp_path, 
     monkeypatch.setattr(spots, "read_engine", lambda crop, heb: ["The priests entered from", "The priests entered from"])
     assert spots.resolve_spots(b, ["engine"])["settled"] == 1
     assert gold.notes(b.work)[-1]["rule"] == "spots" and [e["rule"] for e in gold.settled_spots(b)] == ["spots"]
+
+
+# --- the record carried across the books of one series ------------------------------------
+def _series_lib(tmp_path, names):
+    lib = Library(tmp_path / "lib")
+    for name, series in names.items():
+        (lib.root / name / "work").mkdir(parents=True)
+        (lib.root / name / "book.json").write_text(json.dumps({"title": name, "series": series}), encoding="utf-8")
+    return lib
+
+
+def _answers(n, wrong=0, start=0):
+    """n words the second reader was sure of (another word, unknown to the list), `wrong` of them typed otherwise."""
+    return [_word(start + i, f"wosd{i}", f"word{i}" if i >= wrong else "other", "typed",
+                  readings=[["heocr", f"word{i}", True]]) for i in range(n)]
+
+
+def test_a_series_shares_its_record_only_with_twice_the_counts(tmp_path):
+    lib = _series_lib(tmp_path, {"one": "Mossad  Press", "two": "mossad press", "three": "mossad press",
+                                 "other": "Another", "new": "Mossad Press", "alone": ""})
+    new = lib.get("new")
+    assert [b.id for b in gold.series_books(new)] == ["one", "three", "two"]
+    assert gold.series_books(lib.get("alone")) == [] and gold.series_scores(new) is None
+    assert gold.book_policy(new) == {"off": [], "on": [], "trust": []}
+    # 25 answers in one book turn the rule on there (20 needed), but that is not enough to carry
+    _hist(lib.get("one").work, _answers(25, wrong=1))
+    assert gold.book_policy(lib.get("one"))["on"] == ["changed-sure"]
+    assert gold.book_policy(new) == {"off": [], "on": [], "trust": []}
+    # with a second book the series has 45 answers, 2 wrong: carried to the new book, and said so
+    _hist(lib.get("two").work, _answers(20, wrong=1))
+    sc = gold.series_scores(new)
+    assert sc["books"] == 2 and sc["would"] == {"changed-sure": {"n": 45, "right": 43}}
+    pol = gold.book_policy(new)
+    assert pol["on"] == ["changed-sure"] and pol["carried"] == {"off": [], "on": ["changed-sure"], "trust": []}
+    lines = gold.report(new)["lines"]
+    assert lines == ["Series “Mossad Press”: 2 other books with a record.",
+                     "From the series, now settled without asking: another word the second reader is sure of "
+                     "(right in 43 of 45 answers there)."]
+    # a book of another series, and one in none, get nothing
+    assert gold.book_policy(lib.get("other")) == gold.book_policy(lib.get("alone")) == {"off": [], "on": [], "trust": []}
+    # one wrong answer of this book's own for that rule: its own record counts, the series' no longer
+    _hist(new.work, _answers(3, wrong=1))
+    assert gold.book_policy(new) == {"off": [], "on": [], "trust": []}
+    # three wrong in 45 is more than one in 20: nothing is carried
+    _hist(new.work, [])
+    _hist(lib.get("two").work, _answers(20, wrong=2))
+    assert "carried" not in gold.book_policy(new)
+
+
+def test_a_series_turns_a_rule_off_unless_this_book_shows_it_right(tmp_path):
+    lib = _series_lib(tmp_path, {"one": "S", "new": "S"})
+    new = lib.get("new")
+    notes = []
+    for i in range(3):                               # settled by a rule, then typed otherwise twice
+        notes.append(_word(i, f"ab{i}", f"ab{i}", "auto: second reader", rule="same-sure"))
+        notes.append(_word(i, f"ab{i}", f"ab{i}" if i == 0 else f"cd{i}", "checked" if i == 0 else "typed"))
+    _hist(lib.get("one").work, notes)
+    pol = gold.book_policy(new)
+    assert pol["off"] == ["same-sure"] and pol["carried"]["off"] == ["same-sure"]
+    assert spots.judge_word_rule("abcd", [("heocr", "abcd", True)], None, {}, pol) is None
+    assert any(ln.startswith("From the series, no longer settled without asking: a word the second reader read "
+                             "the same and is sure of (2 of 3 checked there were wrong)")
+               for ln in gold.report(new)["lines"])
+    # this book's own checks say the rule is right here (5 of 5): it stays in use
+    own = []
+    for i in range(5):
+        own.append(_word(i, f"ab{i}", f"ab{i}", "auto: second reader", rule="same-sure"))
+        own.append(_word(i, f"ab{i}", f"ab{i}", "checked"))
+    _hist(new.work, own)
+    assert gold.book_policy(new) == {"off": [], "on": [], "trust": []}
+
+
+def test_a_series_trusts_a_spot_reader_after_thirty_spots(tmp_path):
+    lib = _series_lib(tmp_path, {"one": "S", "new": "S"})
+    spot = lambda i: {"key": f"p{i:03d}", "seg": "s1", "bbox": [0, 0, 500, 40], "old": "abc", "new": "the text",  # noqa: E731
+                      "how": "typed", "readings": [["dicta", "the text"], ["ai", "the text"]]}
+    _hist(lib.get("one").work, [spot(i) for i in range(29)])
+    assert gold.book_policy(lib.get("one"))["trust"] == ["dicta"] and "carried" not in gold.book_policy(lib.get("new"))
+    _hist(lib.get("one").work, [spot(i) for i in range(30)])
+    assert gold.book_policy(lib.get("new"))["carried"]["trust"] == ["dicta"]      # never an AI model

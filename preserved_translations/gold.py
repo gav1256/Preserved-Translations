@@ -38,6 +38,7 @@ OFF_WRONG = 2       # a rule is turned off after this many wrong answers,
 OFF_BELOW = 0.9     # when under this share of its checked words were right
 TRUST_MIN = 15      # spots: a reader is taken alone after this many spots it read as the person gave them
 SHOW_MIN = 5        # a score is shown from this many answers on
+CARRY = 2           # from the other books of a series: this many times the counts above before anything is taken over
 _NIQQUD = re.compile(r"[֑-ׇ]")
 _QUOTE = str.maketrans({"״": '"', "“": '"', "”": '"', "„": '"', "׳": "'", "’": "'", "‘": "'"})
 
@@ -228,10 +229,23 @@ def scores(work: Path, lex: dict | None = None, seen: dict | None = None, gold: 
     return out
 
 
-def policy(work: Path, lex: dict | None = None, seen: dict | None = None, sc: dict | None = None) -> dict:
+def policy(work: Path, lex: dict | None = None, seen: dict | None = None, sc: dict | None = None,
+           series: dict | None = None) -> dict:
     """What this book's record changes in what is settled without asking:
     {"off": [rules turned off], "on": [rules turned on], "trust": [readers
-    taken alone on spots]}. Empty until there are enough answers."""
+    taken alone on spots]}. Empty until there are enough answers.
+
+    series: the summed scores of the other books of this book's series
+    (series_scores), when the person named one. A series shares type and
+    paper, so its record may stand in until this book has its own, with
+    twice the counts (CARRY) and only where this book's own answers do not
+    say otherwise:
+    - a rule the series turned off is off here too, unless this book's own
+      record of it is good (SHOW_MIN checked, OFF_BELOW right);
+    - a rule is turned on, or a reader trusted alone on spots, from CARRY
+      times the usual number of answers in the series, with at most one
+      wrong in ON_PER, and not one wrong answer for it in this book.
+    What came from the series is also listed under "carried"."""
     from . import spots as S
     sc = scores(work, lex, seen) if sc is None else sc
     off = sorted(k for k, r in sc["rules"].items()
@@ -240,7 +254,27 @@ def policy(work: Path, lex: dict | None = None, seen: dict | None = None, sc: di
                 if k in S.LOOSE and k not in off and r["n"] >= ON_MIN and r["n"] - r["right"] <= r["n"] // ON_PER)
     trust = sorted(k for k, r in sc["spot_readers"].items()
                    if k not in ("ai", "engine") and r["n"] >= TRUST_MIN and r["n"] - r["right"] <= r["n"] // ON_PER)
-    return {"off": off, "on": on, "trust": trust}
+    out = {"off": off, "on": on, "trust": trust}
+    if not series:
+        return out
+    zero = {"n": 0, "right": 0}
+    wrong = lambda d, k: d.get(k, zero)["n"] - d.get(k, zero)["right"]  # noqa: E731
+    c_off = sorted(k for k, r in series.get("rules", {}).items()
+                   if k not in off and r["n"] - r["right"] >= OFF_WRONG and r["right"] < OFF_BELOW * r["n"]
+                   and not (sc["rules"].get(k, zero)["n"] >= SHOW_MIN
+                            and sc["rules"][k]["right"] >= OFF_BELOW * sc["rules"][k]["n"]))
+    c_on = sorted(k for k, r in series.get("would", {}).items()
+                  if k in S.LOOSE and k not in on and k not in off and k not in c_off
+                  and r["n"] >= CARRY * ON_MIN and r["n"] - r["right"] <= r["n"] // ON_PER
+                  and not wrong(sc["would"], k) and not wrong(sc["rules"], k))
+    c_trust = sorted(k for k, r in series.get("spot_readers", {}).items()
+                     if k not in ("ai", "engine") and k not in trust
+                     and r["n"] >= CARRY * TRUST_MIN and r["n"] - r["right"] <= r["n"] // ON_PER
+                     and not wrong(sc["spot_readers"], k))
+    if c_off or c_on or c_trust:
+        out = {"off": sorted(off + c_off), "on": sorted(k for k in on + c_on if k not in c_off),
+               "trust": sorted(trust + c_trust), "carried": {"off": c_off, "on": c_on, "trust": c_trust}}
+    return out
 
 
 def _lex_seen(book):
@@ -253,11 +287,63 @@ def _lex_seen(book):
         return None, {}
 
 
+# --- the record of the other books of one series ------------------------------------------
+def series_name(book) -> str:
+    return " ".join(str(getattr(book, "info", {}).get("series") or "").split())
+
+
+def series_books(book) -> list:
+    """The other books in the library the person put in the same series as
+    this one (book.json "series": the same name, capitals aside)."""
+    from .library import Book
+    name = series_name(book).casefold()
+    if not name:
+        return []
+    out = []
+    try:
+        folders = sorted(p for p in book.root.parent.iterdir() if p.is_dir() and p != book.root)
+    except OSError:
+        return []
+    for p in folders:
+        if not (p / "book.json").exists():
+            continue
+        try:
+            other = Book(p)
+            if series_name(other).casefold() == name:
+                out.append(other)
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def series_scores(book, lex: dict | None = None) -> dict | None:
+    """The scores of the other books of the series, added up ("rules",
+    "would", "spot_readers", "books": how many have a record), or None when
+    the book is in no series or no other book of it has answers. The rules
+    not in use are scored without each book's own words (cheaper, and
+    stricter: a word then counts as known only by the word list)."""
+    total = {"rules": {}, "would": {}, "spot_readers": {}, "books": 0}
+    for other in series_books(book):
+        if not notes(other.work):
+            continue
+        sc = scores(other.work, lex, {})
+        total["books"] += 1
+        for part in ("rules", "would", "spot_readers"):
+            for k, r in sc[part].items():
+                row = total[part].setdefault(k, {"n": 0, "right": 0})
+                row["n"] += r["n"]
+                row["right"] += r["right"]
+    return total if total["books"] else None
+
+
 def book_policy(book) -> dict:
-    if not notes(book.work):
+    series = series_scores(book) if series_name(book) else None
+    if not notes(book.work) and not series:
         return {"off": [], "on": [], "trust": []}
     lex, seen = _lex_seen(book)
-    return policy(book.work, lex, seen)
+    if series:
+        series = series_scores(book, lex)
+    return policy(book.work, lex, seen, series=series)
 
 
 def _pct(r: dict) -> str:
@@ -270,11 +356,15 @@ def report(book, quick: bool = False) -> dict:
     has answered SHOW_MIN words or spots. quick: the readers' scores only,
     without reading the book's words (for a line shown after every answer)."""
     from . import spots as S
-    if not notes(book.work):
+    series = None if quick or not series_name(book) else series_scores(book)
+    if not notes(book.work) and not series:
         return {"scores": scores(book.work, gold=[]), "policy": {"off": [], "on": [], "trust": []}, "lines": []}
     lex, seen = (None, {}) if quick else _lex_seen(book)
+    if series:
+        series = series_scores(book, lex)
     sc = scores(book.work, lex, seen)
-    pol = policy(book.work, sc=sc)
+    pol = policy(book.work, sc=sc, series=series)
+    carried = pol.get("carried") or {"off": [], "on": [], "trust": []}
     lines = []
     name = lambda k: S.NAMES.get(k, k)
     cap = lambda s: s[:1].upper() + s[1:]
@@ -291,15 +381,35 @@ def report(book, quick: bool = False) -> dict:
     if checked["n"]:
         lines.append(f"Settled without asking: {checked['right']} of the {checked['n']} you checked were right.")
     for k in pol["off"]:
+        if k in carried["off"]:
+            continue
         r = sc["rules"][k]
         lines.append(f"No longer settled without asking: {RULES.get(k, k)} "
                      f"({r['n'] - r['right']} of {r['n']} you checked were wrong).")
     for k in pol["on"]:
+        if k in carried["on"]:
+            continue
         r = sc["would"][k]
         lines.append(f"Now settled without asking: {RULES.get(k, k)} (right in {r['right']} of {r['n']} of your answers).")
     for k in pol["trust"]:
+        if k in carried["trust"]:
+            continue
         r = sc["spot_readers"][k]
         lines.append(f"{cap(name(k))} now settles unclear spots alone (right on {r['right']} of {r['n']}).")
+    if series:
+        sname, nb = series_name(book), series["books"]
+        lines.append(f"Series “{sname}”: {nb} other book{'' if nb == 1 else 's'} with a record.")
+        for k in carried["off"]:
+            r = series["rules"][k]
+            lines.append(f"From the series, no longer settled without asking: {RULES.get(k, k)} "
+                         f"({r['n'] - r['right']} of {r['n']} checked there were wrong).")
+        for k in carried["on"]:
+            r = series["would"][k]
+            lines.append(f"From the series, now settled without asking: {RULES.get(k, k)} "
+                         f"(right in {r['right']} of {r['n']} answers there).")
+        for k in carried["trust"]:
+            r = series["spot_readers"][k]
+            lines.append(f"From the series, {name(k)} settles unclear spots alone (right on {r['right']} of {r['n']} there).")
     return {"scores": sc, "policy": pol, "lines": lines}
 
 

@@ -228,6 +228,7 @@ def test_update_offered_once_and_run_from_the_menu(window, monkeypatch):  # noqa
     assert w.update_lbl.text() == ("This book was read by an older version. 3 pages can be updated without "
                                    "reading again.")
     assert [x.text() for x in (w.b_update, w.b_update_no)] == ["See what changes…", "Not now"]
+    shot(w, "update-offer", w.lib.root.parent)
     # Not now: not offered again, the menu still has it
     w.b_update_no.click()
     w.show_book()
@@ -254,18 +255,27 @@ def test_update_offered_once_and_run_from_the_menu(window, monkeypatch):  # noqa
     assert "asked" not in seen and w.update_row.isHidden()
 
 
-def test_update_question_and_translate_again_wording(window, monkeypatch):  # noqa: F811
+def test_update_question_and_translate_again_wording(window, tmp_path, monkeypatch):  # noqa: F811
     from PySide6.QtWidgets import QMessageBox
     w = window
     shown = []
 
     def run(box):
         shown.append((box.text(), box.informativeText(), sorted(x.text() for x in box.buttons())))
+        if len(shown) == 1:
+            box.show()
+            w.qapp.processEvents()
+            shot(box, "update-question", tmp_path)
+            box.hide()
         box.clickedButton = lambda: next(x for x in box.buttons() if x.text().startswith(("Update", "Translate")))
         return 0
     monkeypatch.setattr(QMessageBox, "exec", run)
-    assert w.update_ask({"lines": ["3 pages of 40 can be updated.", "2 boxes moved to the footnotes"]}) is True
-    assert shown[0][0] == "3 pages of 40 can be updated." and "• 2 boxes moved to the footnotes" in shown[0][1]
+    lines = ["41 pages of 607 can be updated. No page is read again, and what you typed or fixed stays.",
+             "120 abbreviations with quote marks put right (כמ־ש becomes כמ\"ש)", "2 boxes moved to the footnotes",
+             "3 translated pages: some words change. Their paragraphs will be listed under “Paragraphs to look "
+             "at”; the translation stays."]
+    assert w.update_ask({"lines": lines}) is True
+    assert shown[0][0] == lines[0] and "• 2 boxes moved to the footnotes" in shown[0][1]
     assert shown[0][2] == ["Not now", "Update"]
     monkeypatch.setattr(w, "start", lambda *a, **k: None)
     w.offer_retranslate(w.book(), [{"page": "page_001", "para": "p1"}, {"page": "page_001", "para": "p2"}],
@@ -349,3 +359,15 @@ def test_word_list_shows_the_paragraphs_of_a_word(window, tmp_path, monkeypatch)
     w.qapp.processEvents()
     assert lw.parent() is dlg and lw.stem == "page_003"
     lw.close()
+
+
+def test_readers_record_series_field(window):  # noqa: F811
+    from preserved_translations.desktop import book_menu as M
+    w = window
+    b = w.book()
+    dlg = M.ReadersDialog(b, w)
+    assert dlg.series.text() == ""
+    dlg.series.setText("  Mossad   Press ")
+    dlg.set_series()
+    assert b.info["series"] == "Mossad Press" and M.ReadersDialog(b, w).series.text() == "Mossad Press"
+    dlg.close()
