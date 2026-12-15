@@ -9,8 +9,8 @@ a free rendering must pass. What is caught is a long paragraph answered in a
 line, an empty answer, a dropped number, reference or note marker, text left
 in the source's language, lead words left in Hebrew, a reference the source
 does not have, a word the book's conventions rule out (God / Hashem,
-Moses / Moshe), and garbled words (half in Hebrew letters, two run
-together, a small word twice).
+Moses / Moshe), and garbled words (half in Hebrew letters or in Cyrillic
+or Greek look-alikes, two run together, a small word twice).
 """
 from __future__ import annotations
 
@@ -56,6 +56,8 @@ def _source_marks(source: str) -> int:
     many = []      # numerals of two letters or more: [לא], [מה], [של] are words too
     for m in _MARK.finditer(source):
         t = m.group(0)
+        if t == "*" and source[m.end():m.end() + 1] in ("(", "["):
+            continue    # "*(משום)": an editor's sign on a bracketed reading, not a note
         if t[0] == "[" and re.search(r"[א-ת]", t):
             h = _HEB_BRACKET.match(source, m.start())
             if not (h and h.end() == m.end() and _HEB_NUMERAL.match(h.group(1).translate(_FINALS))):
@@ -162,6 +164,9 @@ whether weather father fathers mother gather gathered together others bother bro
 """.split())
 _WORD = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)?")
 _MIXED = re.compile(r"[A-Za-z]{2,}[א-ת]+|[א-ת]+[A-Za-z]{2,}")
+# a Latin word with Cyrillic or Greek letters in it ("u-verета"): look-alike letters a model slips into
+_OTHER_ALPHABET = re.compile(r"[A-Za-z'’\-]*(?:[A-Za-z][\u0370-\u03ff\u0400-\u04ff]|[\u0370-\u03ff\u0400-\u04ff][A-Za-z])"
+                             r"[A-Za-z\u0370-\u03ff\u0400-\u04ff'’\-]*")
 _TWICE = re.compile(r"\b(the|a|an|and|of|in|with|for|from|by|is|to|was|are|were)\s+\1\b", re.I)
 
 
@@ -209,6 +214,10 @@ def garbled_words(translation: str, vocab=None) -> list[str]:
     mixed = list(dict.fromkeys(m.group(0) for m in _MIXED.finditer(plain)))
     if mixed:
         out.append("a word written half in Hebrew letters: " + ", ".join(f"'{w}'" for w in mixed[:4]))
+    alien = list(dict.fromkeys(m.group(0) for m in _OTHER_ALPHABET.finditer(plain)))
+    if alien:
+        out.append("a word with letters of another alphabet (Cyrillic or Greek) in it: "
+                   + ", ".join(f"'{w}'" for w in alien[:4]))
     twice = list(dict.fromkeys(m.group(0) for m in _TWICE.finditer(plain)))
     if twice:
         out.append("a word written twice: " + ", ".join(f"'{w}'" for w in twice[:4]))
