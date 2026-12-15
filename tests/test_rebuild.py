@@ -515,6 +515,49 @@ def test_flow_pdf_and_docx_are_set_at_a_reading_size(tmp_path):
     assert "<w:bidi" not in xml                                    # an English book runs left to right
 
 
+def test_the_flowing_edition_ends_with_the_glossary(tmp_path):
+    """The words the translation explained in brackets (glosses.py) are
+    printed once more together, as the last page of the PDF and of the
+    Word file; a book without such words has no such page."""
+    import pymupdf
+    from preserved_translations.rebuild import flow as FL
+    work, models = _flow_work(tmp_path)
+    quiet = lambda *a: None  # noqa: E731
+    res = FL.flow_edition(work, models, None, F.FONT_SETS["seforim"], tmp_path, title="The Book", progress=quiet)
+    plain_pages = res["report"]["pages"]
+    assert res["report"]["glossary_words"] == 0 and "Glossary" not in pymupdf.open(res["pdf"])[-1].get_text()
+    (work / "glossary.json").write_text(json.dumps({"terms": [
+        {"source": "הפקר", "target": "hefker", "note": "ownerless property", "first": "002", "gloss": "002", "by": "gloss"},
+        {"source": "אסמכתא", "target": "asmachta", "note": "a scriptural support", "first": "001", "gloss": "001"},
+        {"source": "שבת", "target": "Shabbat", "note": "", "first": "001"},                 # a term, never glossed
+        {"source": "קל וחמר", "target": "kal vachomer", "note": "an a fortiori inference", "gloss": "009"}]}),
+        encoding="utf-8")
+    blks = FL.glossary_blocks(work, {"sources": [{"stem": "001", "label": "17"}, {"stem": "002", "label": "18"}]})
+    assert blks[0]["kind"] == "heading" and blks[0]["new_page"] and blks[0]["section"] == "Glossary"
+    said = [" ".join(w for w, _ in b["words"]) for b in blks[1:]]
+    assert said == ["asmachta (אסמכתא) a scriptural support. p.\u00a017", "hefker (הפקר) ownerless property. p.\u00a018",
+                    "kal vachomer (קל וחמר) an a fortiori inference"]         # a page that is not in the book: no number
+    assert [wt for _, wt in blks[3]["words"]][:3] == [700, 700, 400]            # the word itself is bold
+    res = FL.flow_edition(work, models, None, F.FONT_SETS["seforim"], tmp_path, title="The Book", progress=quiet)
+    rep = res["report"]
+    assert rep["glossary_words"] == 3 and rep["pages"] == plain_pages + 1 and rep["lines_set_smaller"] == 0
+    assert rep["paragraphs"] == 3 and rep["headings"] == 2          # the book's own, as without the glossary
+    doc = pymupdf.open(res["pdf"])
+    last = doc[-1].get_text()
+    assert "Glossary" in last and last.index("asmachta") < last.index("hefker") < last.index("kal vachomer")
+    assert "a scriptural support" in last and "Shabbat" not in last and "First paragraph" not in last
+    assert all("asmachta" not in doc[i].get_text() for i in range(len(doc) - 1))
+    import docx
+    d = docx.Document(res["docx"])
+    pars = [p for p in d.paragraphs if p.text.strip()]
+    k = next(i for i, p in enumerate(pars) if p.text == "Glossary")
+    assert pars[k].style.name == "Heading 1" and pars[k].paragraph_format.page_break_before
+    assert [p.text.split(" (")[0] for p in pars[k + 1:]] == ["asmachta", "hefker", "kal vachomer"]
+    assert pars[k + 1].runs[0].style.name == "PT Flow Strong" and "ownerless property" in pars[k + 2].text
+    # the page-for-page facing edition has no glossary page (its pages go original, translation in pairs)
+    assert not any(b.get("glossary") for b in FL.blocks(work, models, None, per_page=True)[0])
+
+
 def test_needs_flow():
     assert RB.needs_flow({"translated_pages": 10, "tight_pages": 0, "median_body_pt": 7.5})
     assert RB.needs_flow({"translated_pages": 10, "tight_pages": 2, "median_body_pt": 9.5})
