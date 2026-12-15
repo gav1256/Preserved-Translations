@@ -210,7 +210,7 @@ def _hebrew_book(tmp_path, package, monkeypatch):
     from sefer_ocr import second
     b = _book_with_words(tmp_path, package, bad=())
     lp = b.work / "layout" / "p001.json"
-    lay = json.loads(lp.read_text())
+    lay = json.loads(lp.read_text("utf-8"))
     texts = ["זו השנה הראשונה", 'ברכת "אשר ברא', "לא רק ל'ימי המשתה", "עי באמרו שם"]
     _Reader.lines = {}
     for sg, text in zip(lay["segments"], texts):
@@ -220,7 +220,7 @@ def _hebrew_book(tmp_path, package, monkeypatch):
         ln["words"] = [[t, 150 + 100 * i, 240 + 100 * i, 93] for i, t in enumerate(toks)]
         _Reader.lines[tuple(ln["bbox"])] = toks
     lay["segments"] = lay["segments"][:4]
-    lp.write_text(json.dumps(lay, ensure_ascii=False))
+    lp.write_text(json.dumps(lay, ensure_ascii=False), "utf-8")
     (b.work / "translations" / "p001.json").unlink()
     monkeypatch.setattr(jobs, "is_hebrew_letters", lambda book: True)
     monkeypatch.setattr(second, "available", lambda: True)
@@ -244,12 +244,12 @@ def test_quote_marks_taken_book_wide(tmp_path, package, monkeypatch):
     assert spots.quote_marks(b) == {"changed": 0, "pages": 0, "lines": 0}
     assert len(gold.settled_words(b)) == 3
     # put back when the page is read again
-    lay = json.loads((b.work / "layout" / "p001.json").read_text())
+    lay = json.loads((b.work / "layout" / "p001.json").read_text("utf-8"))
     for sg in lay["segments"]:
         ln = sg["lines"][0]
         ln["text"] = sg["text"] = ln.pop("ocr_text", ln["text"])
         ln.pop("word_fixes", None)
-    (b.work / "layout" / "p001.json").write_text(json.dumps(lay, ensure_ascii=False))
+    (b.work / "layout" / "p001.json").write_text(json.dumps(lay, ensure_ascii=False), "utf-8")
     assert jobs.restore_fixes(b) == 3 and _seg(b, "s1")["text"] == "זו ה'שנה הראשונה"
 
 
@@ -277,4 +277,4 @@ def test_quote_marks_report_pages_and_keep_what_is_done_when_stopped(tmp_path, p
     (b.work / "rescan" / "quotes.json").unlink()
     with pytest.raises(Stopped):
         spots.quote_marks(b, progress=stop)
-    assert json.loads((b.work / "rescan" / "quotes.json").read_text()) == {}
+    assert json.loads((b.work / "rescan" / "quotes.json").read_text("utf-8")) == {}
