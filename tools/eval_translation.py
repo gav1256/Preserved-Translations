@@ -1031,7 +1031,10 @@ def judge(passage: dict, source: list[str], translation: list[str], provider, a,
 def judge_provider(a):
     from preserved_translations.providers import get_provider
     kw = {"model": a.judge_model} if a.judge_model else {}
-    return get_provider(a.judge_provider, **kw)
+    prov = get_provider(a.judge_provider, **kw)
+    if hasattr(prov, "usage_as"):       # the judge's tokens apart from the translator's, also when one model does both
+        prov.usage_as = f"{prov.usage_as} (judge)"
+    return prov
 
 
 # ---------------------------------------------------------------- seeded errors (does the judge see them?)
@@ -1341,12 +1344,14 @@ PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "cla
 
 def cost_of(usage: dict) -> dict:
     """{model: {requests, input, cache_write, cache_read, output}} with "usd"
-    on every model that has a price, and the sum under "total_usd"."""
+    on every model that has a price, and the sum under "total_usd". The
+    judge's requests stand under "<model> (judge)", so what translating
+    costs can be read apart from what scoring it costs."""
     out, total = {}, 0.0
     for model, u in sorted((usage or {}).items()):
         row = dict(u)
-        if model in PRICES:
-            pin, pout = PRICES[model]
+        if model.split(" (")[0] in PRICES:
+            pin, pout = PRICES[model.split(" (")[0]]
             row["usd"] = round((u.get("input", 0) + 1.25 * u.get("cache_write", 0) + 0.1 * u.get("cache_read", 0))
                                * pin / 1e6 + u.get("output", 0) * pout / 1e6, 4)
             total += row["usd"]

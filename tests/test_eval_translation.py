@@ -481,18 +481,30 @@ def test_an_example_taken_from_a_passage_is_found_and_a_made_up_one_is_not():
 
 def test_the_prompts_example_sentences_are_not_from_the_eval_texts():
     """The rules are tuned on eval passages; an example sentence copied from
-    one (the lead words of the first Rashi stood in rule 3 until round 11)
-    would be the answer written into the question. Checked against the
-    fingerprints of the published translations (no text in the repository)."""
+    one would be the answer written into the question. Checked against the
+    fingerprints of the published translations (no text in the repository).
+    KNOWN_LEAKS: what the check found when it was written and why it stands."""
     data = json.loads(Path(E.MANIFEST).with_name("fingerprints.json").read_text(encoding="utf-8"))["passages"]
     rows = json.loads(Path(E.MANIFEST).read_text(encoding="utf-8"))["passages"]
     assert set(data) == {r["hash"] for r in rows}, "run `python tools/eval_translation.py fetch` after changing refs.json"
     prints = {r["ref"]: {data[r["hash"]][i:i + 5] for i in range(0, len(data[r["hash"]]), 5)} for r in rows}
     examples = E.prompt_examples()
     assert "asmachta (a scriptural support)" in examples and len(examples) >= 5
-    assert E.leaks(examples, prints) == []
-    # the check does see the example that used to stand there
+    found = E.leaks(examples, prints)
+    assert {ex for ex, _ in found} <= set(KNOWN_LEAKS), found
+    assert {ref for ex, ref in found} <= {r for refs in KNOWN_LEAKS.values() for r in refs}, found
+    # the check sees the one that is there, and would see the examples round 10 took out
     assert {ref for _, ref in E.leaks(["**In the beginning.** Rabbi Yitzchak said ..."], prints)} >= {"Rashi on Genesis 1:1"}
+    tuned = {r["ref"] for r in rows if r["split"] == "tune"}
+    assert all(set(refs) <= tuned for refs in KNOWN_LEAKS.values())     # no held-out passage is touched by one
+
+
+# Rule 3's example of lead words is the opening of the first Rashi (in the prompt since round 7).
+# Round 11 replaced it together with one more sentence in rule 10, and Claude Opus then made 10 judged
+# errors on 12 held-out passages where the unchanged prompt made 2 (audit/round11/translation-results.md);
+# which of the two sentences did it was not measured, so the prompt went back as it was. Both passages
+# are in the tuning set: no held-out number is touched. Replace the example only with a measurement.
+KNOWN_LEAKS = {"**In the beginning.** Rabbi Yitzchak said ...": ["Rashi on Genesis 1:1", "Ramban on Genesis 1:1:1"]}
 
 
 def test_leaks_command_reads_the_kept_translations_too(tmp_path, monkeypatch, capsys):
@@ -507,3 +519,22 @@ def test_leaks_command_reads_the_kept_translations_too(tmp_path, monkeypatch, ca
     assert '"kafa (a harmful sap)" is in Kept 1' in out and "asmachta" not in out.split("\n")[0]
     monkeypatch.setattr(E, "prompt_examples", lambda: ["asmachta (a scriptural support)"])
     assert E.cmd_leaks(a) == 0 and "none from an eval text" in capsys.readouterr().out
+
+
+def test_the_judges_tokens_are_counted_apart_from_the_translators():
+    c = E.cost_of({"claude-sonnet-5-5": {"requests": 1, "input": 1_000_000, "cache_write": 0, "cache_read": 0,
+                                         "output": 0},
+                   "claude-sonnet-5-5 (judge)": {"requests": 1, "input": 0, "cache_write": 0, "cache_read": 0,
+                                                 "output": 100_000}})
+    assert c["claude-sonnet-5-5"]["usd"] == 2.0 and c["claude-sonnet-5-5 (judge)"]["usd"] == 1.0
+    assert c["total_usd"] == 3.0
+
+    class P:
+        usage_as = "m"
+    import preserved_translations.providers as PR
+    old = PR.get_provider
+    PR.get_provider = lambda name, **kw: P()
+    try:
+        assert E.judge_provider(argparse.Namespace(judge_provider="x", judge_model="m")).usage_as == "m (judge)"
+    finally:
+        PR.get_provider = old

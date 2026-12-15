@@ -48,8 +48,8 @@ Rules:
    footnotes) are separate texts: translate each in its own stream. A comment
    that opens with the words it comments on (lead words, dibbur hamatchil) has
    those words TRANSLATED, in **bold**, closed with a full stop, the same way
-   the main text translates them, and then the comment: "**And the man went.**
-   This teaches that he went willingly ...". This holds also when the main text is not on the
+   the main text translates them, and then the comment: "**In the beginning.**
+   Rabbi Yitzchak said ...". This holds also when the main text is not on the
    page (a commentary printed alone), for every comment of the page alike;
    lead words are never left in {src} letters and never only transliterated.
 4. Keep numbering, verse and chapter numbers, figure numbers, page numbers and
@@ -119,9 +119,7 @@ EXTRA = {
    transliterated word that is not common Torah English gets a short English
    gloss in round brackets the first time it stands in a request: two to
    five words that say what the word means, not a remark about it:
-   "asmachta (a scriptural support)". A word the request lists under
-   "already_glossed" was explained earlier in this book: where you write
-   it, write it bare, with no gloss. A rare word whose meaning you cannot
+   "asmachta (a scriptural support)". A rare word whose meaning you cannot
    tell, or which the passage itself goes on to discuss, is transliterated
    with no gloss rather than a guess. An ordinary thing that has an English
    name (a food, a plant, an animal, a tool, an illness, a trade) is

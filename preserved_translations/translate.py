@@ -953,8 +953,8 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             pl["already_glossed"] = list(state["glossed"])
         elif collect_glosses:
             glossed = glosses.already(terms, text, page_now[0])
-            if glossed:
-                pl["already_glossed"] = glossed
+            if glossed:     # said in the request itself: the instructions stay as they were measured
+                pl["glossed_earlier"] = {"words": glossed, "rule": glosses.RULE}
         pl.update(before=before.of(i["_stream"] for i in items if not i.get("keep")),
                   paragraphs=[{k: v for k, v in i.items() if not k.startswith("_")} for i in items],
                   after=after)

@@ -10,10 +10,13 @@ model), finds such glosses, and keeps them in work/glossary.json:
     {"source": "אסמכתא", "target": "asmachta", "note": "a scriptural support",
      "gloss": "page_012", "first": "page_012"}
 
-"gloss" is the page the gloss stands on. Later requests whose text has the
-word get the entry in "glossary" as before, and the word in
-"already_glossed", so it is written bare from then on: the gloss is given
-once per book. glossary() is the list a reader's edition can print.
+"gloss" is the page the gloss stands on. A later request whose text has the
+word carries it under "glossed_earlier", with one sentence that says what
+that means (RULE), so it is written bare from then on: the gloss is given
+once per book. The sentence travels in the request, not in the system
+prompt: a request with no such word is exactly what it was before, and so
+is every measured number of the translation eval (one request per passage).
+glossary() is the list a reader's edition can print.
 
 A bracket is taken for a gloss only when the word in front of it is the
 transliteration of a word of the paragraph's own source (every consonant of
@@ -25,6 +28,9 @@ from __future__ import annotations
 import re
 import unicodedata
 
+RULE = ("These transliterated words were explained in round brackets earlier in this book. Where you write "
+        "one of them, write it bare, with no gloss after it.")
+LISTED = 30            # words named in one request at most
 MAX_WORDS = 3          # words of a transliterated term
 GLOSS_WORDS = 8        # a gloss is short; a longer bracket is a remark
 _BRACKET = re.compile(r"\(([^()]{2,90})\)")
@@ -177,7 +183,7 @@ def collect(terms: list[dict], pairs, page: str, fixed: list[dict] = ()) -> int:
 
 def already(terms: list[dict], text: str, page: str = "") -> list[str]:
     """The transliterated words of this text that were glossed on an earlier
-    page of the book: sent as "already_glossed", to be written bare. A word
+    page of the book: sent as "glossed_earlier", to be written bare. A word
     glossed on this same page is not listed, so a page translated again
     still gives the book its one gloss."""
     from .translate import terms_in
@@ -185,7 +191,7 @@ def already(terms: list[dict], text: str, page: str = "") -> list[str]:
     for t, _ in terms_in([t for t in terms if isinstance(t, dict) and t.get("gloss")], text):
         if t["gloss"] != page and t.get("target") and t["target"] not in out:
             out.append(t["target"])
-    return out
+    return out[:LISTED]
 
 
 def glossary(terms: list[dict]) -> list[dict]:

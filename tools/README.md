@@ -82,6 +82,8 @@ judge's answers are kept in `~/.cache/preserved-translations/translation-eval` (
    against it: an example that shares half its word triples with one passage was taken from it.
    `python tools/eval_translation.py leaks` checks the same against the texts in the cache and
    every kept translation of a model (where an example copied out of a judged run would show).
+   One example is known to be from a passage and is listed in the test with the reason (the lead words
+   of the first Rashi in rule 3; both passages that have them are in the tuning set).
 
 2. Translate, score, and have a model judge (the key of the provider in the environment, as for the app):
 
@@ -101,7 +103,11 @@ judge's answers are kept in `~/.cache/preserved-translations/translation-eval` (
    and a judge's answer per request, so a second run costs only what changed; `--fresh` asks again.
    `--skip N` leaves out the first N passages of each genre of the chosen set and takes the next ones.
    With the Claude key (`--provider anthropic --judge-provider anthropic --judge-model claude-sonnet-5-5`)
-   the run ends with a line of tokens and cost per model, also added to `CACHE/spend.jsonl`.
+   the run ends with a line of tokens and cost per model, also added to `CACHE/spend.jsonl`; the judge's
+   requests stand on their own line ("claude-sonnet-5-5 (judge)"), so the cost of translating is read apart.
+   A judge is kinder to translations made by its own model (round 11: Sonnet found 17 errors in Sonnet's
+   translations and 19 in Opus's; Opus found 24 and 11 in the same ones): when two models are compared,
+   judge both with a model that made neither, or with both and report both.
    Each passage's row has `check_found`: what the free check found on any answer (the reason for a
    second request, which is otherwise lost when the second answer passes).
    `OUT/summary.json` has numbers and refs only; `OUT/results.json` also holds the texts and the

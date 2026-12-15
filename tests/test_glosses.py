@@ -94,7 +94,7 @@ class Glossing:
         for p in req["paragraphs"]:
             text = "EN" + " word" * (len(p["text"]) // 5)
             if "אסמכתא" in p["text"]:
-                text += " an asmachta" + ("" if "asmachta" in req.get("already_glossed", ())
+                text += " an asmachta" + ("" if "asmachta" in req.get("glossed_earlier", {}).get("words", ())
                                           else " (a scriptural support)") + " indeed."
             out[p["id"]] = text
         return json.dumps({"translations": out, "terms": self.terms})
@@ -116,7 +116,8 @@ def test_a_gloss_is_given_once_in_the_book(tmp_path, model):
     model["p"] = Glossing()
     assert T.translate(work, "openai", src="Hebrew", tgt="English") == []
     calls = model["p"].calls[-3:]
-    assert [c.get("already_glossed") for c in calls] == [None, None, ["asmachta"]]
+    assert [c.get("glossed_earlier") for c in calls] == [None, None, {"words": ["asmachta"], "rule": G.RULE}]
+    assert "write it bare" in G.RULE
     assert all(c["glossary"] == [] for c in calls)        # a gloss alone is no rendering to follow
     paras = [json.loads((work / "translations" / f"page_00{n}.paras.json").read_text(encoding="utf-8"))["p1"]
              for n in (1, 2, 3)]
@@ -132,7 +133,7 @@ def test_a_gloss_is_given_once_in_the_book(tmp_path, model):
     (work / "translations" / "page_001.json").unlink()
     (work / "translations" / "page_001.paras.json").unlink()
     assert T.translate(work, "openai", src="Hebrew", tgt="English", only=["page_001"]) == []
-    assert "already_glossed" not in model["p"].calls[-1]
+    assert "glossed_earlier" not in model["p"].calls[-1]
     assert "(a scriptural support)" in json.loads(
         (work / "translations" / "page_001.paras.json").read_text(encoding="utf-8"))["p1"]
 
@@ -148,7 +149,7 @@ def test_a_glossed_word_the_translator_then_names_as_a_term_is_a_term(tmp_path, 
     assert "by" not in t and t["note"] == "a scriptural support" and t["gloss"] == "page_001"
     # from now on it is sent as a rendering, and counted
     work2 = model["p"].calls[-1]
-    assert work2["already_glossed"] == ["asmachta"]
+    assert work2["glossed_earlier"]["words"] == ["asmachta"]
     (work / "translations" / "page_002.json").unlink()
     (work / "translations" / "page_002.paras.json").unlink()
     T.translate(work, "openai", src="Hebrew", tgt="English")
@@ -166,8 +167,9 @@ def test_no_glosses_are_collected_into_another_language_or_for_a_type_with_its_o
     assert T.load_glossary(work) == [] and model["p"].calls[-1]["already_glossed"] == []
 
 
-def test_the_rule_tells_the_translator_what_already_glossed_means():
+def test_the_instructions_are_not_changed_by_this():
+    """The rule travels in the request that needs it; the system prompt is
+    the one the translation eval measured."""
     from preserved_translations import prompt as P
     s = P.system("Hebrew", "English")
-    assert '"already_glossed"' in s and "write it bare" in " ".join(s.split())
-    assert '"already_glossed"' not in P.system("English", "Hebrew")
+    assert "glossed_earlier" not in s and '"already_glossed"' not in s
