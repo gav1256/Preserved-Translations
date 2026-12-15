@@ -256,7 +256,9 @@ def test_quote_marks_taken_book_wide(tmp_path, package, monkeypatch):
 def test_quote_marks_leave_translated_pages_and_follow_the_record(tmp_path, package, monkeypatch):
     b = _hebrew_book(tmp_path, package, monkeypatch)
     (b.work / "translations" / "p001.json").write_text("{}", encoding="utf-8")
-    assert spots.quote_marks(b)["pages"] == 0                                    # translated: left as it is
+    r = spots.quote_marks(b)                               # translated: only its running heads are read
+    assert (r["changed"], r["lines"]) == (0, 0) and _seg(b, "s1")["text"] == "זו השנה הראשונה"
+    assert (b.work / "translations" / "p001.json").read_text(encoding="utf-8") == "{}"
     (b.work / "translations" / "p001.json").unlink()
     # the person found two of the marks wrong: the rule is off for this book
     _hist(b.work, [x for i in range(2) for x in (
@@ -430,11 +432,17 @@ def test_running_heads_by_the_words_the_pages_share(tmp_path, monkeypatch):
     assert (note["how"], note["rule"], note["old"], note["new"]) == ("auto: second reader", "heads", "פניני שטחה",
                                                                      "פניני שמחה")
     assert spots.running_heads(b)["changed"] == 0           # a mended head is the book's text now
-    # a translated page is left alone
+    # a translated page keeps its translation: only the head changes, and its translation comes from
+    # the same head translated elsewhere in the book (no model is asked)
     b2 = _book_with_heads(tmp_path / "two", [good, good, good, ("פניני שטחה", "פניני שמחה")])
     (b2.work / "translations").mkdir()
-    (b2.work / "translations" / "p004.json").write_text("{}", encoding="utf-8")
-    assert spots.running_heads(b2)["changed"] == 0
+    for key, head in (("p001", "Pearls of Joy"), ("p004", "Pearls of Her Field")):
+        (b2.work / "translations" / f"{key}.json").write_text(json.dumps({"s1": head, "s2": "Body."}),
+                                                             encoding="utf-8")
+    assert spots.running_heads(b2) == {"changed": 1, "heads": 4, "translated": 1}
+    assert _head(b2, "p004") == "פניני שמחה"
+    assert json.loads((b2.work / "translations" / "p004.json").read_text(encoding="utf-8")) == {
+        "s1": "Pearls of Joy", "s2": "Body."}
 
 
 def test_a_misreading_the_ocr_repeats_does_not_outvote_the_head(tmp_path, monkeypatch):

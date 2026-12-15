@@ -235,6 +235,9 @@ right on about half). The second reader reads each head; where the two
 differ, its reading is taken when all its words are words the book's heads
 share, and OCR's are not (or the word list knows its word better and OCR read
 that word in a head elsewhere too). Noted and checkable like any settled spot.
+Heads of pages already translated are mended too: the page keeps its
+translation, and the head's own is taken from the same head translated
+elsewhere in the book (no model is asked).
 
 **A head read two ways: asked once.** Some misreadings no reader can settle,
 because OCR makes them page after page (`שעד` for `שער`: on one book 151

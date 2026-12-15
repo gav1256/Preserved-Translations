@@ -1682,7 +1682,9 @@ class Main(BookMenu, QMainWindow):
                             "mark stand without one: listed with the unclear words.")
             h = (r.get("heads") or {}).get("changed", 0)
             if h:
-                said.append(f"Running heads: {h} mended from the second reader.")
+                ht = (r.get("heads") or {}).get("translated", 0)
+                said.append(f"Running heads: {h} mended from the second reader"
+                            + (f" ({ht} on translated pages, which keep their translation)." if ht else "."))
             tw = len((r.get("twins") or {}).get("pages") or [])
             if tw:
                 said.append(f"Running heads: {tw} more mended by your earlier answer.")

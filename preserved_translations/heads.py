@@ -276,7 +276,8 @@ def translated_heads(work: Path) -> dict[str, str]:
     return {k: c.most_common(1)[0][0] for k, c in got.items()}
 
 
-def mend(book, key: str, seg: str, text: str, how: str, donors: dict[str, str] | None = None) -> str:
+def mend(book, key: str, seg: str, text: str, how: str, donors: dict[str, str] | None = None,
+         extra: dict | None = None) -> str:
     """Put TEXT into a running head. A page not yet translated: "mended".
     A translated page keeps its translation; the head's own is taken from
     DONORS (translated_heads) where the same head is translated elsewhere:
@@ -286,7 +287,7 @@ def mend(book, key: str, seg: str, text: str, how: str, donors: dict[str, str] |
     tp, pp, jp = work / "translations" / f"{key}.json", work / "translations" / f"{key}.paras.json", \
         work / "out" / f"{key}.jpg"
     was = {f: f.read_bytes() for f in (tp, jp) if f.exists()}
-    jobs.set_spot_text(book, key, seg, text, how, extra={"rule": RULE})
+    jobs.set_spot_text(book, key, seg, text, how, extra=extra or {"rule": RULE})
     if tp not in was:
         return "mended"
     tp.write_bytes(was[tp])
