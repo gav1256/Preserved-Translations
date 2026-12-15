@@ -63,7 +63,10 @@ keeps both original readings (`text_ocr`, `text_layer`) for checking.
    first. After reading or translating, a small copy (text files only) is
    kept automatically in `Documents/Preserved Translations/_backups/<book>/`
    (the last five). *Word list* shows how the book writes each name and
-   term; change, add or remove a line and later pages follow it.
+   term; change, add or remove a line and later pages follow it. A word the
+   translation explained in brackets where it first stands ("an asmachta (a
+   scriptural support)") is kept there with its explanation as the note, and
+   is written without it from the next page on: once per book.
    From a terminal: `preserved_translations backup <book> [-o file] [--no-pictures]`
    and `preserved_translations restore <file> [--replace | --copy]`.
 

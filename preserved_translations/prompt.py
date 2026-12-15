@@ -119,7 +119,9 @@ EXTRA = {
    transliterated word that is not common Torah English gets a short English
    gloss in round brackets the first time it stands in a request: two to
    five words that say what the word means, not a remark about it:
-   "asmachta (a scriptural support)". A rare word whose meaning you cannot
+   "asmachta (a scriptural support)". A word the request lists under
+   "already_glossed" was explained earlier in this book: where you write
+   it, write it bare, with no gloss. A rare word whose meaning you cannot
    tell, or which the passage itself goes on to discuss, is transliterated
    with no gloss rather than a guess. An ordinary thing that has an English
    name (a food, a plant, an animal, a tool, an illness, a trade) is

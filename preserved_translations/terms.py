@@ -223,8 +223,8 @@ def note_pages(work: Path, stems, pages=None, links=None, terms=None, fresh: dic
     wanted: dict[str, dict[str, list[str]]] = {}
     for stem, pid, src, text in _units(work, pages, links, stems):
         for t, exact in T.terms_in(terms, src):
-            if not t.get("target"):
-                continue
+            if not t.get("target") or t.get("by") == "gloss":
+                continue        # a word only glossed once in the text is not a rendering to follow
             ok = T.rendered(t["target"], text)
             if not ok and not _sure(t, exact):
                 continue        # a short word found only under a prefix letter, not rendered: may be another word
@@ -279,6 +279,14 @@ def refresh(book) -> dict:
         data["pages"].pop(gone, None)
     write_json(usage_path(work), data) if usage_path(work).parent.is_dir() else None
     return note_pages(work, [st for st, _ in pages], pages)
+
+
+def glossary(book) -> list[dict]:
+    """The words the translation explained in brackets where they first
+    stand, in alphabetical order: [{"term", "gloss", "source", "page"}],
+    what a reader's edition prints as its glossary (glosses.py)."""
+    from . import glosses
+    return glosses.glossary(list_terms(book))
 
 
 def usage(book) -> dict[str, dict]:
