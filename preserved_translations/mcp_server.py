@@ -306,16 +306,18 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         """How often each reader was right in this book, by the person's own
         answers for unclear words and spots, and what that changed in what is
         settled without asking ("lines": sentences to show the person). Also
-        "to_check": how many words were settled without asking and not
-        checked yet, with a sample of up to 10 (page key, spot, line, word,
-        the word as settled, what OCR read, the line around it). Ask the
-        person about each and call check_settled_word."""
+        "to_check": how many words and spots (headings) were settled without
+        asking and not checked yet, with a sample of up to 10 (page key,
+        spot, line and word (-1 for a whole spot), the text as settled, what
+        OCR read, the line around it). Ask the person about each and call
+        check_settled_word."""
         from . import gold
         b = lib.get(book_id)
         rep = gold.report(b)
-        left = gold.settled_words(b)
-        smp = [{"page_key": e["where"]["key"], "spot": e["seg"], "line": e["line"], "word": e["word"],
-                "settled_as": e["ocr"], "ocr_read": e["was"], "in_line": jobs.word_context(b, e)}
+        left = gold.settled(b)
+        smp = [{"page_key": e["where"]["key"], "spot": e["seg"], "line": e.get("line", -1), "word": e.get("word", -1),
+                "settled_as": e["ocr"], "ocr_read": e["was"],
+                "in_line": jobs.word_context(b, e) if e["action"] == "settled" else e["ocr"]}
                for e in gold.sample(b, 10)]
         return json.dumps({"lines": rep["lines"] or ["No record yet. It starts with the person's first answers."],
                            "changed": rep["policy"], "to_check": len(left), "sample": smp},
@@ -323,22 +325,47 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
 
     @server.tool()
     def check_settled_word(book_id: str, page_key: str, spot: str, line: int, word: int, text: str = "") -> str:
-        """The person looked at a word that was settled without asking (from
-        readers_record "sample"): text empty = it is right; otherwise the word
-        as the person says it is printed (never your own guess). It counts in
-        the record of the rule that settled it."""
+        """The person looked at a word or spot that was settled without
+        asking (from readers_record "sample"; a whole spot has line and word
+        -1): text empty = it is right; otherwise what the person says is
+        printed (never your own guess). It counts in the record of the rule
+        that settled it."""
         from . import gold
         b = lib.get(book_id)
-        e = next((e for e in gold.settled_words(b) if e["where"]["key"] == page_key and e["seg"] == spot
-                  and e["line"] == line and e["word"] == word), None)
+        e = next((e for e in gold.settled(b) if e["where"]["key"] == page_key and e["seg"] == spot
+                  and e.get("line", -1) == line and e.get("word", -1) == word), None)
         if e is None:
-            return "No such settled word: see readers_record."
+            return "No such settled word or spot: see readers_record."
         text = " ".join(text.split())
-        if len(text) > 60:
-            return "Not saved: give the one word printed there."
+        if len(text) > (60 if e["action"] == "settled" else 400):
+            return "Not saved: give only what is printed there."
         if not quiet(gold.check_settled, b, e, text or None):
             return "Not saved: the page was read again since. See readers_record."
         return "Noted as right." if not text or text == e["ocr"] else "Saved. The page will be translated again."
+
+    @server.tool()
+    def update_book(book_id: str, apply: bool = False) -> str:
+        """A book read by an older version of DafLingo brought up to date
+        without reading any page again (quote marks of abbreviations, note
+        numbers joined to their notes, notes moved to the footnotes, page
+        links). Call it first with apply false: "lines" says in plain words
+        what would change; show that to the person. Only when they agree,
+        call it again with apply true. Translated paragraphs whose words
+        changed are then listed by paragraphs_to_look_at ("flagged");
+        pages whose paragraphs changed are translated again ("again":
+        get_next_page hands them out)."""
+        from . import update
+        b = lib.get(book_id)
+        if not (b.work / "layout").is_dir():
+            return "This book's pages are not read yet."
+        if not apply:
+            rep = quiet(update.preview, b)
+            return json.dumps({"needed": rep["needed"], "lines": rep["lines"], "pages": len(rep["changed"]),
+                               "translated_pages_with_changed_words": rep["text_pages"],
+                               "translated_pages_to_translate_again": rep["again_pages"]}, ensure_ascii=False, indent=1)
+        rep = quiet(update.apply, b)
+        return json.dumps({"lines": rep["lines"], "pages": len(rep["changed"]), "flagged": rep["flagged"][:80],
+                           "again": rep["again"]}, ensure_ascii=False, indent=1)
 
     @server.tool()
     def set_word(book_id: str, source: str, target: str = "", note: str = "") -> str:
@@ -472,13 +499,16 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         return "Saved." + (f" The same text was put on {len(done)} other spot(s) read the same way." if done else "")
 
     @server.tool()
-    def set_book(book_id: str, target: str = "", style: str = "", script: str = "", notes: str = "") -> str:
+    def set_book(book_id: str, target: str = "", style: str = "", script: str = "", notes: str = "",
+                 series: str = "") -> str:
         """Change a book's settings; leave a field empty to keep it. target:
         language to translate into. style: translation type id. script: what
         the book is printed in. notes: what the book is, in the person's words
-        (sent with every page). Call with only book_id to see the choices;
-        "pages_read_as" is the script the read pages point to, when it is
-        not the book's: ask the person before setting it."""
+        (sent with every page). series: a name the person gives books of one
+        print, which then share their readers' record ("-" takes the book
+        out). Call with only book_id to see the choices; "pages_read_as" is
+        the script the read pages point to, when it is not the book's: ask
+        the person before setting it."""
         from .scripts import SCRIPTS
         from .styles import STYLES
         b = lib.get(book_id)
@@ -486,17 +516,20 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
             return "No such type. Types: " + ", ".join(f"{k} ({v.label})" for k, v in STYLES.items())
         if script and script != "auto" and script not in SCRIPTS:
             return "No such script. Scripts: auto, " + ", ".join(f"{k} ({v.label})" for k, v in SCRIPTS.items())
-        if max(len(target), len(notes) // 10) > 60:
+        if max(len(target), len(notes) // 10, len(series)) > 60:
             return "Not saved: too long."
         changes = {k: v.strip() for k, v in (("target", target), ("style", style), ("script", script),
                                              ("notes", notes)) if v.strip()}
+        if series.strip():
+            changes["series"] = "" if series.strip() == "-" else " ".join(series.split())
         old = jobs.ocr_options(b)
         if changes:
             b.save_info(**changes)
         src, tgt = jobs.languages(b)
         info = b.info
         out = {"from": src, "into": tgt, "style": info.get("style") or "general", "script": info.get("script") or "auto",
-               "notes": info.get("notes", ""), "styles": list(STYLES), "scripts": ["auto", *SCRIPTS]}
+               "notes": info.get("notes", ""), "series": info.get("series", ""), "styles": list(STYLES),
+               "scripts": ["auto", *SCRIPTS]}
         sg = jobs.script_suggestion(b)
         if sg:      # the person decides: tell them, and set script only if they say so
             out["pages_read_as"] = {"script": sg["script"], "label": sg["label"], "needs_reading_again": sg["reread"]}

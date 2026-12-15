@@ -5,14 +5,18 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from .. import backup, jobs, terms
+from .. import backup, jobs, terms, update
 from ..library import PackageError
+
+
+class _UpdateSignal(QObject):
+    done = Signal(str, object)
 
 
 class WordListDialog(QDialog):
@@ -23,8 +27,12 @@ class WordListDialog(QDialog):
     (terms.list_with_usage). LOOK: the words to look at (terms.conflicts,
     with "suggest" and "cost" where a change is offered: terms.suggestions)."""
 
-    def __init__(self, title: str, rows: list[dict], rtl_source: bool = True, parent=None, look: list[dict] | None = None):
+    def __init__(self, title: str, rows: list[dict], rtl_source: bool = True, parent=None, look: list[dict] | None = None,
+                 paragraphs=None, open_page=None):
+        """paragraphs(rows) -> the text of [{"page", "para"}] (terms.paragraphs
+        of the book); open_page(page, word, parent): opens the page in Learn."""
         super().__init__(parent)
+        self.paragraphs, self.open_page = paragraphs, open_page
         self.setWindowTitle(f"Word list: {title}")
         self.resize(860, 520)
         v = QVBoxLayout(self)
@@ -73,7 +81,11 @@ class WordListDialog(QDialog):
         self.look_lbl.setWordWrap(True)
         self.b_use = QPushButton()
         self.b_use.clicked.connect(self.use_suggestion)
+        self.b_show = QPushButton()
+        self.b_show.setToolTip("The paragraphs that have this word and not this wording, each with its translation.")
+        self.b_show.clicked.connect(lambda: self.show_paragraphs())
         lb.addWidget(self.look_lbl, 1)
+        lb.addWidget(self.b_show)
         lb.addWidget(self.b_use)
         self.look_box.hide()
         v.addWidget(self.look_box)
@@ -150,6 +162,20 @@ class WordListDialog(QDialog):
         sg = c.get("suggest") or ""
         self.b_use.setVisible(bool(sg) and self.table.item(i, 1).text().strip() != sg)
         self.b_use.setText(f"Use “{sg}”")
+        n = len(c.get("missed") or [])
+        self.b_show.setVisible(bool(n) and self.paragraphs is not None)
+        self.b_show.setText(f"Show the {n} paragraphs" if n != 1 else "Show the paragraph")
+
+    def show_paragraphs(self):
+        """The word's paragraphs with their translations, to decide on the
+        wording with the text in view."""
+        i, c = self._look_row()
+        if not c or self.paragraphs is None:
+            return None
+        dlg = ParagraphsDialog(c, self.paragraphs(c.get("missed") or []), self.rtl, self, self.open_page)
+        self._shown = dlg
+        dlg.exec()
+        return dlg
 
     def use_suggestion(self):
         """The wording offered goes into the line; it is saved with Save."""
@@ -189,6 +215,56 @@ class WordListDialog(QDialog):
                  "note": self.table.item(i, 2).text()} for i in range(self.table.rowCount())]
 
 
+class ParagraphsDialog(QDialog):
+    """The paragraphs of one word to look at: where each is, its text with
+    the word marked, and its translation. A link opens the page in Learn."""
+
+    def __init__(self, word: dict, paras: list[dict], rtl: bool = True, parent=None, open_page=None):
+        import html
+        import re
+        from PySide6.QtWidgets import QTextBrowser
+        super().__init__(parent)
+        self.word, self.paras, self.open_page = word, paras, open_page
+        n = len(paras)
+        self.setWindowTitle(f"“{word['source']}”: {n} paragraph{'' if n == 1 else 's'}")
+        self.resize(760, 560)
+        v = QVBoxLayout(self)
+        also = ", ".join(f"“{x['target']}”" for x in (word.get("variants") or [])[:3] if isinstance(x, dict))
+        top = QLabel(f"The word list writes “{word['source']}” as “{word.get('target', '')}”. "
+                     f"{'This paragraph does' if n == 1 else 'These paragraphs do'} not have that wording."
+                     + (f" The translator also wrote {also}." if also else ""))
+        top.setWordWrap(True)
+        v.addWidget(top)
+        self.view = QTextBrowser()
+        self.view.setOpenLinks(False)
+        self.view.anchorClicked.connect(lambda url: self.open(url.toString()))
+        mark = re.compile("(" + re.escape(html.escape(word["source"])) + ")")
+        forms = [x for x in [word.get("target", "")] + [v_.get("target", "") for v_ in word.get("variants") or []
+                                                         if isinstance(v_, dict)] if x]
+        mark_tr = re.compile("(" + "|".join(re.escape(html.escape(f)) for f in forms) + ")", re.I) if forms else None
+        out = []
+        for k, p in enumerate(paras):
+            src = mark.sub(r"<b>\1</b>", html.escape(p["source"]))
+            tr = html.escape(p["translation"])
+            tr = mark_tr.sub(r"<b>\1</b>", tr) if mark_tr else tr
+            link = f' · <a href="{k}">Open this page in Learn</a>' if open_page else ""
+            out.append(f"<p><i>Page {p['number']} of {p['of']} ({html.escape(p['page'])}){link}</i></p>"
+                       f"<p dir=\"{'rtl' if rtl else 'ltr'}\" style=\"font-size:15pt\">{src}</p>"
+                       f"<p style=\"font-size:11pt\">{tr}</p>")
+        self.view.setHtml("<hr>".join(out) or "<p>These paragraphs are no longer translated.</p>")
+        v.addWidget(self.view, 1)
+        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+
+    def open(self, k: str):
+        try:
+            p = self.paras[int(k)]
+        except (ValueError, IndexError):
+            return None
+        return self.open_page(p["page"], self.word["source"], self) if self.open_page else None
+
+
 class ReadersDialog(QDialog):
     """"Readers' record": how often each reader was right in this book, by
     the person's own answers (gold.report), and a way to check a few of the
@@ -210,10 +286,21 @@ class ReadersDialog(QDialog):
         self.lines.setWordWrap(True)
         self.lines.setTextInteractionFlags(Qt.TextSelectableByMouse)
         v.addWidget(self.lines, 1)
+        srow = QHBoxLayout()
+        srow.addWidget(QLabel("Series:"))
+        self.series = QLineEdit(self.gold.series_name(book))
+        self.series.setPlaceholderText("a name for books of one print, e.g. the publisher's (optional)")
+        self.series.setToolTip("Books printed alike (one publisher, one type) can share their record. Give them "
+                               "the same name here. A new book then starts from what the others showed, with "
+                               "twice the usual number of answers, until it has answers of its own.")
+        self.series.editingFinished.connect(self.set_series)
+        srow.addWidget(self.series, 1)
+        v.addLayout(srow)
         row = QHBoxLayout()
         self.settled = QLabel()
         self.b_check = QPushButton("Check 10 of them")
-        self.b_check.setToolTip("Shows ten of the settled words in their line. Say if each is right, or type it.")
+        self.b_check.setToolTip("Shows ten of the settled words (each in its line), headings and spots. Say if "
+                                "each is right, or type it.")
         self.b_check.clicked.connect(self.check)
         row.addWidget(self.settled, 1)
         row.addWidget(self.b_check)
@@ -224,27 +311,40 @@ class ReadersDialog(QDialog):
         v.addWidget(bb)
         self.fill()
 
+    def set_series(self):
+        name = " ".join(self.series.text().split())
+        if name != self.gold.series_name(self.book):
+            self.book.save_info(series=name)
+            self.fill()
+
     def fill(self):
         rep = self.gold.report(self.book)
         self.lines.setText("\n".join(rep["lines"]) or "No record yet. It starts with your first answers.")
-        n = len(self.gold.settled_words(self.book))
-        self.settled.setText(f"{n} word{'' if n == 1 else 's'} settled without asking, not checked yet."
-                             if n else "No settled words to check.")
+        rows = self.gold.settled(self.book)
+        n = len(rows)
+        k = sum(1 for r in rows if r["action"] == "settled-spot")
+        what = " and ".join(x for x in ((f"{n - k} word{'' if n - k == 1 else 's'}" if n - k else ""),
+                                        (f"{k} heading{'' if k == 1 else 's'} or spot{'' if k == 1 else 's'}"
+                                         if k else "")) if x)
+        self.settled.setText(f"{what} settled without asking, not checked yet." if n else "Nothing settled to check.")
         self.b_check.setEnabled(bool(n))
         self.b_check.setText(f"Check {min(10, n)} of them" if n else "Check")
 
     def ask(self, e: dict) -> str | None:
-        """One settled word shown in its line: "" = right, a text = what is
-        printed, None = stop."""
+        """One settled word shown in its line (or a settled spot, cut from
+        the page): "" = right, a text = what is printed, None = stop."""
         import io
         from PySide6.QtGui import QPixmap
         from PySide6.QtWidgets import QInputDialog
         from .. import jobs
+        spot = e["action"] == "settled-spot"
+        title = "Check a settled " + ("spot" if spot else "word")
         box = QMessageBox(self)
-        box.setWindowTitle("Check a settled word")
+        box.setWindowTitle(title)
         box.setText(f"Settled as “{e['ocr']}”" + (f" (OCR read “{e['was']}”)." if e["was"] != e["ocr"] else
-                                                  " (as OCR read it).") + "\nIs that what is printed in the box?")
-        im = jobs.word_picture(self.book, e)
+                                                  " (as OCR read it).")
+                    + ("\nIs that what is printed here?" if spot else "\nIs that what is printed in the box?"))
+        im = self.gold.spot_picture(self.book, e) if spot else jobs.word_picture(self.book, e)
         if im is not None:
             buf = io.BytesIO()
             im.save(buf, "PNG")
@@ -252,14 +352,14 @@ class ReadersDialog(QDialog):
             pm.loadFromData(buf.getvalue())
             box.setIconPixmap(pm.scaledToWidth(min(760, max(pm.width(), 300)), Qt.SmoothTransformation))
         yes = box.addButton("Right", QMessageBox.YesRole)
-        typ = box.addButton("Type the word…", QMessageBox.NoRole)
+        typ = box.addButton("Type the text…" if spot else "Type the word…", QMessageBox.NoRole)
         box.addButton("Stop", QMessageBox.RejectRole)
         box.exec()
         if box.clickedButton() is yes:
             return ""
         if box.clickedButton() is typ:
-            text, ok = QInputDialog.getText(self, "Check a settled word", "Type the boxed word as printed.",
-                                            text=e["ocr"])
+            text, ok = QInputDialog.getText(self, title, "Type it as printed." if spot else
+                                            "Type the boxed word as printed.", text=e["ocr"])
             return " ".join(text.split()) if ok and text.strip() else None
         return None
 
@@ -299,6 +399,11 @@ class BookMenu:
         self.a_readers.setToolTip("How often each reader was right in this book, by your own answers; check a few "
                                   "of the words that were settled without asking you.")
         self.a_readers.triggered.connect(lambda: self.open_readers())
+        self.a_update = m.addAction("Update this book…")
+        self.a_update.setToolTip("A book read by an older version of DafLingo gets the newer repairs (quote marks "
+                                 "of abbreviations, notes and their numbers). No page is read again. You see what "
+                                 "would change first.")
+        self.a_update.triggered.connect(lambda: self.update_book())
         m.addSeparator()
         self.a_facing = m.addAction("Make facing edition")
         self.a_facing.setToolTip("A PDF with each page of the book beside its translation at a reading size. A "
@@ -316,6 +421,7 @@ class BookMenu:
         self.a_conv.setEnabled(bool(b) and self.b_conv.isEnabled())
         self.a_words.setEnabled(bool(b) and idle)
         self.a_readers.setEnabled(bool(b) and idle and b.status()["extracted"] > 0)
+        self.a_update.setEnabled(bool(b) and idle and b.status()["extracted"] > 0)
         self.a_facing.setEnabled(bool(b) and idle and b.status()["translated"] > 0)
 
     def make_facing(self):
@@ -418,6 +524,116 @@ class BookMenu:
         t.start()
         return t
 
+    # --- a book read by an older version --------------------------------------------
+    def make_update_row(self) -> QWidget:
+        """The line under the book's title that offers the update, once."""
+        self.update_row = QWidget()
+        r = QHBoxLayout(self.update_row)
+        r.setContentsMargins(0, 0, 0, 0)
+        self.update_lbl = QLabel()
+        self.update_lbl.setWordWrap(True)
+        self.b_update = QPushButton("See what changes…")
+        self.b_update_no = QPushButton("Not now")
+        self.b_update.clicked.connect(lambda: self.update_book())
+        self.b_update_no.clicked.connect(lambda: self.update_decline())
+        r.addWidget(self.update_lbl, 1)
+        r.addWidget(self.b_update)
+        r.addWidget(self.b_update_no)
+        self.update_row.hide()
+        self._update_sig = _UpdateSignal()
+        self._update_sig.done.connect(self._update_checked)
+        self._update_looking: set[str] = set()
+        self._update_offer = None
+        return self.update_row
+
+    def show_update(self, b):
+        """Offer the update when the book's pages are older than the
+        engine. The look itself (a dry run) is made off the window's
+        thread, and only when the book or the engine changed since."""
+        self._update_offer = None
+        self.update_row.hide()
+        if b is None or self.thread is not None or not (b.work / "layout").is_dir():
+            return
+        if update.stale(b):
+            if b.id not in self._update_looking:
+                self._update_looking.add(b.id)
+                sig, bid = self._update_sig, b.id
+
+                def look():
+                    try:
+                        stamp = update.layout_stamp(b.work)
+                        sig.done.emit(bid, (stamp, update.preview(b)) if stamp[0] else None)
+                    except Exception:  # noqa: BLE001 - no offer for a book that cannot be looked through
+                        sig.done.emit(bid, None)
+                threading.Thread(target=look, daemon=True, name="daflingo-update-look").start()
+            return
+        o = update.offer(b)
+        if not o:
+            return
+        self._update_offer = (b.id, o["digest"])
+        n = o["pages"]
+        self.update_lbl.setText(f"This book was read by an older version. {n} page{'' if n == 1 else 's'} can be "
+                                "updated without reading again.")
+        self.update_row.show()
+
+    def _update_checked(self, book_id: str, got):
+        self._update_looking.discard(book_id)
+        try:
+            b = self.lib.get(book_id)
+        except (KeyError, OSError):
+            return
+        if got is None or self.thread is not None:
+            return                      # looked at again when the book is next shown
+        update.note_check(b, got[1], got[0])
+        cur = self.book()
+        if cur is not None and cur.id == book_id and not update.stale(b):
+            self.show_update(b)
+
+    def update_decline(self):
+        b, o = self.book(), self._update_offer
+        if b and o and o[0] == b.id:
+            update.decline(b, o[1])
+            self.say("Left as it is. “Update this book…” in the Book menu does it later.")
+        self.update_row.hide()
+
+    def update_book(self, ask=None):
+        """Book > Update this book: what would change is shown first, then
+        the person says Update or Not now. ask(rep) -> bool stands in for
+        the question (tests)."""
+        b = self.book()
+        if not b or self.thread is not None:
+            return
+
+        def after(rep):
+            self.say("✓ " + "\n".join(rep["lines"]))
+            self.show_book()
+            if rep["flagged"]:
+                self.offer_retranslate(b, rep["flagged"], title="Update this book",
+                                       why="{has} words that changed after {it} {was} translated")
+
+        def show(rep):
+            if not rep["needed"]:
+                update.note_check(b, rep)
+                self.say("✓ This book is up to date.")
+                self.show_book()
+                return
+            if (ask or self.update_ask)(rep):
+                self.start("Update this book", update.apply, b, then=after)
+            else:
+                update.decline(b, rep["digest"])
+                self.show_book()
+        self.start("Look at what an update would change", update.preview, b, then=show)
+
+    def update_ask(self, rep: dict) -> bool:
+        box = QMessageBox(QMessageBox.Question, "Update this book",
+                          rep["lines"][0], parent=self)
+        box.setInformativeText("\n".join("• " + ln for ln in rep["lines"][1:])
+                               + "\n\nA small copy of the book is kept first (Book > Show automatic copies).")
+        yes = box.addButton("Update", QMessageBox.YesRole)
+        box.addButton("Not now", QMessageBox.NoRole)
+        box.exec()
+        return box.clickedButton() is yes
+
     # --- readers' record ----------------------------------------------------------
     def open_readers(self):
         b = self.book()
@@ -427,7 +643,7 @@ class BookMenu:
         dlg.exec()
         done, wrong = getattr(dlg, "checked", (0, 0))
         if done:
-            self.say(f"Checked {done} settled word{'' if done == 1 else 's'}: {done - wrong} right"
+            self.say(f"Checked {done} settled: {done - wrong} right"
                      + (f", {wrong} corrected (those pages will be translated again)." if wrong else "."))
             self.show_rescan(b)
         return dlg
@@ -445,7 +661,9 @@ class BookMenu:
             look = [offers.get(terms._norm(c["source"]), c) for c in terms.conflicts(b)]
         was = {terms._norm(t["source"]): t for t in terms.list_terms(b)}
         dlg = WordListDialog(b.title, terms.list_with_usage(b) if translated else terms.list_terms(b),
-                             jobs.is_hebrew_letters(b), self, look=look)
+                             jobs.is_hebrew_letters(b), self, look=look,
+                             paragraphs=lambda rows: terms.paragraphs(b, rows),
+                             open_page=lambda page, word, parent: self.open_learn(find=word, page=page, parent=parent))
         if dlg.exec() != QDialog.Accepted:
             return None
         rows = dlg.rows()
@@ -469,18 +687,21 @@ class BookMenu:
             self.offer_retranslate(b, again)
         return n
 
-    def offer_retranslate(self, b, paragraphs: list[dict]):
-        """Paragraphs that have a changed word and still not its new wording:
-        translate only those again, when the person says so."""
+    def offer_retranslate(self, b, paragraphs: list[dict], title: str = "Word list",
+                          why: str = "still {has} the old wording, written another way"):
+        """Paragraphs that have a changed word and still not its new wording
+        (or, after a book update, whose own words changed): translate only
+        those again, when the person says so."""
         k, pages = len(paragraphs), len({x["page"] for x in paragraphs})
+        why = why.format(has="has" if k == 1 else "have", it="it" if k == 1 else "they",
+                         was="was" if k == 1 else "were")
         name = self.translator(b)
         if name in ("mcp", "manual"):
-            self.say(f"{k} paragraph{'' if k == 1 else 's'} still {'has' if k == 1 else 'have'} the old wording; "
-                     "see “Paragraphs to look at”.")
+            self.say(f"{k} paragraph{'' if k == 1 else 's'} {why}; see “Paragraphs to look at”.")
             return False
-        box = QMessageBox(QMessageBox.Question, "Word list",
-                          f"{k} paragraph{'' if k == 1 else 's'} on {pages} page{'' if pages == 1 else 's'} still "
-                          f"{'has' if k == 1 else 'have'} the old wording, written another way. Translate only "
+        box = QMessageBox(QMessageBox.Question, title,
+                          f"{k} paragraph{'' if k == 1 else 's'} on {pages} page{'' if pages == 1 else 's'} "
+                          f"{why}. Translate only "
                           f"{'that paragraph' if k == 1 else 'those paragraphs'} again? About {pages} "
                           f"request{'' if pages == 1 else 's'}; the rest of each page is kept.", parent=self)
         yes = box.addButton(f"Translate {k} again", QMessageBox.YesRole)

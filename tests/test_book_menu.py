@@ -1,6 +1,7 @@
 """The window's Book menu: back up a book, bring a backup back, the word
 list (offscreen Qt; skipped where Qt cannot start)."""
 import json
+import sys
 
 from preserved_translations import backup, terms
 
@@ -12,7 +13,8 @@ def test_menu_backup_and_bring_back(window, tmp_path):  # noqa: F811
     b = w.book()
     names = [a.text() for a in w.menuBar().actions()[0].menu().actions() if a.text()]
     assert names == ["Back up this book…", "Bring back a backup…", "Show automatic copies",
-                     "Names and terms…", "Word list…", "Readers' record…", "Make facing edition"]
+                     "Names and terms…", "Word list…", "Readers' record…", "Update this book…",
+                     "Make facing edition"]
     terms.set_term(b, "משה", "Moshe")
     w.backup_to(tmp_path / "kept", pictures=False)          # a name without .zip gets the ending
     assert wait_for(w.qapp, lambda: w.thread is None)
@@ -204,4 +206,174 @@ def test_readers_record_window(window, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(gold, "check_settled", lambda book, e, text=None: got.append((e["ocr"], text)) or True)
     dlg.check()
     assert got == [("entered", None), ("tbe", "the")] and dlg.checked == (2, 1)
+    dlg.close()
+
+
+def test_update_offered_once_and_run_from_the_menu(window, monkeypatch):  # noqa: F811
+    from preserved_translations import jobs, update
+
+    from .test_update import NEW, OLD, as_read_by_engine, text_of, translated
+    w = window
+    b = w.book()
+    # a book with nothing to update: looked at off the window's thread, no offer
+    assert wait_for(w.qapp, lambda: not update.stale(b)) and w.update_row.isHidden()
+    # the same book as an older engine left it: one abbreviation read with a maqaf, on a translated page
+    lp = b.work / "layout" / "page_001.json"
+    lay = json.loads(lp.read_text(encoding="utf-8"))
+    lay["segments"][0]["text"] = OLD
+    lp.write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    as_read_by_engine(b.work)
+    translated(b.work, "page_001")
+    w.show_book()
+    w.qapp.processEvents()
+    assert not update.stale(b) and w.update_row.isHidden()     # looked at once per engine version, not after every change
+    b.save_info(update_check=None)                             # as when a newer engine is installed
+    w.show_book()
+    assert wait_for(w.qapp, lambda: not w.update_row.isHidden())
+    assert w.update_lbl.text() == ("This book was read by an older version. 3 pages can be updated without "
+                                   "reading again.")
+    assert [x.text() for x in (w.b_update, w.b_update_no)] == ["See what changes…", "Not now"]
+    shot(w, "update-offer", w.lib.root.parent)
+    # Not now: not offered again, the menu still has it
+    w.b_update_no.click()
+    w.show_book()
+    w.qapp.processEvents()
+    assert w.update_row.isHidden() and update.offer(b) is None
+    w._menu_state()
+    assert w.a_update.isEnabled()
+    # the menu: the summary first; "Not now" changes nothing
+    seen = []
+    w.update_book(ask=lambda rep: seen.append(rep["lines"]) or False)
+    assert wait_for(w.qapp, lambda: w.thread is None and seen)
+    assert text_of(b, "page_001") == OLD and seen[0][0].startswith("3 pages of 3 can be updated.")
+    # "Update": done, the changed paragraph is listed and offered to be translated again alone
+    offered = []
+    monkeypatch.setattr(w, "offer_retranslate", lambda book, paras, **kw: offered.append((paras, kw)))
+    w.update_book(ask=lambda rep: True)
+    assert wait_for(w.qapp, lambda: w.thread is None and offered)
+    assert text_of(b, "page_001") == NEW
+    assert offered[0][0] == [{"page": "page_001", "para": "p1"}] and offered[0][1]["title"] == "Update this book"
+    assert "3 pages of 3 updated." in w.log.toPlainText()
+    assert [r["para"] for r in jobs.flag_rows(b)] == ["p1"] and not w.flags_box.isHidden()
+    w.update_book(ask=lambda rep: seen.append("asked") or True)
+    assert wait_for(w.qapp, lambda: w.thread is None and "This book is up to date." in w.log.toPlainText())
+    assert "asked" not in seen and w.update_row.isHidden()
+
+
+def test_update_question_and_translate_again_wording(window, tmp_path, monkeypatch):  # noqa: F811
+    from PySide6.QtWidgets import QMessageBox
+    w = window
+    shown = []
+
+    def run(box):
+        shown.append((box.text(), box.informativeText(), sorted(x.text() for x in box.buttons())))
+        if len(shown) == 1:
+            box.show()
+            w.qapp.processEvents()
+            shot(box, "update-question", tmp_path)
+            box.hide()
+        box.clickedButton = lambda: next(x for x in box.buttons() if x.text().startswith(("Update", "Translate")))
+        return 0
+    monkeypatch.setattr(QMessageBox, "exec", run)
+    lines = ["41 pages of 607 can be updated. No page is read again, and what you typed or fixed stays.",
+             "120 abbreviations with quote marks put right (read as a hyphen before)", "2 boxes moved to the footnotes",
+             "3 translated pages: some words change. Their paragraphs will be listed under “Paragraphs to look "
+             "at”; the translation stays."]
+    assert w.update_ask({"lines": lines}) is True
+    assert shown[0][0] == lines[0] and "• 2 boxes moved to the footnotes" in shown[0][1]
+    assert shown[0][2] == ["Not now", "Update"]
+    monkeypatch.setattr(w, "start", lambda *a, **k: None)
+    w.offer_retranslate(w.book(), [{"page": "page_001", "para": "p1"}, {"page": "page_001", "para": "p2"}],
+                        title="Update this book", why="{has} words that changed after {it} {was} translated")
+    assert shown[1][0].startswith("2 paragraphs on 1 page have words that changed after they were translated. "
+                                  "Translate only those paragraphs again?")
+
+
+def test_readers_record_checks_settled_headings_too(window, tmp_path, monkeypatch):  # noqa: F811
+    from PIL import Image
+    from PySide6.QtWidgets import QMessageBox
+    from preserved_translations import gold, jobs
+    from preserved_translations.desktop import book_menu as M
+    w = window
+    b = w.book()
+    lp = b.work / "layout" / "page_001.json"
+    lay = json.loads(lp.read_text(encoding="utf-8"))
+    lay["image"] = "page_001.png"
+    lay["segments"][0].update(bbox=[100, 20, 600, 60], role="head", text="פניני שטחה")
+    lp.write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    (b.work / "pages").mkdir(exist_ok=True)
+    Image.new("RGB", (1000, 400), "white").save(b.work / "pages" / "page_001.png")
+    jobs.set_spot_text(b, "page_001", "s1", "פניני שמחה", "auto: second reader", extra={"rule": "heads"})
+    dlg = M.ReadersDialog(b, w)
+    assert dlg.settled.text() == "1 heading or spot settled without asking, not checked yet."
+    assert dlg.b_check.text() == "Check 1 of them"
+    shown = []
+
+    def run(box):
+        # macOS leaves a message box without a title (Qt drops it there)
+        shown.append((box.windowTitle() if sys.platform != "darwin" else "Check a settled spot", box.text(), sorted(x.text() for x in box.buttons()),
+                      not box.iconPixmap().isNull()))
+        box.clickedButton = lambda: next(x for x in box.buttons() if x.text() == "Right")
+        return 0
+    monkeypatch.setattr(QMessageBox, "exec", run)
+    dlg.check()
+    assert shown == [("Check a settled spot", "Settled as “פניני שמחה” (OCR read “פניני שטחה”).\n"
+                      "Is that what is printed here?", ["Right", "Stop", "Type the text…"], True)]
+    assert dlg.checked == (1, 0) and gold.scores(b.work)["rules"] == {"heads": {"n": 1, "right": 1}}
+    assert dlg.settled.text() == "Nothing settled to check."
+    dlg.close()
+
+
+def test_word_list_shows_the_paragraphs_of_a_word(window, tmp_path, monkeypatch):  # noqa: F811
+    from preserved_translations.desktop import book_menu as M
+    w = window
+    b = w.book()
+    _translated_with_a_word_written_two_ways(b)
+    look = terms.suggestions(b)
+    rows = terms.paragraphs(b, look[0]["missed"])
+    assert [(r["page"], r["para"], r["number"], r["of"]) for r in rows] == [
+        ("page_002", "p1", 2, 3), ("page_002", "p2", 2, 3), ("page_002", "p3", 2, 3), ("page_003", "p1", 3, 3)]
+    assert rows[0]["translation"] == "This section goes on." and "פסקה" in rows[0]["source"]
+    opened = []
+    dlg = M.WordListDialog(b.title, terms.list_with_usage(b), True, w, look=look,
+                           paragraphs=lambda rs: terms.paragraphs(b, rs),
+                           open_page=lambda page, word, parent: opened.append((page, word, parent)))
+    dlg.show()
+    dlg.table.selectRow(0)
+    w.qapp.processEvents()
+    assert dlg.b_show.text() == "Show the 4 paragraphs" and not dlg.b_show.isHidden()
+    dlg.table.selectRow(1)                   # a word that is not one to look at: no such button
+    w.qapp.processEvents()
+    assert dlg.look_box.isHidden()
+    dlg.table.selectRow(0)
+    monkeypatch.setattr(M.ParagraphsDialog, "exec", lambda self: self.show() or 0)
+    sub = dlg.show_paragraphs()
+    w.qapp.processEvents()
+    assert sub.windowTitle() == "“פסקה”: 4 paragraphs"
+    text = sub.view.toPlainText()
+    assert "Page 2 of 3 (page_002)" in text and "This section goes on." in text and "A passage of text." in text
+    assert "<b>" not in text and "The last section ends." in text
+    html = sub.view.toHtml()
+    assert "font-weight:600" in html or "font-weight:700" in html      # the word and its wordings stand out
+    shot(sub, "word-list-paragraphs", tmp_path)
+    sub.open("3")                            # "Open this page in Learn": the page, the word to find, under this dialog
+    assert opened == [("page_003", "פסקה", sub)]
+    sub.close()
+    dlg.close()
+    # from the window: Learn opens at the page, belonging to the dialog it was opened from
+    lw = w.open_learn(find="פסקה", page="page_003", parent=dlg)
+    w.qapp.processEvents()
+    assert lw.parent() is dlg and lw.stem == "page_003"
+    lw.close()
+
+
+def test_readers_record_series_field(window):  # noqa: F811
+    from preserved_translations.desktop import book_menu as M
+    w = window
+    b = w.book()
+    dlg = M.ReadersDialog(b, w)
+    assert dlg.series.text() == ""
+    dlg.series.setText("  Mossad   Press ")
+    dlg.set_series()
+    assert b.info["series"] == "Mossad Press" and M.ReadersDialog(b, w).series.text() == "Mossad Press"
     dlg.close()

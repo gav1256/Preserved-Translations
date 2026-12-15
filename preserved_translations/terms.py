@@ -161,6 +161,24 @@ def _units(work: Path, pages, links, stems=None):
                 yield stem, para["id"], src, text
 
 
+def paragraphs(book, rows: list[dict]) -> list[dict]:
+    """The paragraphs named by ROWS ([{"page", "para"}], e.g. a word's
+    "missed" in conflicts()), in book order, with their text:
+    {"page", "para", "number": the page's place in the book, "of",
+    "source", "translation"}."""
+    from . import translate as T
+    work = _work(book)
+    want = {(r["page"], r["para"]) for r in rows}
+    if not want:
+        return []
+    pages = T.load_pages(work)
+    place = {stem: n for n, (stem, _) in enumerate(pages, 1)}
+    return [{"page": stem, "para": pid, "number": place.get(stem, 0), "of": len(pages), "source": src,
+             "translation": text}
+            for stem, pid, src, text in _units(work, pages, T.links_of(work, pages), {st for st, _ in want})
+            if (stem, pid) in want]
+
+
 def _sure(term: dict, exact: bool) -> bool:
     """Is the term really in the source? As written: yes. Found under a
     prefix letter (הצדיק for צדיק): when the term's first word has three

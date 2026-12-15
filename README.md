@@ -209,12 +209,39 @@ word the word list does not know) starts being used once it would have been
 right on 20 of your answers with at most one wrong. On unclear spots the
 second reader on this computer is tried first, and counts as the reader that
 bears out an AI model's reading.
+The check also takes settled headings and spots (whole boxes), shown cut from
+the page. Books printed alike can share their record: give them the same
+*Series* name in that window. A new book of the series then starts from what
+the others showed, with twice the usual number of answers, and only until its
+own answers say otherwise.
 
 **Quote marks, all through the book.** After the unclear words, the second
 reader reads every line of the pages not yet translated (a few seconds a
 page). Where it read the same letters, is sure, and differs only in a quote
 mark, its mark is taken: a `'` or `"` OCR missed or mistook. A mark is never
 taken away. On 7 Pninei Simcha pages: 25 marks, all as printed.
+A word this book writes with a mark nearly always (`עמ'`, `רש"י`: its own
+spelling, counted over the book) that stands without one gets the mark where
+the second reader read it at all; otherwise it is listed with the unclear
+words, the book's spelling as the suggestion.
+
+**Running heads.** A head is the same few words on many pages, and OCR often
+misreads its display type (on the 607 pages of one book it read the title
+right on about half). The second reader reads each head; where the two
+differ, its reading is taken when all its words are words the book's heads
+share, and OCR's are not (or the word list knows its word better and OCR read
+that word in a head elsewhere too). Noted and checkable like any settled spot.
+
+**Update this book (Book menu).** A book read by an older version gets the
+newer repairs without any page being read again: quote marks of abbreviations
+read as a hyphen (`כמ־ש`), note numbers joined to their notes, notes moved to
+the footnotes, the paragraphs that run on to the next page. You see what would
+change first, then *Update* or *Not now*; a small copy is kept. It is offered
+once, under the book's title. Translated pages: a paragraph whose words
+changed keeps its translation and is listed under *Paragraphs to look at*
+(*Translate N again* does only those); a page whose paragraphs themselves
+changed is translated again, its earlier translation kept. Chat apps:
+`update_book`.
 
 **The language, from the pages themselves.** Once a book is read, the reader
 says what it is written in from all its text (`work/language.json`) and what
