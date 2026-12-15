@@ -149,23 +149,40 @@ class HeadTwinDialog(QDialog):
 
 
 class HeadWholeDialog(QDialog):
-    """A running head that stands in pieces or cut short on some pages
-    (heads.find_whole): each way it was read is shown cut from a page,
-    with a tick. self.answer: (ids of the forms where the head is printed
-    whole, ids of the forms to leave) or None."""
+    """A question on the running heads with one tick per way of reading
+    (a "form"), each shown cut from a page: a head that stands in pieces
+    or cut short on some pages (heads.find_whole), boxes that read two
+    heads as one (heads.find_double), boxes of one sign among the heads
+    (heads.find_signs: SIGN_PICS places of each are shown). self.answer:
+    (ids of the forms to mend, ids of the forms to leave) or None."""
 
     def __init__(self, book, whole: dict, parent=None):
         super().__init__(parent)
         from .. import heads
         self.answer: tuple[list[str], list[str]] | None = None
         self.whole = whole
-        self.setWindowTitle("Running head in pieces")
+        kind = self.kind = whole.get("kind", "whole")
+        pp = f"{whole['pages']} page{'' if whole['pages'] == 1 else 's'}"
+        self.setWindowTitle({"signs": "Boxes of one sign among the running heads",
+                             "double": "Two running heads in one box"}.get(kind, "Running head in pieces"))
         self.resize(860, 560)
         v = QVBoxLayout(self)
-        intro = QLabel(f"On most pages the head reads <b>{whole['head']}</b>. On {whole['pages']} "
-                       f"page{'' if whole['pages'] == 1 else 's'} it was read in pieces (two boxes side by side) or only "
-                       "a part of it was read. Each way it was read is shown below, boxed on a page. Leave the tick "
-                       "where the whole head is printed; take it off where something else stands.")
+        if kind == "signs":
+            text = (f"On {pp} a box among the running heads reads one sign or letter. Most are an ornament, a rule "
+                    "or a speck that was read as print; they would be drawn and translated like a head. Each sign "
+                    "is shown below, boxed on its pages. Leave the tick where nothing of the text is printed in the "
+                    "box (the boxes are dropped, on pages read later too); take it off where it is a letter or "
+                    "number that belongs to the page.")
+        elif kind == "double":
+            text = (f"On {pp} two running heads that stand side by side were read as one box. Each such box is "
+                    "shown below. Leave the tick where the box holds two heads (it is split in two, each head "
+                    "in its own box); take it off where it is one head.")
+        else:
+            text = (f"On most pages the head reads <b>{whole['head']}</b>. On {pp} it was read in pieces (two "
+                    "boxes side by side) or only a part of it was read. Each way it was read is shown below, boxed "
+                    "on a page. Leave the tick where the whole head is printed; take it off where something else "
+                    "stands.")
+        intro = QLabel(text)
         intro.setTextFormat(Qt.RichText)
         intro.setWordWrap(True)
         v.addWidget(intro)
@@ -175,15 +192,31 @@ class HeadWholeDialog(QDialog):
         self.pictures = 0
         for r, f in enumerate(whole["forms"]):
             n = len(f["places"])
-            what = "in pieces" if f["how"] == "split" else "a part"
-            tick = QCheckBox(f"{f['read']}\n{what}, {n} page{'' if n == 1 else 's'}")
+            what = {"split": "in pieces", "part": "a part", "sign": "one sign"}.get(f["how"], f["how"])
+            count = f"{n} {'place' if kind == 'signs' else 'page'}{'' if n == 1 else 's'}"
+            # two heads: the count first, so that the line of Hebrew after it keeps its order
+            tick = QCheckBox(f"{f['read']}\n{count}: {' + '.join(f.get('heads') or [])}" if kind == "double" else
+                             f"{f['read']}\n{what}, {count}")
             tick.setChecked(True)
             tick.toggled.connect(self._count)
             self.ticks[f["id"]] = tick
             g.addWidget(tick, r, 0)
             pic = QLabel()
             pm = None
-            if r < GROUP_SHOWN:
+            if r < GROUP_SHOWN and kind == "signs":      # a sign is judged by its places: show a few side by side
+                from PIL import Image
+                cuts = [x for x in (heads.place_picture(book, pl, 6.0, least=24) for pl in f["places"][:GROUP_SHOWN])
+                        if x is not None][:heads.SIGN_PICS]
+                if cuts:
+                    h = max(c.height for c in cuts)
+                    cuts = [c.resize((max(1, c.width * h // c.height), h)) for c in cuts]
+                    strip = Image.new("RGB", (sum(c.width for c in cuts) + 8 * (len(cuts) - 1), h), "white")
+                    x = 0
+                    for c in cuts:
+                        strip.paste(c, (x, 0))
+                        x += c.width + 8
+                    pm = pixmap(strip, 560, 44)
+            elif r < GROUP_SHOWN:
                 pm = next((x for x in (pixmap(heads.place_picture(book, pl), 520, 44) for pl in f["places"][:GROUP_SHOWN])
                            if x is not None), None)
             if pm is not None:
@@ -219,8 +252,13 @@ class HeadWholeDialog(QDialog):
 
     def _count(self, *_):
         pages = sum(len(f["places"]) for f in self.whole["forms"] if f["id"] in self._ticked())
-        self.b_yes.setText(f"Put “{self.whole['head']}” on the {pages} ticked pages" if pages != 1 else
-                           f"Put “{self.whole['head']}” on the ticked page")
+        if self.kind == "signs":
+            self.b_yes.setText(f"Drop the {pages} ticked boxes" if pages != 1 else "Drop the ticked box")
+        elif self.kind == "double":
+            self.b_yes.setText(f"Split the {pages} ticked boxes in two" if pages != 1 else "Split the ticked box in two")
+        else:
+            self.b_yes.setText(f"Put “{self.whole['head']}” on the {pages} ticked pages" if pages != 1 else
+                               f"Put “{self.whole['head']}” on the ticked page")
         self.b_yes.setEnabled(bool(pages))
 
     def done_with(self, yes: list[str]):

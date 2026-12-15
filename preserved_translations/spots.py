@@ -848,16 +848,82 @@ def _load(path: Path) -> dict:
         return {}
 
 
+PLAIN_MIN = 2       # "right as read" for an offered word in this many places (and a mark in none): not offered again
+
+
+def _edges(token: str) -> str:
+    from . import jobs
+    return jobs.word_edges(token or "")[1]
+
+
+def quote_said(book) -> dict[str, list[int]]:
+    """{a word offered with a quote mark: [places the person said it is
+    right as read, places they gave it the mark]} (book.json "quote_said")."""
+    got = book.info.get("quote_said")
+    out = {}
+    for w, v in (got.items() if isinstance(got, dict) else ()):
+        try:
+            out[str(w)] = [int(v[0]), int(v[1])]
+        except (TypeError, ValueError, IndexError):
+            continue
+    return out
+
+
+def plain_words(book) -> set[str]:
+    """The words this book is no longer offered a quote mark for: the
+    person said "right as read" in PLAIN_MIN places or more and never gave
+    the word its mark (מאז, "since", beside the book's מא"ז)."""
+    return {w for w, (right, marked) in quote_said(book).items() if right >= PLAIN_MIN and not marked}
+
+
+def note_offer(book, entry: dict, right: bool) -> bool:
+    """The person answered a word offered with a quote mark: it is RIGHT
+    as read, or they gave it the mark. True when this answer stops the
+    offers of that word for the whole book (plain_words)."""
+    w = _edges(entry.get("ocr", ""))
+    if not w:
+        return False
+    said = quote_said(book)
+    was = w in plain_words(book)
+    n = said.get(w, [0, 0])
+    said[w] = [n[0] + bool(right), n[1] + (not right)]
+    book.save_info(quote_said=said)
+    return not was and w in plain_words(book)
+
+
+def offer_again(book, words=None) -> list[str]:
+    """Offer the quote mark again for WORDS (None: every word of
+    plain_words): what the person said for them is forgotten. Returns the
+    words offered again."""
+    said = quote_said(book)
+    back = sorted(w for w in plain_words(book) if words is None or w in words)
+    if back:
+        book.save_info(quote_said={w: v for w, v in said.items() if w not in back})
+    return back
+
+
+def stopped_text(words) -> str:
+    """The sentence the window adds when an answer stopped the offers of WORDS."""
+    words = sorted(words)
+    if not words:
+        return ""
+    return (" " + ", ".join(f"“{w}”" for w in words) + f" {'is' if len(words) == 1 else 'are'} not offered with a "
+            "quote mark again in this book (Book → Readers' record brings the offers back).")
+
+
 def quote_offers(book) -> list[dict]:
     """The words offered by the quote-mark pass (list_candidates), as rows
     like the unclear words' with "offer": the word with its mark. Only for
-    pages whose photo is the one the pass read."""
+    pages whose photo is the one the pass read, and not for a word the
+    person said is right as it stands (plain_words)."""
     from . import jobs
     out = []
+    plain = plain_words(book)
     for key, page in sorted(_load(offers_path(book.work)).items()):
         if not isinstance(page, dict) or page.get("stamp") != jobs._page_stamp(book, key):
             continue
-        out += [r for r in page.get("rows") or [] if isinstance(r, dict) and r.get("offer")]
+        out += [r for r in page.get("rows") or [] if isinstance(r, dict) and r.get("offer")
+                and not (plain and _edges(r.get("ocr", "")) in plain)]
     return out
 
 

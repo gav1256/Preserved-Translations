@@ -344,6 +344,41 @@ def blocks(work: Path, models: list, title: str | None = None, per_page: bool = 
     return out, {"title": book_title, "sources": sources, "rtl": F.is_rtl(sample) if sample.strip() else False}
 
 
+GLOSSARY = "Glossary"
+
+
+def glossary_blocks(work: Path, meta: dict) -> list:
+    """The book's glossary as its last page: the transliterated words the
+    translation explained in brackets the first time (glosses.py keeps
+    them in the word list; terms.glossary()), in alphabetical order, each
+    with its word in the book, what it means and the printed page where
+    it is explained. A heading that opens a new page ("new_page"), then a
+    paragraph per word. [] when the book has no such word."""
+    from .. import terms as W
+    try:
+        rows = W.glossary(Path(work))
+    except (OSError, ValueError, TypeError, KeyError):
+        rows = []
+    if not rows:
+        return []
+    page_of = {}
+    for src in meta.get("sources") or []:       # the first printed page of a scan (a spread has two)
+        page_of.setdefault(src.get("stem"), src.get("label") or "")
+    out = [{"kind": "heading", "words": _words(GLOSSARY, 700), "marks": {}, "rtl": False, "first": True,
+            "center": True, "section": GLOSSARY, "level": 1, "new_page": True, "glossary": True}]
+    for r in rows:
+        ws = [(w, 700) for w in r["term"].split()]
+        if r.get("source"):
+            ws.append((f"({r['source']})", 400))
+        gloss = r["gloss"].rstrip(".")
+        lab = page_of.get(r.get("page")) or ""
+        ws += [(w, 400) for w in (gloss + ("." if lab else "")).split()]
+        if lab:
+            ws.append(("p.\u00a0" + lab if not lab.startswith("scan") else lab, 400))
+        out.append({"kind": "para", "words": ws, "marks": {}, "rtl": False, "first": True, "glossary": True})
+    return out
+
+
 def _hang_notes(out: list, foot: dict, note_page: dict, stems: list, same_page: bool = False) -> list:
     """Give each marker its note (work/notes.json says which page the note
     is on; without it, the same page or the next), and take the notes that
@@ -609,6 +644,10 @@ def write_pdf(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str = 
         words = shown_words(b)
         lines = break_lines(words, fam, size, lambda i: measure - (indent if i == 0 else 0)) if words else []
         refs = b.get("refs") or {}
+        if b.get("new_page"):       # the glossary: a page of its own, under its own name in the running head
+            state["section"], state["src"] = b.get("section") or "", None
+            if not state["fresh"]:
+                new_page()
         if kind in ("heading", "title", "label"):
             if not state["fresh"]:
                 state["y"] += (0.45 if kind == "label" else 0.9) * lead
@@ -874,6 +913,10 @@ def write_docx(blks: list, meta: dict, fonts: dict, lib, path: Path, trim: str =
         elif kind == "para" and (b.get("first") or b.get("center")):
             key = "first"
         par = doc.add_paragraph(style=S[key])
+        if b.get("new_page"):
+            par.paragraph_format.page_break_before = True
+        if b.get("glossary") and kind == "para":
+            par.alignment = START
         if kind == "para" and b.get("center"):
             par.alignment = C
         if kind == "note" and b.get("first"):
@@ -964,21 +1007,24 @@ def flow_edition(work: Path, models: list, lib, fonts: dict, out: Path, pdf: boo
                  trim: str = "auto", title: str | None = None, body_pt: float = BODY_PT, progress=print) -> dict:
     """Write out/flow.pdf, out/flow.docx and out/flow-report.json."""
     blks, meta = blocks(work, models, title)
+    gl = glossary_blocks(work, meta)        # the words explained in the text, once more together as the last page
+    blks += gl
     trim = trim if trim in D.TRIMS else TRIM
     res: dict = {}
-    rep: dict = {"body_pt": body_pt, "trim": trim, "source_pages": len(meta["sources"])}
+    rep: dict = {"body_pt": body_pt, "trim": trim, "source_pages": len(meta["sources"]),
+                 "glossary_words": max(0, len(gl) - 1)}
     if pdf:
         res["pdf"] = out / "flow.pdf"
         rep.update(write_pdf(blks, meta, fonts, lib, res["pdf"], trim, body_pt))
         progress(f"flowing edition: {rep['source_pages']} printed pages on {rep['pages']} pages at {rep['body_pt']:g} pt")
     if docx:
         res["docx"] = write_docx(blks, meta, fonts, lib, out / "flow.docx", trim, body_pt)
-    rep["paragraphs"] = sum(1 for b in blks if b["kind"] == "para" and b["words"])
+    rep["paragraphs"] = sum(1 for b in blks if b["kind"] == "para" and b["words"] and not b.get("glossary"))
     rep["notes"] = sum(1 for b in blks if b["kind"] == "note")
     called = [r for b in blks for rs in (b.get("refs") or {}).values() for r in rs]
     rep["note_markers"] = len(called)
     rep["notes_at_their_markers"] = sum(1 for r in called if r.get("note") is not None)
-    rep["headings"] = sum(1 for b in blks if b["kind"] in ("heading", "title"))
+    rep["headings"] = sum(1 for b in blks if b["kind"] in ("heading", "title") and not b.get("glossary"))
     (out / "flow-report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
     res["report"] = rep
     return res

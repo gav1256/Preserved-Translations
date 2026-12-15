@@ -35,15 +35,19 @@ FALLBACK: dict[str, list[str]] = {
 # 14,600 Hebrew words, every error list made by a second model). "usd_per_1000_words": what translating
 # cost at list prices, per 1000 words of the Hebrew; "errors": judged errors against the default model's
 # (1.0). One line a person can read stands under "note": for the model picker, beside the model's name.
+# Sonnet's line is round 12's: its translations and Opus's under two judges that made neither
+# (claude-fable-5-2 on 28 passages: 17 errors, 9 of them major, against 7 and 3; Haiku on 54: 21 and 5
+# against 18 and 3). One run of each translator, and one run moves by itself, so "more", not a ratio.
 # Nothing here chooses a model.
 MEASURED: dict[str, dict] = {
     "claude-opus-5-5": {
         "usd_per_1000_words": 0.24, "errors": 1.0,
         "note": "The most careful reader in our test. About $0.25 for 1000 Hebrew words."},
     "claude-sonnet-5-5": {
-        "usd_per_1000_words": 0.12, "errors": (1.0, 2.0),
-        "note": "Half the cost of Opus (about $0.12 for 1000 Hebrew words). In our test it made between as "
-                "many errors as Opus and twice as many, depending on which model checked the work."},
+        "usd_per_1000_words": 0.12, "errors": (1.2, 2.4),
+        "note": "Half the cost of Opus (about $0.12 for 1000 Hebrew words). In our test, checkers that made "
+                "neither translation found more errors in its work than in Opus's (up to twice as many), "
+                "and more of them changed the meaning."},
     "claude-haiku-5-5": {
         "usd_per_1000_words": 0.014, "errors": 3.0,
         "note": "A twentieth of the cost of Opus (about $0.015 for 1000 Hebrew words), with three times the "

@@ -616,3 +616,370 @@ def test_window_asks_about_likes_and_pieces(tmp_path, monkeypatch):
     finally:
         w.close()
         qapp.processEvents()
+
+
+# --- round 12: boxes of one sign, two heads in one box, known heads, quote offers taught ----------------
+SH = "שער מקור שמחה"
+
+
+def _signs_book(tmp_path, translated=(), pictures=()):
+    """14 pages with the head whole at 300..500; p003 and p005 have a box of one sign beside it."""
+    b = _book(tmp_path, [PN] * 14, translated=translated, pictures=pictures)
+    for n in range(1, 15):
+        extra = {3: [("-", 600, 610)], 5: [("₪", 620, 640), ("א", 700, 712)], 7: [("שמח תשמח", 600, 800)]}.get(n, [])
+        _boxes(b, f"p{n:03d}", [(PN, 300, 500)] + extra, translated=n in translated)
+    return b
+
+
+def _add_pageno(b, key):
+    lay = _lay(b, key)
+    lay["segments"].append({"id": "n1", "kind": "text", "role": "pageno", "bbox": [480, 360, 520, 380], "text": "5",
+                            "lines": [{"bbox": [480, 360, 520, 380], "text": "5"}]})
+    (b.work / "layout" / f"{key}.json").write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+
+
+def test_boxes_of_one_sign_are_offered_once_and_dropped(tmp_path):
+    b = _signs_book(tmp_path, translated=(5,))
+    assert heads._sign("-") == "-" and heads._sign("₪ .") == "₪." and heads._sign("שׁ") and not heads._sign("בה")
+    assert not heads._sign("88") and not heads._sign("") and heads._sign("4 -") == "4-"
+    (q,) = heads.twins(b)
+    # the letter א could be the page number of a page that has no box for its number: not offered
+    assert q["kind"] == "signs" and [(f["read"], [p[0] for p in f["places"]]) for f in q["forms"]] == \
+        [("-", ["p003"]), ("₪", ["p005"])]
+    assert jobs.row_cells({"action": "twin", "twin": q})[2].startswith("2 boxes of one sign among the heads (-\u200e, ₪\u200e)")
+    assert "Drop them?" in heads.row_text(q) and jobs.item_id({"action": "twin", "twin": q}) == "twin:signs"
+    _add_pageno(b, "p005")                       # the page's number has its own box: א is no number here
+    (q,) = heads.twins(b)
+    assert [f["read"] for f in q["forms"]] == ["-", "א", "₪"]
+    r = heads.answer_forms(b, q, ["-", "₪"], ["א"])
+    assert (r["mended"], r["kept"], r["pages"]) == (1, 1, ["p003", "p005"])
+    assert _heads_of(b, "p003") == [PN] and _heads_of(b, "p005") == [PN, "א"]
+    lay = _lay(b, "p005")                        # the box left with its paragraph, and its translation
+    assert "qh2" not in [p["id"] for p in lay["paragraphs"]] and lay["streams"][1]["paragraphs"] == ["qh1", "qh3"]
+    assert lay["elements"][0]["holds"] == ["h1", "h3"]
+    assert set(_tr(b, "p005")) == {"s2", "h1", "h3"} and "qh2" not in _tr(b, "p005", paras=True)
+    assert not (b.work / "out" / "p005.jpg").exists()           # the picture is made again without the box
+    kept = [json.loads(x) for x in heads.dropped_path(b.work).read_text(encoding="utf-8").splitlines()]
+    assert [(k["key"], k["box"]["text"]) for k in kept] == [("p003", "-"), ("p005", "₪")]
+    b = Library(b.root.parent).get("heads")
+    assert heads.sign_answers(b) == {"-": True, "₪": True, "א": False} and heads.twins(b) == []
+    assert "2 boxes of one sign dropped" in heads.said_forms(q, r, ["-", "₪"])
+    # a page read later: the same signs go without asking, the one left stays, a new sign is asked about
+    _boxes(b, "p009", [(PN, 300, 500), ("-", 600, 610), ("א", 700, 712), ("/", 800, 805)])
+    _add_pageno(b, "p009")
+    assert heads.apply_answers(b)["pages"] == ["p009"] and _heads_of(b, "p009") == [PN, "א", "/"]
+    (q,) = heads.twins(b)
+    assert [f["read"] for f in q["forms"]] == ["/"]
+    heads.answer_forms(b, q, [], ["/"])
+    assert heads.twins(Library(b.root.parent).get("heads")) == [] and _heads_of(b, "p009") == [PN, "א", "/"]
+
+
+def test_a_sign_is_left_where_no_whole_head_stands_or_the_person_typed_it(tmp_path):
+    b = _signs_book(tmp_path)
+    _boxes(b, "p003", [("-", 600, 610)])                         # no whole head on the page
+    lay = _lay(b, "p005")
+    lay["segments"][-2]["fixed_by"] = "typed"                    # ₪ typed by the person
+    (b.work / "layout" / "p005.json").write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    assert heads.twins(b) == []
+    assert heads.find_signs(b.work, heads._scan(b.work), None) is None      # no list of numbered pages: no letters
+
+
+def test_dropped_box_leaves_the_rescan_list(tmp_path):
+    b = _signs_book(tmp_path)
+    rep = {"rescan": [{"action": "unclear", "where": {"key": "p003"}, "seg": "h2", "text": "x"},
+                      {"action": "unclear", "where": {"key": "p003"}, "seg": "h1", "text": "y"}], "unclear_words": []}
+    (b.work / "rescan.json").write_text(json.dumps(rep), encoding="utf-8")
+    heads.answer_forms(b, heads.twins(b)[0])
+    assert [e["seg"] for e in json.loads((b.work / "rescan.json").read_text(encoding="utf-8"))["rescan"]] == ["h1"]
+
+
+def _double_book(tmp_path, translated=()):
+    """Pages with the part's head at 520..800 and the book's name at 300..500 (as a page reads: the part's
+    head first); on p004 and p008 one box reads both."""
+    b = _book(tmp_path, [PN] * 12, translated=translated)
+    for n in range(1, 13):
+        boxes = [(f"{SH} {PN}", 300, 800)] if n in (4, 8) else [(SH, 520, 800), (PN, 300, 500)]
+        _boxes(b, f"p{n:03d}", boxes, translated=n in translated)
+    return b
+
+
+def test_two_heads_in_one_box_are_split_where_the_space_stands(tmp_path):
+    b = _double_book(tmp_path, translated=(2, 8))
+    (q,) = heads.twins(b)
+    (f,) = q["forms"]
+    assert q["kind"] == "double" and q["pages"] == 2 and f["heads"] == [SH, PN]
+    assert [p[0] for p in f["places"]] == ["p004", "p008"] and f["places"][0][3] == 510      # between 500 and 520
+    assert "Two heads in one box" in jobs.row_cells({"action": "twin", "twin": q})[2]
+    r = heads.answer_forms(b, q)
+    assert (r["mended"], r["translated"], r["kept"]) == (1, 1, 0)
+    lay = _lay(b, "p004")
+    hs = [(sg["id"], sg["text"], sg["bbox"][0], sg["bbox"][2]) for sg in lay["segments"] if sg["role"] == "head"]
+    assert [(h[0], h[1]) for h in hs] == [("h1", SH), ("h2", PN)]
+    assert hs[0][2] > 510 > hs[1][3] and hs[0][3] == 800 and hs[1][2] == 300       # the first head on the right
+    assert lay["streams"][1]["paragraphs"] == ["qh1", "q3"] and lay["elements"][0]["holds"] == ["h1", "h2"]
+    assert [p["segs"] for p in lay["paragraphs"] if p["role"] == "head"] == [["h1"], ["h2"]]
+    assert lay["segments"][-1]["lines"][0]["text"] == PN and lay["segments"][-1]["split_from"] == "h1"
+    # a translated page: both heads get their translation from the same heads elsewhere
+    assert (_tr(b, "p008")["h1"], _tr(b, "p008")["h2"]) == (f"EN[{SH}]", f"EN[{PN}]")
+    assert _tr(b, "p008", paras=True)["q3"] == f"EN[{PN}]" and not (b.work / "out" / "p008.jpg").exists()
+    b = Library(b.root.parent).get("heads")
+    assert heads.twins(b) == [] and heads.double_answers(b) == {f"{SH} {PN}": True}
+    assert jobs.restore_fixes(b) == 0 and _heads_of(b, "p004") == [SH, PN]      # the whole box is not put back
+    # a page read later is split by the kept answer
+    _boxes(b, "p010", [(f"{SH} {PN}", 300, 800)])
+    assert heads.apply_answers(b)["pages"] == ["p010"] and _heads_of(b, "p010") == [SH, PN]
+
+
+def test_double_on_a_translated_page_waits_for_translated_heads(tmp_path):
+    b = _double_book(tmp_path, translated=(8,))                  # no other page is translated: no donors
+    q = heads.twins(b)[0]
+    r = heads.answer_forms(b, q)
+    assert (r["mended"], r["kept"]) == (1, 1) and _heads_of(b, "p008") == [f"{SH} {PN}"]
+    assert "left as it is" in heads.said_forms(q, r, [q["forms"][0]["id"]])
+    assert "Left as they are" in heads.said_forms(q, {"mended": 0, "translated": 0, "kept": 0, "pages": []}, [])
+    # without a page near by that has both heads apart, the box is cut by the letters
+    b2 = _book(tmp_path / "two", [PN] * 3)
+    _boxes(b2, "p001", [(f"{SH} {PN}", 300, 800)])
+    assert heads.split(b2, "p001", "h1", [SH, PN], "typed") == "mended"
+    a, c = [sg["bbox"] for sg in _lay(b2, "p001")["segments"] if sg["role"] == "head"]
+    assert a[2] == 800 and c[0] == 300 and 500 < c[2] < a[0] < 540          # 11 letters of 20 on the right
+
+
+def test_signs_and_double_wait_for_the_questions_before_them(tmp_path):
+    b = _double_book(tmp_path)
+    _boxes(b, "p002", [(SH, 520, 800), (PN, 300, 500), ("-", 950, 960)])
+    _boxes(b, "p006", [(SH, 520, 800), ("פניני", 420, 500), ("שמחה", 300, 400)])
+    assert [t["kind"] for t in heads.twins(b)] == ["whole"]
+    heads.answer_forms(b, heads.twins(b)[0])
+    b = Library(b.root.parent).get("heads")
+    assert [t["kind"] for t in heads.twins(b)] == ["double"]
+    heads.answer_forms(b, heads.twins(b)[0], [], [f"{SH} {PN}"])                # left: one head, the person says
+    b = Library(b.root.parent).get("heads")
+    assert [t["kind"] for t in heads.twins(b)] == ["signs"] and _heads_of(b, "p004") == [f"{SH} {PN}"]
+    with pytest.raises(ValueError):
+        heads.answer_forms(b, {"kind": "twin", "forms": []})
+
+
+KNOWN_BOOK = [GOOD, BAD] * 5 + [GOOD] * 4
+
+
+def _later(b, n, text, x=(100, 600)):
+    lay = _lay(b, "p001")
+    lay["segments"][0].update(text=text, bbox=[x[0], 20, x[1], 50], lines=[{"bbox": [x[0], 20, x[1], 50], "text": text}])
+    lay["segments"][0].pop("fixed_by", None)
+    lay["segments"][0].pop("ocr_text", None)
+    (b.work / "layout" / f"p{n:03d}.json").write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+
+
+def test_known_heads_are_mended_on_pages_read_later_and_listed_to_check(tmp_path, monkeypatch):
+    _word_list(monkeypatch, {"שער": 1358, "יסודות": 300, "השמחה": 500, "יסודי": 200, "שמחה": 884})
+    b = _book(tmp_path, KNOWN_BOOK, translated=(1,))
+    assert heads.later_pages(b) is None
+    heads.answer(b, heads.twins(b)[0], "שער")
+    b = Library(b.root.parent).get("heads")
+    assert heads.later_pages(b) == set() and heads.apply_answers(b)["pages"] == []
+    _later(b, 15, "שער יסורות השמחה")            # a letter off, unknown to the word list
+    _later(b, 16, "שער יסודי השמחה")             # another word the list knows: a head of its own
+    _later(b, 17, "שער יסודות השמחא", x=(400, 900))             # not where the head stands
+    _later(b, 18, "שערי סודות השמחה")            # the same letters, the space elsewhere
+    _later(b, 19, "שער יסודות השמחה יא")         # more words: another head
+    (b.work / "translations" / "p015.json").write_text(json.dumps({"s1": "EN[old]", "s2": "EN[x]"}), encoding="utf-8")
+    assert heads.later_pages(b) == {"p015", "p016", "p017", "p018", "p019"}
+    found = heads.find_known(b.work, heads.later_pages(b))
+    assert [(k, t) for k, _, t, _ in found] == [("p015", GOOD), ("p018", GOOD)]
+    r = heads.apply_answers(b)
+    assert r["known"] == 2 and r["pages"] == ["p015", "p018"] and r["translated"] == 1
+    assert _head(b, "p015") == GOOD and _head(b, "p016") == "שער יסודי השמחה" and _head(b, "p017").endswith("השמחא")
+    assert _tr(b, "p015")["s1"] == f"EN[{GOOD}]"                # the translation of the same head elsewhere
+    note = _notes(b)[-1]
+    assert (note["how"], note["rule"], note["new"]) == ("auto: known head", "head-known", GOOD)
+    # listed with what was settled without asking; the person's check counts for the rule
+    rows = [x for x in gold.settled(b) if x["rule"] == "head-known"]
+    assert sorted(x["where"]["key"] for x in rows) == ["p015", "p018"] and rows[0]["by"] == "known head"
+    assert gold.check_settled(b, rows[0], None) and len([x for x in gold.settled(b) if x["rule"] == "head-known"]) == 1
+    assert "head-known" in gold.RULES
+    # without the word list nothing is mended without asking
+    _later(b, 20, "שער יסורות השמחה")
+    assert heads.find_known(b.work, heads.later_pages(b), {}) == []
+    # a misreading that comes back on the later pages does not become a known head, nor is it mended
+    for n in (21, 22, 23):
+        _later(b, n, "שער יסורות השמחה")
+    assert [k for k, *_ in heads.find_known(b.work, heads.later_pages(b))] == []
+    # the next answer takes the pages of today as seen
+    heads.note_seen(b)
+    assert heads.later_pages(b) == set()
+
+
+def test_known_head_rule_is_turned_off_by_the_books_record(tmp_path, monkeypatch):
+    _word_list(monkeypatch, {"שער": 1358, "יסודות": 300, "השמחה": 500})
+    b = _book(tmp_path, KNOWN_BOOK)
+    heads.answer(b, heads.twins(b)[0], "שער")
+    b = Library(b.root.parent).get("heads")
+    _later(b, 15, "שער יסורות השמחה")
+    monkeypatch.setattr(gold, "book_policy", lambda book: {"off": ["head-known"], "on": [], "trust": []})
+    assert heads.apply_answers(b)["pages"] == [] and _head(b, "p015") == "שער יסורות השמחה"
+
+
+def test_readings_like_an_answered_word_are_mended_on_later_pages(tmp_path, monkeypatch):
+    _word_list(monkeypatch, {"שמחה": 884, "שמחים": 93, "שכוחה": 7})
+    b = _book(tmp_path, LIKE_BOOK[:17])
+    (t,) = heads.twins(b)
+    heads.answer(b, t, "שמחה", like=t["like"])
+    b = Library(b.root.parent).get("heads")
+    assert heads.twins(b) == []
+    for n in range(18, 30):
+        _later(b, n, PN)
+    _later(b, 21, "פניני שמחים")                  # a word of the list: not taken
+    _later(b, 24, "פניני שמוחה")                  # new readings of the word the person answered for
+    _later(b, 27, "פניני שמחהה")
+    later = heads.later_pages(b)
+    assert heads.known_likes(b, later) == {"שמוחה": "שמחה", "שמחהה": "שמחה"}
+    assert heads.known_likes(b, later - {"p024"}) == {"שמחהה": "שמחה"}        # also on a page seen: asked about
+    r = heads.apply_answers(b)
+    assert r["known"] == 2 and _head(b, "p024") == PN and _head(b, "p027") == PN and _head(b, "p021") == "פניני שמחים"
+    assert {n["rule"] for n in _notes(b)[-2:]} == {"head-known"} and heads.twins(b) == []
+
+
+def test_window_asks_about_signs_and_double(tmp_path, monkeypatch):
+    b = _double_book(tmp_path)
+    _boxes(b, "p002", [(SH, 520, 800), (PN, 300, 500), ("-", 950, 960)])
+    for n in (2, 4):
+        Image.new("RGB", (1000, 400), "white").save(b.work / "pages" / f"p{n:03d}.png")
+    lib = Library(b.root.parent)
+    monkeypatch.setattr(jobs, "rescan_report", lambda book: {"rescan": [], "unclear_words": []})
+    w, qapp = _window(tmp_path, monkeypatch, lib)
+    try:
+        from preserved_translations.desktop.ask_dialogs import HeadWholeDialog
+        (row,) = [i for i, r in enumerate(w._rows) if r["action"] == "twin"]
+        w.rescan_table.selectRow(row)
+        assert w.b_twin.text() == "Split it in two?…" and not w.crop.isHidden()
+        q = w._rows[row]["twin"]
+        dlg = HeadWholeDialog(w.book(), q, w)
+        assert dlg.windowTitle() == "Two running heads in one box" or not dlg.windowTitle()
+        assert dlg.pictures == 1 and dlg.b_yes.text() == "Split the 2 ticked boxes in two"
+        assert next(iter(dlg.ticks.values())).text() == f"{SH} {PN}\n2 pages: {SH} + {PN}"
+        dlg.b_yes.click()
+        w.twin_ask(ask=lambda t: dlg.answer)
+        assert _heads_of(b, "p004") == [SH, PN] and "split into its two heads on 2 pages" in w.log.toPlainText()
+        (row,) = [i for i, r in enumerate(w._rows) if r["action"] == "twin"]
+        w.rescan_table.selectRow(row)
+        assert w.b_twin.text() == "Drop these boxes?…"
+        q = w._rows[row]["twin"]
+        dlg = HeadWholeDialog(w.book(), q, w)
+        assert dlg.pictures == 1 and dlg.b_yes.text() == "Drop the ticked box"
+        assert next(iter(dlg.ticks.values())).text() == "-\none sign, 1 place"
+        dlg.b_no.click()
+        assert dlg.answer == ([], ["-"])
+        w.twin_ask(ask=lambda t: (["-"], []))
+        assert _heads_of(b, "p002") == [SH, PN] and "1 box of one sign dropped" in w.log.toPlainText()
+        assert not [r for r in w._rows if r["action"] == "twin"]
+    finally:
+        w.close()
+        qapp.processEvents()
+
+
+def _offers_book(tmp_path, package):
+    """A page where "pg" stands without the quote mark the book writes it with, in four places."""
+    from sefer_ocr import layout as L
+    from preserved_translations import spots
+    b = _book_with_words(tmp_path, package, bad=((1, 0, "pg", 93), (2, 0, "(pg,", 93), (4, 0, "pg", 93),
+                                                   (3, 0, "pg", 93)))
+    jobs.check_pages(b, quiet=True)
+    rows = []
+    for sid, ocr in (("s1", "pg"), ("s2", "(pg,"), ("s3", "pg"), ("s4", "pg")):
+        ln = _seg(b, sid)["lines"][0]
+        pre, _, post = jobs.word_edges(ocr)
+        rows.append({"action": "word", "where": {"key": "p001", "image": "p001.png"}, "seg": sid, "line": 0, "word": 0,
+                     "ocr": ocr, "bbox": L.word_box(ln, L.line_words(ln)[0]), "line_bbox": ln["bbox"],
+                     "offer": f"{pre}pg'{post}"})
+    spots.offers_path(b.work).parent.mkdir(parents=True, exist_ok=True)
+    spots.offers_path(b.work).write_text(json.dumps({"p001": {"stamp": jobs._page_stamp(b, "p001"), "rows": rows}}),
+                                         encoding="utf-8")
+    return b
+
+
+def test_right_as_read_twice_stops_the_quote_offer_for_the_book(tmp_path, package):
+    from preserved_translations import spots
+    b = _offers_book(tmp_path, package)
+    words = jobs.unclear_words(b)
+    assert len(words) == 4 and spots.plain_words(b) == set()
+    assert jobs.fix_word(b, words[0], words[0]["ocr"], "right as read")
+    assert spots.plain_words(b) == set() and len(jobs.unclear_words(b)) == 3     # once is no rule yet
+    assert jobs.fix_word(b, words[1], words[1]["ocr"], "right as read")           # "(pg," is the same word
+    assert spots.plain_words(b) == {"pg"} and spots.quote_said(b) == {"pg": [2, 0]}
+    assert jobs.unclear_words(b) == [] and spots.quote_offers(b) == []           # the other two are not offered
+    assert "“pg” is not offered with a quote mark again" in spots.stopped_text({"pg"}) and spots.stopped_text([]) == ""
+    assert spots.offer_again(b) == ["pg"] and len(jobs.unclear_words(b)) == 2 and spots.offer_again(b) == []
+
+
+def test_a_mark_given_once_keeps_the_offers(tmp_path, package):
+    from preserved_translations import spots
+    b = _offers_book(tmp_path, package)
+    words = jobs.unclear_words(b)
+    assert jobs.fix_word(b, words[0], "pg'", "typed")                             # here the mark is printed
+    assert jobs.fix_group(b, words[1:3], "", "right as read") == 2
+    assert spots.quote_said(b) == {"pg": [2, 1]} and spots.plain_words(b) == set()
+    assert len(jobs.unclear_words(b)) == 1
+    # a reader's fix teaches nothing; a group with a place set aside neither
+    b2 = _offers_book(tmp_path / "two", package)
+    words = jobs.unclear_words(b2)
+    assert jobs.fix_word(b2, words[0], words[0]["ocr"], "auto: second reader", extra={"rule": "x"})
+    assert jobs.fix_group(b2, words[1:3], "", "right as read", teach=False) == 2
+    assert spots.quote_said(b2) == {} and len(jobs.unclear_words(b2)) == 1
+
+
+def test_group_window_stops_the_offer_and_the_record_brings_it_back(tmp_path, package, monkeypatch):
+    from preserved_translations import spots
+    b = _offers_book(tmp_path, package)
+    lib = Library(b.root.parent)
+    w, qapp = _window(tmp_path, monkeypatch, lib)
+    try:
+        row = next(i for i, r in enumerate(w._rows) if r.get("group"))
+        w.rescan_table.selectRow(row)
+        g = w._rows[row]["group"]
+        assert len(g) == 4
+        w.group_ask(ask=lambda r: ("pg", "right as read", g[:1]))               # three set aside: nothing learned
+        assert spots.plain_words(w.book()) == set() and "not offered" not in w.log.toPlainText()
+        row = next(i for i, r in enumerate(w._rows) if r.get("group"))
+        w.rescan_table.selectRow(row)
+        g = w._rows[row]["group"]
+        w.group_ask(ask=lambda r: ("pg", "right as read", g))
+        assert spots.plain_words(w.book()) == {"pg"}
+        assert "“pg” is not offered with a quote mark again in this book" in w.log.toPlainText()
+        from preserved_translations.desktop.book_menu import ReadersDialog
+        dlg = ReadersDialog(w.book(), w)
+        assert not dlg.b_plain.isHidden() and "pg" in dlg.plain.text()
+        dlg.b_plain.click()
+        assert dlg.b_plain.isHidden() and spots.plain_words(w.book()) == set()
+    finally:
+        w.close()
+        qapp.processEvents()
+
+
+def test_learn_page_opens_the_group_window_for_a_boxed_word(tmp_path, package, monkeypatch):
+    pytest.importorskip("PySide6")
+    try:
+        from PySide6.QtWidgets import QApplication
+    except ImportError as e:
+        pytest.skip(str(e))
+    from preserved_translations.desktop.learn_view import LearnWindow
+    qapp = QApplication.instance() or QApplication([])
+    b = _book_with_words(tmp_path, package, bad=BAD_WORDS)
+    jobs.check_pages(b, quiet=True)
+    w = LearnWindow(b.work, b.title, "English", "Hebrew", None, "manual", library_book=b)
+    try:
+        w.pages.setCurrentIndex(w.pages.findData("p001"))
+        tbe = next(e for e in w.unclear if e["seg"] == "s2")
+        row = w.word_group(tbe)
+        assert row["core"] == "Tbe" and [e["seg"] for e in row["group"]] == ["s2", "s1", "s4"]     # this place first
+        assert w.word_group(next(e for e in w.unclear if e["ocr"] == "enlered")) is None
+        assert w.group_ask(tbe, ask=lambda r: None) == 0
+        from preserved_translations.desktop.ask_dialogs import WordGroupDialog
+        dlg = WordGroupDialog(b, row, w)
+        assert len(dlg.ticks) == 3
+        assert w.group_ask(tbe, ask=lambda r: ("The", "typed", r["group"])) == 3
+        assert _seg(b, "s1")["text"].startswith("The ") and _seg(b, "s2")["text"].startswith("(The, ")
+        assert "in 3 places" in w.said and len(w.page_view.marks) == 2         # the page's boxes follow
+    finally:
+        w.close()
+        qapp.processEvents()

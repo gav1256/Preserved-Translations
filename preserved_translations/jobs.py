@@ -549,8 +549,8 @@ def restore_fixes(book: Book) -> int:
     n = 0
     for h in last.values():
         lp = book.work / "layout" / f"{h['key']}.json"
-        if h.get("joined"):
-            continue                 # after a re-read the pieces are joined again by heads.apply_answers
+        if h.get("joined") or h.get("split"):
+            continue                 # after a re-read the pieces are joined (or the box split) again by heads.apply_answers
         if not h.get("page") or h["page"] != _page_stamp(book, h["key"]) or not lp.exists():
             continue
         try:
@@ -689,13 +689,16 @@ def word_rows(book: Book, report: dict | None = None, limit: int | None = WORD_R
     return sorted((r for r in rows if "group" in r), key=lambda r: -len(r["group"])) + singles
 
 
-def fix_group(book: Book, entries: list[dict], text: str, how: str = "typed") -> int:
+def fix_group(book: Book, entries: list[dict], text: str, how: str = "typed", teach: bool = True) -> int:
     """The person looked at the places of one row of word_rows together and
     gave them one answer: the word TEXT for each of ENTRIES (how='typed';
     the signs round the word in each place stay: "(פר" becomes "(פר'"), or
     each is right as read (how='right as read'; TEXT is not used). Each
     place is the person's own answer (they saw every one), so each counts
-    in the readers' record. Returns how many took the answer."""
+    in the readers' record. TEACH False: the person set some of the places
+    shown aside (something else is printed there), so "right as read" for
+    the others does not stop the quote offers of the word (fix_word).
+    Returns how many took the answer."""
     right = how.startswith("right as read")
     text = word_edges(" ".join((text or "").split()))[1].strip()
     if not (text or right) or not entries:
@@ -704,7 +707,7 @@ def fix_group(book: Book, entries: list[dict], text: str, how: str = "typed") ->
     # from the end of each line backwards, so a text of two words moves no word still to do
     for e in sorted(entries, key=lambda e: (e["where"]["key"], e["seg"], e["line"], -e["word"])):
         pre, _, post = word_edges(e.get("ocr", ""))
-        n += fix_word(book, e, e.get("ocr", "") if right else pre + text + post, how, recheck=False)
+        n += fix_word(book, e, e.get("ocr", "") if right else pre + text + post, how, recheck=False, teach=teach)
     if len(text.split()) != 1 or n < len(entries):
         check_pages(book, quiet=True)
     return n
@@ -792,14 +795,18 @@ def note_word(book: Book, entry: dict, text: str, how: str, extra: dict | None =
 
 
 def fix_word(book: Book, entry: dict, text: str, how: str = "typed", recheck: bool = True,
-             extra: dict | None = None) -> bool:
+             extra: dict | None = None, teach: bool = True) -> bool:
     """The person typed ONE unclear word as printed (how='typed'), or said it
     is right as read (text = what OCR read, how='right as read'). Only that
     word of the line changes (sefer_ocr.rescan.set_word); the page is
     translated again. Noted in work/rescan/history.jsonl, so restore_fixes
     puts it back when the page is read again. False when the page was read
     again since and the word is no longer there (the list is then made anew;
-    recheck=False: by the caller, after all its words)."""
+    recheck=False: by the caller, after all its words). A word offered
+    with a quote mark ("offer") that the person says is right as read in
+    spots.PLAIN_MIN places, and gives the mark in none, is not offered
+    again in this book (spots.note_offer; TEACH False: this answer is not
+    counted for that)."""
     from sefer_ocr import rescan
     key = entry["where"]["key"]
     text = " ".join((text or "").split())
@@ -823,6 +830,11 @@ def fix_word(book: Book, entry: dict, text: str, how: str = "typed", recheck: bo
     for f, data in keep:
         f.write_bytes(data)
     note_word(book, entry, text, how, extra)
+    if entry.get("offer") and not str(how).startswith("auto"):
+        right = text == entry.get("ocr")
+        if teach or not right:              # a mark given always counts: the word is written both ways here
+            from . import spots
+            spots.note_offer(book, entry, right)
     if len(text.split()) != 1:
         if recheck:
             check_pages(book, quiet=True)  # the line has more words now: the other words' places moved
@@ -1442,6 +1454,15 @@ def row_cells(entry: dict) -> tuple[str, str, str]:
         return ("", "", entry["text"])
     if act == "twin":
         t = entry["twin"]
+        if t.get("kind") == "signs":             # head boxes of one sign (heads.find_signs)
+            n = sum(len(f["places"]) for f in t["forms"])
+            return (f"{t['pages']} page{'' if t['pages'] == 1 else 's'}", "running head",
+                    f"{n} box{'' if n == 1 else 'es'} of one sign among the heads "
+                    f"({', '.join(f['read'] + chr(0x200e) for f in t['forms'][:6])}{'…' if len(t['forms']) > 6 else ''}): "
+                    "drop them? One answer for all")
+        if t.get("kind") == "double":            # two heads read as one box (heads.find_double)
+            return (f"{t['pages']} page{'' if t['pages'] == 1 else 's'}", "running head",
+                    f"Two heads in one box (“{t['forms'][0]['read']}”\u200e): split it in two? One answer for all")
         if t.get("kind") == "whole":             # a head in pieces (heads.find_whole)
             return (f"{t['pages']} page{'' if t['pages'] == 1 else 's'}", "running head",
                     f"In pieces or cut short: is “{t['head']}”\u200e printed whole there? One answer mends them")

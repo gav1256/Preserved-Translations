@@ -1226,6 +1226,18 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                     second_passes(chunk, after, got, name)
                     save_answer(work, name, got, h)
                 api_answers.append(name)
+            if collect_glosses:
+                # a word listed under "glossed_earlier" that came back with its gloss again: the bracket is
+                # taken out here, so the gloss stands once in the book whether or not the model heeded the request
+                earlier = glosses.earlier_terms(terms, " ".join(it["text"] for it in chunk), page_now[0])
+                cut = []
+                for it in chunk if earlier else ():
+                    if not it.get("keep") and isinstance(got.get(it["id"]), str):
+                        got[it["id"]], ws = glosses.strip_repeated(nt.strip(it["text"]), got[it["id"]], earlier)
+                        cut += ws
+                if cut:
+                    print(f"  {stem}: gloss given earlier in the book taken out after {', '.join(sorted(set(cut)))}",
+                          flush=True)
             note_flags(chunk, got, mend_markers(chunk, got))
             page_got.update(got)
             for it in chunk:

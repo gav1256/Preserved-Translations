@@ -521,11 +521,19 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
                 elif all(x is not y for y in group):
                     group.append(x)
             same = jobs.word_edges(text)[1] == core
-            n = quiet(jobs.fix_group, b, group, text, "right as read (chat)" if same else "typed (chat)")
+            from . import spots
+            plain = spots.plain_words(b)
+            # "right as read" for every place of the word (as far as they are listed at a time) teaches the book
+            # that the word stands without a quote mark; for some of them only, the offers go on
+            all_of = sum(1 for x in every if jobs.word_edges(x["ocr"])[1] == core
+                         and bool(x.get("offer")) == bool(e.get("offer")))
+            n = quiet(jobs.fix_group, b, group, text, "right as read (chat)" if same else "typed (chat)",
+                      len(group) >= min(all_of, GROUP_PLACES))
             if not n:
                 return "Not saved: none of the places could be set (the pages were read again since). See unclear_spots."
             return ((f"Kept as read in {n} place{'' if n == 1 else 's'}." if same else
                      f"Saved in {n} place{'' if n == 1 else 's'}. Those pages will be translated again.")
+                    + spots.stopped_text(spots.plain_words(lib.get(book_id)) - plain)
                     + (f" {len(group) - n} could not be set (the page was read again since)." if n < len(group) else "")
                     + (f" {missing} of the places are not on the list (any more)." if missing else ""))
         same = text == e["ocr"]
@@ -542,18 +550,25 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
     @server.tool()
     def head_twins(book_id: str) -> str:
         """Questions on the running heads, one answer each for the whole
-        book. "words": the head in readings one letter apart, each on many
-        pages, with "word_list_prefers" (a hint, not the answer).
-        "read_like_it": rarer readings in the same place, a letter or two
-        off (likely the same word misread); with one word only, the
-        question is about these. "whole_head": a head some pages have in
-        pieces or cut short ("read_as": each way it was read; "split" =
-        boxes side by side, "part" = a part only). Ask the person what is
-        printed, then call answer_head_twin."""
+        book. "words": readings one letter apart, on many pages
+        ("word_list_prefers" is a hint). "read_like_it": rarer readings in
+        the same place, likely the same word misread; with one word only,
+        the question is about these. "whole_head": a head some pages have
+        in pieces or cut ("read_as": each way it was read).
+        "two_heads_in_one_box": two heads read as one line (split on
+        yes). "boxes_of_one_sign": head boxes reading "-", "₪" or one
+        letter: ornaments or specks (dropped on yes). Ask the person what
+        is printed, then call answer_head_twin."""
         from . import heads
         b = lib.get(book_id)
         got = []
         for t in heads.twins(b):
+            if t.get("kind") in ("signs", "double"):
+                got.append({"twin": t["id"], "pages": t["pages"],
+                            "boxes_of_one_sign" if t["kind"] == "signs" else "two_heads_in_one_box":
+                            [{"form": f["read"], "pages": len(f["places"]), "first_page": f["places"][0][0],
+                              **({"heads": f["heads"]} if f.get("heads") else {})} for f in t["forms"]]})
+                continue
             if t.get("kind") == "whole":
                 got.append({"twin": t["id"], "whole_head": t["head"], "pages": t["pages"],
                             "read_as": [{"form": f["read"], "how": f["how"], "pages": len(f["places"]),
@@ -572,14 +587,14 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
     @server.tool()
     def answer_head_twin(book_id: str, twin: str, printed: str = "", same_word: list[str] | None = None,
                          other_heads: list[str] | None = None) -> str:
-        """The person's answer for one entry of head_twins (never your own
+        """The person's answer for one head_twins entry (never your own
         guess). printed = the word they say is printed (one of "words");
-        empty = more than one is printed (nothing changes, not asked
-        again). same_word: the readings of "read_like_it" that are that
-        word misread (mended too); other_heads: those that are heads of
-        their own (left, not asked again). For a "whole_head" entry:
-        same_word = the forms where the whole head is printed, other_heads
-        = the forms to leave. Translated pages keep their translation."""
+        empty = more than one is printed (not asked again). same_word:
+        readings of "read_like_it" that are that word misread (mended);
+        other_heads: heads of their own (left). "whole_head": same_word =
+        forms where the whole head is printed. "two_heads_in_one_box" /
+        "boxes_of_one_sign": same_word = forms to split / drop.
+        Translated pages keep their translation."""
         from . import heads
         b = lib.get(book_id)
         t = next((t for t in heads.twins(b) if t["id"] == twin), None)
@@ -587,13 +602,15 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
             return "No such entry: see head_twins."
         same, other = [" ".join(str(x).split()) for x in same_word or []], \
             [" ".join(str(x).split()) for x in other_heads or []]
-        if t.get("kind") == "whole":
+        if t.get("kind") in ("whole", "signs", "double"):
             ids = {f["read"]: f["id"] for f in t["forms"]}
+            if t["kind"] == "signs":             # a sign is given as it is ("-"), no spaces to tidy
+                same, other = ["".join(x.split()) for x in same], ["".join(x.split()) for x in other]
             bad = [x for x in same + other if x not in ids]
             if bad or not (same or other):
-                return "Not saved: same_word and other_heads take the forms of read_as: " + "; ".join(ids) + "."
-            r = quiet(heads.answer_whole, b, t, [ids[x] for x in same], [ids[x] for x in other])
-            return heads.said(r, t["head"]) if same else "Left as they are. Not asked again."
+                return "Not saved: same_word and other_heads take the forms listed: " + "; ".join(ids) + "."
+            r = quiet(heads.answer_forms, b, t, [ids[x] for x in same], [ids[x] for x in other])
+            return heads.said_forms(t, r, same)
         printed = " ".join(printed.split())
         if printed and printed not in t["words"]:
             return "Not saved: printed must be one of " + ", ".join(t["words"]) + ", or empty."

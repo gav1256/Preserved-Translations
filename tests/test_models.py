@@ -36,7 +36,7 @@ def test_resolve_and_cache(tmp_path, monkeypatch):
 
 
 def test_what_was_measured_for_a_model_is_one_line_for_the_picker():
-    assert "Half the cost of Opus" in M.note("claude-sonnet-5-5")
+    assert "Half the cost of Opus" in M.note("claude-sonnet-5-5") and "made neither translation" in M.note("claude-sonnet-5-5")
     assert M.note("anthropic/claude-haiku-5.5") == M.note("claude-haiku-5-5") and "three times" in M.note("claude-haiku-5-5")
     assert M.note("claude-haiku-5-5-20261001") == M.note("claude-haiku-5-5")
     assert M.note("gpt-6.3-astra") == "" and M.note(None) == "" and M.note("auto") == ""
