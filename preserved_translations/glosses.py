@@ -117,14 +117,13 @@ def _match(latin: list[str], heb: list[str]) -> str | None:
     return runs.pop() if len(runs) == 1 else None
 
 
-def find(source: str, translation: str) -> list[dict]:
-    """The glosses of one translated paragraph:
-    [{"source": the word in the book, "target": its transliteration,
-      "note": the gloss}], in the order they stand."""
+def _found(source: str, translation: str):
+    """Every gloss of one translated paragraph with the place of its
+    bracket: ({"source", "target", "note"}, start, end), start being the
+    space before the bracket."""
     heb = _source_words(source or "")
     if not heb or not translation:
-        return []
-    out, seen = [], set()
+        return
     for m in _BRACKET.finditer(translation):
         gloss = " ".join(m.group(1).split()).strip(" *_")
         if _NOT_GLOSS.search(gloss) or _CUT_OFF.search(gloss) or not 1 <= len(gloss.split()) <= GLOSS_WORDS:
@@ -137,11 +136,69 @@ def find(source: str, translation: str) -> list[dict]:
             src = _match(words[-k:], heb)
             if src:
                 target = " ".join(w.strip("'’-") for w in words[-k:])
-                if target.lower() not in seen and _latin(gloss) != _latin(target):
-                    seen.add(target.lower())
-                    out.append({"source": src, "target": target, "note": gloss})
+                if _latin(gloss) != _latin(target):
+                    start = m.start() - 1 if translation[m.start() - 1:m.start()] == " " else m.start()
+                    yield {"source": src, "target": target, "note": gloss}, start, m.end()
                 break
+
+
+def find(source: str, translation: str) -> list[dict]:
+    """The glosses of one translated paragraph:
+    [{"source": the word in the book, "target": its transliteration,
+      "note": the gloss}], in the order they stand (a word glossed twice
+    in the paragraph is listed once)."""
+    out, seen = [], set()
+    for g, _, _ in _found(source, translation):
+        if g["target"].lower() not in seen:
+            seen.add(g["target"].lower())
+            out.append(g)
     return out
+
+
+_SMALL = {"a", "an", "the", "of", "to", "or", "and", "in", "for", "is", "its", "one", "that", "which", "who"}
+
+
+def _says(gloss: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z]+", gloss.lower()) if w not in _SMALL}
+
+
+def same_gloss(a: str, b: str) -> bool:
+    """Do two glosses say the same thing: the same words, or all the words
+    of one among the other's ("a scriptural support" / "a support from
+    Scripture, not a proof"). A gloss in other words may be another sense
+    of the word ("chama (the sun)" after "chama (butter)") and is not the
+    same gloss."""
+    x, y = _says(a), _says(b)
+    return bool(x and y) and (x <= y or y <= x)
+
+
+def strip_repeated(source: str, translation: str, earlier: list[dict]) -> tuple[str, list[str]]:
+    """Take out of one translated paragraph the gloss of a word the book
+    has already explained: "an asmachta (a scriptural support)" becomes
+    "an asmachta". earlier: the word-list lines of the words this request
+    listed under "glossed_earlier" (earlier_terms()). Only a bracket that
+    is a gloss by find()'s own test, of that same source word, written the
+    same way and saying the same thing as the first gloss, is taken out:
+    the bracket is known from the list, so "once per book" does not hang
+    on the model heeding the request. Returns (text, words stripped)."""
+    from .translate import _key_forms, _norm, same_rendering
+    if not earlier or not isinstance(translation, str) or "(" not in translation:
+        return translation, []
+    known = {}
+    for t in earlier:
+        k = _norm(t["source"])
+        for f in [k, *_key_forms(k, 3)]:
+            known.setdefault(f, t)
+    cuts, words = [], []
+    for g, start, end in _found(source, translation):
+        k = _norm(g["source"])
+        t = next((known[f] for f in [k, *_key_forms(k, 3)] if f in known), None)
+        if t is not None and same_rendering(t.get("target", ""), g["target"]) and same_gloss(t.get("note", ""), g["note"]):
+            cuts.append((start, end))
+            words.append(g["target"])
+    for start, end in reversed(cuts):
+        translation = translation[:start] + translation[end:]
+    return translation, words
 
 
 def collect(terms: list[dict], pairs, page: str, fixed: list[dict] = ()) -> int:
@@ -181,17 +238,24 @@ def collect(terms: list[dict], pairs, page: str, fixed: list[dict] = ()) -> int:
     return n
 
 
+def earlier_terms(terms: list[dict], text: str, page: str = "") -> list[dict]:
+    """The word-list lines of the words of this text that were glossed on
+    an earlier page of the book (LISTED at most). A word glossed on this
+    same page is not among them, so a page translated again still gives
+    the book its one gloss."""
+    from .translate import terms_in
+    out, seen = [], set()
+    for t, _ in terms_in([t for t in terms if isinstance(t, dict) and t.get("gloss")], text):
+        if t["gloss"] != page and t.get("target") and t["target"] not in seen:
+            seen.add(t["target"])
+            out.append(t)
+    return out[:LISTED]
+
+
 def already(terms: list[dict], text: str, page: str = "") -> list[str]:
     """The transliterated words of this text that were glossed on an earlier
-    page of the book: sent as "glossed_earlier", to be written bare. A word
-    glossed on this same page is not listed, so a page translated again
-    still gives the book its one gloss."""
-    from .translate import terms_in
-    out = []
-    for t, _ in terms_in([t for t in terms if isinstance(t, dict) and t.get("gloss")], text):
-        if t["gloss"] != page and t.get("target") and t["target"] not in out:
-            out.append(t["target"])
-    return out[:LISTED]
+    page of the book: sent as "glossed_earlier", to be written bare."""
+    return [t["target"] for t in earlier_terms(terms, text, page)]
 
 
 def glossary(terms: list[dict]) -> list[dict]:
