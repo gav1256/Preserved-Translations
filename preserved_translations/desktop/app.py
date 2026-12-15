@@ -925,6 +925,7 @@ class Main(BookMenu, QMainWindow):
         rv.addWidget(self.progress)
         rv.addWidget(self.vflat_row)
         rv.addWidget(self.lang_row)
+        rv.addWidget(self.make_update_row())
         rv.addWidget(self.rescan_box, 1)
         rv.addWidget(self.flags_box, 1)
         rv.addWidget(self.log, 1)
@@ -1065,6 +1066,7 @@ class Main(BookMenu, QMainWindow):
         if not has:
             self.b_conv.setEnabled(False)
             self.flags_box.hide()
+            self.update_row.hide()
             self.title.setText("No books yet")
             self.stat.setText("Import a package from Sefer Scanner (AirDrop/Files the .zip to this computer), "
                               "a PDF, page images, or a folder of book folders. You can drop them on this window.")
@@ -1101,6 +1103,7 @@ class Main(BookMenu, QMainWindow):
         self.show_flags(b)
         self.show_vflat()
         self.show_language(b)
+        self.show_update(b)
 
     # --- the language the pages read as --------------------------------------------
     def show_language(self, b):

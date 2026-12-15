@@ -341,6 +341,30 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         return "Noted as right." if not text or text == e["ocr"] else "Saved. The page will be translated again."
 
     @server.tool()
+    def update_book(book_id: str, apply: bool = False) -> str:
+        """A book read by an older version of DafLingo brought up to date
+        without reading any page again (quote marks of abbreviations, note
+        numbers joined to their notes, notes moved to the footnotes, page
+        links). Call it first with apply false: "lines" says in plain words
+        what would change; show that to the person. Only when they agree,
+        call it again with apply true. Translated paragraphs whose words
+        changed are then listed by paragraphs_to_look_at ("flagged");
+        pages whose paragraphs changed are translated again ("again":
+        get_next_page hands them out)."""
+        from . import update
+        b = lib.get(book_id)
+        if not (b.work / "layout").is_dir():
+            return "This book's pages are not read yet."
+        if not apply:
+            rep = quiet(update.preview, b)
+            return json.dumps({"needed": rep["needed"], "lines": rep["lines"], "pages": len(rep["changed"]),
+                               "translated_pages_with_changed_words": rep["text_pages"],
+                               "translated_pages_to_translate_again": rep["again_pages"]}, ensure_ascii=False, indent=1)
+        rep = quiet(update.apply, b)
+        return json.dumps({"lines": rep["lines"], "pages": len(rep["changed"]), "flagged": rep["flagged"][:80],
+                           "again": rep["again"]}, ensure_ascii=False, indent=1)
+
+    @server.tool()
     def set_word(book_id: str, source: str, target: str = "", note: str = "") -> str:
         """Add a word to the book's word list or change how it is written
         (source: as the book prints it; target: as the translation writes it).

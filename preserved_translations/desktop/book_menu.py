@@ -5,14 +5,18 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from .. import backup, jobs, terms
+from .. import backup, jobs, terms, update
 from ..library import PackageError
+
+
+class _UpdateSignal(QObject):
+    done = Signal(str, object)
 
 
 class WordListDialog(QDialog):
@@ -299,6 +303,11 @@ class BookMenu:
         self.a_readers.setToolTip("How often each reader was right in this book, by your own answers; check a few "
                                   "of the words that were settled without asking you.")
         self.a_readers.triggered.connect(lambda: self.open_readers())
+        self.a_update = m.addAction("Update this book…")
+        self.a_update.setToolTip("A book read by an older version of DafLingo gets the newer repairs (quote marks "
+                                 "of abbreviations, notes and their numbers). No page is read again. You see what "
+                                 "would change first.")
+        self.a_update.triggered.connect(lambda: self.update_book())
         m.addSeparator()
         self.a_facing = m.addAction("Make facing edition")
         self.a_facing.setToolTip("A PDF with each page of the book beside its translation at a reading size. A "
@@ -316,6 +325,7 @@ class BookMenu:
         self.a_conv.setEnabled(bool(b) and self.b_conv.isEnabled())
         self.a_words.setEnabled(bool(b) and idle)
         self.a_readers.setEnabled(bool(b) and idle and b.status()["extracted"] > 0)
+        self.a_update.setEnabled(bool(b) and idle and b.status()["extracted"] > 0)
         self.a_facing.setEnabled(bool(b) and idle and b.status()["translated"] > 0)
 
     def make_facing(self):
@@ -418,6 +428,116 @@ class BookMenu:
         t.start()
         return t
 
+    # --- a book read by an older version --------------------------------------------
+    def make_update_row(self) -> QWidget:
+        """The line under the book's title that offers the update, once."""
+        self.update_row = QWidget()
+        r = QHBoxLayout(self.update_row)
+        r.setContentsMargins(0, 0, 0, 0)
+        self.update_lbl = QLabel()
+        self.update_lbl.setWordWrap(True)
+        self.b_update = QPushButton("See what changes…")
+        self.b_update_no = QPushButton("Not now")
+        self.b_update.clicked.connect(lambda: self.update_book())
+        self.b_update_no.clicked.connect(lambda: self.update_decline())
+        r.addWidget(self.update_lbl, 1)
+        r.addWidget(self.b_update)
+        r.addWidget(self.b_update_no)
+        self.update_row.hide()
+        self._update_sig = _UpdateSignal()
+        self._update_sig.done.connect(self._update_checked)
+        self._update_looking: set[str] = set()
+        self._update_offer = None
+        return self.update_row
+
+    def show_update(self, b):
+        """Offer the update when the book's pages are older than the
+        engine. The look itself (a dry run) is made off the window's
+        thread, and only when the book or the engine changed since."""
+        self._update_offer = None
+        self.update_row.hide()
+        if b is None or self.thread is not None or not (b.work / "layout").is_dir():
+            return
+        if update.stale(b):
+            if b.id not in self._update_looking:
+                self._update_looking.add(b.id)
+                sig, bid = self._update_sig, b.id
+
+                def look():
+                    try:
+                        stamp = update.layout_stamp(b.work)
+                        sig.done.emit(bid, (stamp, update.preview(b)) if stamp[0] else None)
+                    except Exception:  # noqa: BLE001 - no offer for a book that cannot be looked through
+                        sig.done.emit(bid, None)
+                threading.Thread(target=look, daemon=True, name="daflingo-update-look").start()
+            return
+        o = update.offer(b)
+        if not o:
+            return
+        self._update_offer = (b.id, o["digest"])
+        n = o["pages"]
+        self.update_lbl.setText(f"This book was read by an older version. {n} page{'' if n == 1 else 's'} can be "
+                                "updated without reading again.")
+        self.update_row.show()
+
+    def _update_checked(self, book_id: str, got):
+        self._update_looking.discard(book_id)
+        try:
+            b = self.lib.get(book_id)
+        except (KeyError, OSError):
+            return
+        if got is None or self.thread is not None:
+            return                      # looked at again when the book is next shown
+        update.note_check(b, got[1], got[0])
+        cur = self.book()
+        if cur is not None and cur.id == book_id and not update.stale(b):
+            self.show_update(b)
+
+    def update_decline(self):
+        b, o = self.book(), self._update_offer
+        if b and o and o[0] == b.id:
+            update.decline(b, o[1])
+            self.say("Left as it is. “Update this book…” in the Book menu does it later.")
+        self.update_row.hide()
+
+    def update_book(self, ask=None):
+        """Book > Update this book: what would change is shown first, then
+        the person says Update or Not now. ask(rep) -> bool stands in for
+        the question (tests)."""
+        b = self.book()
+        if not b or self.thread is not None:
+            return
+
+        def after(rep):
+            self.say("✓ " + "\n".join(rep["lines"]))
+            self.show_book()
+            if rep["flagged"]:
+                self.offer_retranslate(b, rep["flagged"], title="Update this book",
+                                       why="{has} words that changed after {it} {was} translated")
+
+        def show(rep):
+            if not rep["needed"]:
+                update.note_check(b, rep)
+                self.say("✓ This book is up to date.")
+                self.show_book()
+                return
+            if (ask or self.update_ask)(rep):
+                self.start("Update this book", update.apply, b, then=after)
+            else:
+                update.decline(b, rep["digest"])
+                self.show_book()
+        self.start("Look at what an update would change", update.preview, b, then=show)
+
+    def update_ask(self, rep: dict) -> bool:
+        box = QMessageBox(QMessageBox.Question, "Update this book",
+                          rep["lines"][0], parent=self)
+        box.setInformativeText("\n".join("• " + ln for ln in rep["lines"][1:])
+                               + "\n\nA small copy of the book is kept first (Book > Show automatic copies).")
+        yes = box.addButton("Update", QMessageBox.YesRole)
+        box.addButton("Not now", QMessageBox.NoRole)
+        box.exec()
+        return box.clickedButton() is yes
+
     # --- readers' record ----------------------------------------------------------
     def open_readers(self):
         b = self.book()
@@ -469,18 +589,21 @@ class BookMenu:
             self.offer_retranslate(b, again)
         return n
 
-    def offer_retranslate(self, b, paragraphs: list[dict]):
-        """Paragraphs that have a changed word and still not its new wording:
-        translate only those again, when the person says so."""
+    def offer_retranslate(self, b, paragraphs: list[dict], title: str = "Word list",
+                          why: str = "still {has} the old wording, written another way"):
+        """Paragraphs that have a changed word and still not its new wording
+        (or, after a book update, whose own words changed): translate only
+        those again, when the person says so."""
         k, pages = len(paragraphs), len({x["page"] for x in paragraphs})
+        why = why.format(has="has" if k == 1 else "have", it="it" if k == 1 else "they",
+                         was="was" if k == 1 else "were")
         name = self.translator(b)
         if name in ("mcp", "manual"):
-            self.say(f"{k} paragraph{'' if k == 1 else 's'} still {'has' if k == 1 else 'have'} the old wording; "
-                     "see “Paragraphs to look at”.")
+            self.say(f"{k} paragraph{'' if k == 1 else 's'} {why}; see “Paragraphs to look at”.")
             return False
-        box = QMessageBox(QMessageBox.Question, "Word list",
-                          f"{k} paragraph{'' if k == 1 else 's'} on {pages} page{'' if pages == 1 else 's'} still "
-                          f"{'has' if k == 1 else 'have'} the old wording, written another way. Translate only "
+        box = QMessageBox(QMessageBox.Question, title,
+                          f"{k} paragraph{'' if k == 1 else 's'} on {pages} page{'' if pages == 1 else 's'} "
+                          f"{why}. Translate only "
                           f"{'that paragraph' if k == 1 else 'those paragraphs'} again? About {pages} "
                           f"request{'' if pages == 1 else 's'}; the rest of each page is kept.", parent=self)
         yes = box.addButton(f"Translate {k} again", QMessageBox.YesRole)

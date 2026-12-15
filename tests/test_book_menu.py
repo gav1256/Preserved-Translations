@@ -12,7 +12,8 @@ def test_menu_backup_and_bring_back(window, tmp_path):  # noqa: F811
     b = w.book()
     names = [a.text() for a in w.menuBar().actions()[0].menu().actions() if a.text()]
     assert names == ["Back up this book…", "Bring back a backup…", "Show automatic copies",
-                     "Names and terms…", "Word list…", "Readers' record…", "Make facing edition"]
+                     "Names and terms…", "Word list…", "Readers' record…", "Update this book…",
+                     "Make facing edition"]
     terms.set_term(b, "משה", "Moshe")
     w.backup_to(tmp_path / "kept", pictures=False)          # a name without .zip gets the ending
     assert wait_for(w.qapp, lambda: w.thread is None)
@@ -205,3 +206,69 @@ def test_readers_record_window(window, tmp_path, monkeypatch):  # noqa: F811
     dlg.check()
     assert got == [("entered", None), ("tbe", "the")] and dlg.checked == (2, 1)
     dlg.close()
+
+
+def test_update_offered_once_and_run_from_the_menu(window, monkeypatch):  # noqa: F811
+    from preserved_translations import jobs, update
+
+    from .test_update import NEW, OLD, as_read_by_engine, text_of, translated
+    w = window
+    b = w.book()
+    # a book with nothing to update: looked at off the window's thread, no offer
+    assert wait_for(w.qapp, lambda: not update.stale(b)) and w.update_row.isHidden()
+    # the same book as an older engine left it: one abbreviation read with a maqaf, on a translated page
+    lp = b.work / "layout" / "page_001.json"
+    lay = json.loads(lp.read_text(encoding="utf-8"))
+    lay["segments"][0]["text"] = OLD
+    lp.write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    as_read_by_engine(b.work)
+    translated(b.work, "page_001")
+    w.show_book()
+    assert wait_for(w.qapp, lambda: not w.update_row.isHidden())
+    assert w.update_lbl.text() == ("This book was read by an older version. 3 pages can be updated without "
+                                   "reading again.")
+    assert [x.text() for x in (w.b_update, w.b_update_no)] == ["See what changes…", "Not now"]
+    # Not now: not offered again, the menu still has it
+    w.b_update_no.click()
+    w.show_book()
+    w.qapp.processEvents()
+    assert w.update_row.isHidden() and update.offer(b) is None
+    w._menu_state()
+    assert w.a_update.isEnabled()
+    # the menu: the summary first; "Not now" changes nothing
+    seen = []
+    w.update_book(ask=lambda rep: seen.append(rep["lines"]) or False)
+    assert wait_for(w.qapp, lambda: w.thread is None and seen)
+    assert text_of(b, "page_001") == OLD and seen[0][0].startswith("3 pages of 3 can be updated.")
+    # "Update": done, the changed paragraph is listed and offered to be translated again alone
+    offered = []
+    monkeypatch.setattr(w, "offer_retranslate", lambda book, paras, **kw: offered.append((paras, kw)))
+    w.update_book(ask=lambda rep: True)
+    assert wait_for(w.qapp, lambda: w.thread is None and offered)
+    assert text_of(b, "page_001") == NEW
+    assert offered[0][0] == [{"page": "page_001", "para": "p1"}] and offered[0][1]["title"] == "Update this book"
+    assert "3 pages of 3 updated." in w.log.toPlainText()
+    assert [r["para"] for r in jobs.flag_rows(b)] == ["p1"] and not w.flags_box.isHidden()
+    w.update_book(ask=lambda rep: seen.append("asked") or True)
+    assert wait_for(w.qapp, lambda: w.thread is None and "This book is up to date." in w.log.toPlainText())
+    assert "asked" not in seen and w.update_row.isHidden()
+
+
+def test_update_question_and_translate_again_wording(window, monkeypatch):  # noqa: F811
+    from PySide6.QtWidgets import QMessageBox
+    w = window
+    shown = []
+
+    def run(box):
+        shown.append((box.text(), box.informativeText(), [x.text() for x in box.buttons()]))
+        box.clickedButton = lambda: box.buttons()[0]
+        return 0
+    monkeypatch.setattr(QMessageBox, "exec", run)
+    assert w.update_ask({"lines": ["3 pages of 40 can be updated.", "2 boxes moved to the footnotes"]}) is True
+    assert shown[0][0] == "3 pages of 40 can be updated." and "• 2 boxes moved to the footnotes" in shown[0][1]
+    assert shown[0][2] == ["Update", "Not now"]
+    monkeypatch.setattr(w, "start", lambda *a, **k: None)
+    w.offer_retranslate(w.book(), [{"page": "page_001", "para": "p1"}, {"page": "page_001", "para": "p2"}],
+                        title="Update this book", why="{has} words that changed after {it} {was} translated")
+    assert shown[1][0].startswith("2 paragraphs on 1 page have words that changed after they were translated. "
+                                  "Translate only those paragraphs again?")
