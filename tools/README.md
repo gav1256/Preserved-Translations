@@ -66,10 +66,22 @@ seven genres: Chumash with Rashi, Mishnah, Gemara, Midrash, halacha, mussar and 
 `manifest.json` records the version, licence, size and a hash of each. Texts, translations and the
 judge's answers are kept in `~/.cache/preserved-translations/translation-eval` (`--cache`).
 
-1. Fetch the passages once (160 of them; only versions under a free licence: public domain, CC0,
+1. Fetch the passages once (166 of them; only versions under a free licence: public domain, CC0,
    CC-BY, CC-BY-SA, CC-BY-NC; the first Sefaria segments of each ref, 150 to 1500 Hebrew letters):
 
        python tools/eval_translation.py fetch
+
+   **Tuning set and held-out set.** `refs.json` "tune" names the passages a prompt may be tuned on
+   (their errors read, rules written from them): the 65 of round 10. Every other passage (101) is
+   held out, and `run` scores **the held-out ones by default**, in the order `refs.json` has them, so
+   `--per-genre 4` is the head of `--per-genre 8`. `--split tune` scores the tuning set, `--split all`
+   both, with a line for each; a run with no held-out passage says so. Report the held-out line.
+   Add new passages at the end of a genre (held out); do not read the judge's findings on held-out
+   passages when writing a rule. `fetch` also writes `fingerprints.json` (hashes of word triples of
+   the published translations, no text), and a test checks every example sentence of the prompts
+   against it: an example that shares half its word triples with one passage was taken from it.
+   `python tools/eval_translation.py leaks` checks the same against the texts in the cache and
+   every kept translation of a model (where an example copied out of a judged run would show).
 
 2. Translate, score, and have a model judge (the key of the provider in the environment, as for the app):
 
@@ -87,8 +99,7 @@ judge's answers are kept in `~/.cache/preserved-translations/translation-eval` (
    `--profile model` lets the app ask for the book profile itself (one more request per passage; the
    default gives title and genre from Sefaria). A translation is kept per configuration and passage
    and a judge's answer per request, so a second run costs only what changed; `--fresh` asks again.
-   `--skip N` leaves out the first N passages of each genre and takes the next ones: a held-out set
-   for checking a prompt change on passages it was not tuned on (`--skip 10 --per-genre 4`).
+   `--skip N` leaves out the first N passages of each genre of the chosen set and takes the next ones.
    With the Claude key (`--provider anthropic --judge-provider anthropic --judge-model claude-sonnet-5-5`)
    the run ends with a line of tokens and cost per model, also added to `CACHE/spend.jsonl`.
    Each passage's row has `check_found`: what the free check found on any answer (the reason for a
