@@ -97,7 +97,7 @@ def lines(rep: dict, text_pages: int = 0, again_pages: int = 0, done: bool = Fal
                "No page is read again, and what you typed or fixed stays."]
     else:
         out = ["The pages are up to date; only the book's lists are made again."]
-    for key, text in (("quotes", "{n} abbreviation{s} with quote marks put right (כמ־ש becomes כמ\"ש)"),
+    for key, text in (("quotes", "{n} abbreviation{s} with quote marks put right (read as a hyphen before)"),
                       ("joined", "{n} note number{s} joined to {its} note{s}"),
                       ("moved", "{n} box{es} moved to the footnotes"),
                       ("stray", "{n} stray note number{s} put back into the text"),

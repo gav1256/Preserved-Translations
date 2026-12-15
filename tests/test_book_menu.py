@@ -271,7 +271,7 @@ def test_update_question_and_translate_again_wording(window, tmp_path, monkeypat
         return 0
     monkeypatch.setattr(QMessageBox, "exec", run)
     lines = ["41 pages of 607 can be updated. No page is read again, and what you typed or fixed stays.",
-             "120 abbreviations with quote marks put right (כמ־ש becomes כמ\"ש)", "2 boxes moved to the footnotes",
+             "120 abbreviations with quote marks put right (read as a hyphen before)", "2 boxes moved to the footnotes",
              "3 translated pages: some words change. Their paragraphs will be listed under “Paragraphs to look "
              "at”; the translation stays."]
     assert w.update_ask({"lines": lines}) is True
