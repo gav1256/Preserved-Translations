@@ -259,14 +259,15 @@ def _pct(r: dict) -> str:
     return f"{round(100 * r['right'] / r['n'])}%"
 
 
-def report(book) -> dict:
+def report(book, quick: bool = False) -> dict:
     """The book's scores and policy with the sentences the window shows:
     {"scores", "policy", "lines": [...]}; lines is empty until the person
-    has answered SHOW_MIN words or spots."""
+    has answered SHOW_MIN words or spots. quick: the readers' scores only,
+    without reading the book's words (for a line shown after every answer)."""
     from . import spots as S
     if not notes(book.work):
         return {"scores": scores(book.work, gold=[]), "policy": {"off": [], "on": [], "trust": []}, "lines": []}
-    lex, seen = _lex_seen(book)
+    lex, seen = (None, {}) if quick else _lex_seen(book)
     sc = scores(book.work, lex, seen)
     pol = policy(book.work, sc=sc)
     lines = []

@@ -263,3 +263,18 @@ def test_quote_marks_leave_translated_pages_and_follow_the_record(tmp_path, pack
         _word(50 + i, f"אב{i}", f"א'ב{i}", "auto: second reader", rule="quotes"), _word(50 + i, f"א'ב{i}", f"אב{i}", "typed"))])
     assert gold.book_policy(b)["off"] == ["quotes"]
     assert spots.quote_marks(b)["changed"] == 0 and _seg(b, "s1")["text"] == "זו השנה הראשונה"
+
+
+def test_quote_marks_report_pages_and_keep_what_is_done_when_stopped(tmp_path, package, monkeypatch):
+    from preserved_translations.errors import Stopped
+    b = _hebrew_book(tmp_path, package, monkeypatch)
+    seen = []
+    r = spots.resolve(b, ["heocr"], progress=lambda d, t, note="": seen.append((d, t)))
+    assert r["quotes"]["changed"] == 3 and seen == [(0, 1), (1, 1)]
+
+    def stop(d, t, note=""):
+        raise Stopped()
+    (b.work / "rescan" / "quotes.json").unlink()
+    with pytest.raises(Stopped):
+        spots.quote_marks(b, progress=stop)
+    assert json.loads((b.work / "rescan" / "quotes.json").read_text()) == {}

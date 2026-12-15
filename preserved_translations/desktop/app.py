@@ -1217,7 +1217,7 @@ class Main(BookMenu, QMainWindow):
                      "as printed or say it is right."
                      + (f" The {len(words)} least sure are shown." if n_words > len(words) else ""))
         from .. import gold
-        record = gold.report(b)["lines"][:1] if words else []      # the rest: Book → Readers' record
+        record = gold.report(b, quick=True)["lines"][:1] if words else []      # the rest: Book → Readers' record
         self.rescan_lbl.setText(f"<b>{b.title}</b>: {head}{nums}"
                                 + ("<br>" + "<br>".join(notes + record) if notes or record else ""))
         icons = {"add": "➕", "retake": "📷", "move": "↕", "remove": "✂", "unclear": "✎", "word": "✎", "check": "🔍",
@@ -1597,12 +1597,13 @@ class Main(BookMenu, QMainWindow):
             q = (r.get("quotes") or {}).get("changed", 0)
             if q:
                 said.append(f"Quote marks: {q} taken from the second reader.")
-            self.say(" ".join(said) or "No unclear spots or words.")
+            if said or not then:
+                self.say(" ".join(said) or "No unclear spots or words.")
             self.show_rescan(b)
             if then:
                 then()
         self.start("Read unclear spots", spots.resolve, b, self.st.spot_chain, self.st.spot_reader,
-                   then=done, **self.st.spot_kwargs())
+                   then=done, progress="Second look", **self.st.spot_kwargs())
 
     def rescan_skip(self):
         e, b = self._entry(), self.book()
@@ -1840,7 +1841,8 @@ class Main(BookMenu, QMainWindow):
                            self.st.initial_reader, then=lambda r: after(result), **self.st.initial_kwargs())
                 return
             rep = jobs.rescan_report(b) if b and self.st.spot_chain else {}
-            if rep and (any(e["action"] == "unclear" for e in rep["rescan"]) or rep.get("unclear_words")):
+            quotes = bool(rep) and "heocr" in self.st.spot_chain and jobs.is_hebrew_letters(b)   # quote marks
+            if rep and (any(e["action"] == "unclear" for e in rep["rescan"]) or rep.get("unclear_words") or quotes):
                 self._resolve_spots(b, then=lambda: then and then(result))
             elif then:
                 then(result)

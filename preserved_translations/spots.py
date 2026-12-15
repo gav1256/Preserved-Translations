@@ -245,16 +245,17 @@ def load_suggestions(work: Path) -> dict:
         return {}
 
 
-def resolve(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -> dict:
+def resolve(book, chain: list[str] | None = None, ai: str = "", progress=None, **ai_kw) -> dict:
     """The unclear spots (resolve_spots), then the single unclear words
     (resolve_words), through the readers of `chain`, then the quote marks
     of the pages not yet translated (quote_marks). Returns what
     resolve_spots returns, with "words": what resolve_words returns and
-    "quotes": what quote_marks returns."""
+    "quotes": what quote_marks returns. progress(done, total, page) is
+    called per page of the quote marks (the long part of a large book)."""
     r = resolve_spots(book, chain, ai, **ai_kw)
     r["words"] = resolve_words(book, chain, ai, **ai_kw)
     if chain is None or "heocr" in chain:
-        r["quotes"] = quote_marks(book)
+        r["quotes"] = quote_marks(book, progress=progress)
     return r
 
 
@@ -754,9 +755,18 @@ def quote_marks(book, sure: float = QUOTE_SURE, write: bool = True, progress=Non
         return out
     reader = second.Reader()
     found = []
+
+    def save():
+        if write:
+            quotes_path(book.work).parent.mkdir(parents=True, exist_ok=True)
+            quotes_path(book.work).write_text(json.dumps(done), encoding="utf-8")
     for n, (lp, key, stamp) in enumerate(todo):
         if progress:
-            progress(n, len(todo), key)
+            try:
+                progress(n, len(todo), key)
+            except BaseException:               # Stop was pressed: the pages done so far stay done
+                save()
+                raise
         try:
             lay = json.loads(lp.read_text(encoding="utf-8"))
             im = Image.open(book.work / "pages" / lay.get("image", ""))
@@ -791,9 +801,10 @@ def quote_marks(book, sure: float = QUOTE_SURE, write: bool = True, progress=Non
             out["changed"] += 1
         if write and stamp:
             done[key] = stamp
+    if progress:
+        progress(len(todo), len(todo), "")
     if write:
-        quotes_path(book.work).parent.mkdir(parents=True, exist_ok=True)
-        quotes_path(book.work).write_text(json.dumps(done), encoding="utf-8")
+        save()
         if out["changed"]:
             print(f"quote marks: {out['changed']} taken from the second reader on {out['pages']} pages", flush=True)
     else:
