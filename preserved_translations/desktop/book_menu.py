@@ -217,7 +217,8 @@ class ReadersDialog(QDialog):
         row = QHBoxLayout()
         self.settled = QLabel()
         self.b_check = QPushButton("Check 10 of them")
-        self.b_check.setToolTip("Shows ten of the settled words in their line. Say if each is right, or type it.")
+        self.b_check.setToolTip("Shows ten of the settled words (each in its line), headings and spots. Say if "
+                                "each is right, or type it.")
         self.b_check.clicked.connect(self.check)
         row.addWidget(self.settled, 1)
         row.addWidget(self.b_check)
@@ -231,24 +232,31 @@ class ReadersDialog(QDialog):
     def fill(self):
         rep = self.gold.report(self.book)
         self.lines.setText("\n".join(rep["lines"]) or "No record yet. It starts with your first answers.")
-        n = len(self.gold.settled_words(self.book))
-        self.settled.setText(f"{n} word{'' if n == 1 else 's'} settled without asking, not checked yet."
-                             if n else "No settled words to check.")
+        rows = self.gold.settled(self.book)
+        n = len(rows)
+        k = sum(1 for r in rows if r["action"] == "settled-spot")
+        what = " and ".join(x for x in ((f"{n - k} word{'' if n - k == 1 else 's'}" if n - k else ""),
+                                        (f"{k} heading{'' if k == 1 else 's'} or spot{'' if k == 1 else 's'}"
+                                         if k else "")) if x)
+        self.settled.setText(f"{what} settled without asking, not checked yet." if n else "Nothing settled to check.")
         self.b_check.setEnabled(bool(n))
         self.b_check.setText(f"Check {min(10, n)} of them" if n else "Check")
 
     def ask(self, e: dict) -> str | None:
-        """One settled word shown in its line: "" = right, a text = what is
-        printed, None = stop."""
+        """One settled word shown in its line (or a settled spot, cut from
+        the page): "" = right, a text = what is printed, None = stop."""
         import io
         from PySide6.QtGui import QPixmap
         from PySide6.QtWidgets import QInputDialog
         from .. import jobs
+        spot = e["action"] == "settled-spot"
+        title = "Check a settled " + ("spot" if spot else "word")
         box = QMessageBox(self)
-        box.setWindowTitle("Check a settled word")
+        box.setWindowTitle(title)
         box.setText(f"Settled as “{e['ocr']}”" + (f" (OCR read “{e['was']}”)." if e["was"] != e["ocr"] else
-                                                  " (as OCR read it).") + "\nIs that what is printed in the box?")
-        im = jobs.word_picture(self.book, e)
+                                                  " (as OCR read it).")
+                    + ("\nIs that what is printed here?" if spot else "\nIs that what is printed in the box?"))
+        im = self.gold.spot_picture(self.book, e) if spot else jobs.word_picture(self.book, e)
         if im is not None:
             buf = io.BytesIO()
             im.save(buf, "PNG")
@@ -256,14 +264,14 @@ class ReadersDialog(QDialog):
             pm.loadFromData(buf.getvalue())
             box.setIconPixmap(pm.scaledToWidth(min(760, max(pm.width(), 300)), Qt.SmoothTransformation))
         yes = box.addButton("Right", QMessageBox.YesRole)
-        typ = box.addButton("Type the word…", QMessageBox.NoRole)
+        typ = box.addButton("Type the text…" if spot else "Type the word…", QMessageBox.NoRole)
         box.addButton("Stop", QMessageBox.RejectRole)
         box.exec()
         if box.clickedButton() is yes:
             return ""
         if box.clickedButton() is typ:
-            text, ok = QInputDialog.getText(self, "Check a settled word", "Type the boxed word as printed.",
-                                            text=e["ocr"])
+            text, ok = QInputDialog.getText(self, title, "Type it as printed." if spot else
+                                            "Type the boxed word as printed.", text=e["ocr"])
             return " ".join(text.split()) if ok and text.strip() else None
         return None
 
@@ -547,7 +555,7 @@ class BookMenu:
         dlg.exec()
         done, wrong = getattr(dlg, "checked", (0, 0))
         if done:
-            self.say(f"Checked {done} settled word{'' if done == 1 else 's'}: {done - wrong} right"
+            self.say(f"Checked {done} settled: {done - wrong} right"
                      + (f", {wrong} corrected (those pages will be translated again)." if wrong else "."))
             self.show_rescan(b)
         return dlg

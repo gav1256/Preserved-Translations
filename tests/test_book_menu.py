@@ -260,15 +260,49 @@ def test_update_question_and_translate_again_wording(window, monkeypatch):  # no
     shown = []
 
     def run(box):
-        shown.append((box.text(), box.informativeText(), [x.text() for x in box.buttons()]))
-        box.clickedButton = lambda: box.buttons()[0]
+        shown.append((box.text(), box.informativeText(), sorted(x.text() for x in box.buttons())))
+        box.clickedButton = lambda: next(x for x in box.buttons() if x.text().startswith(("Update", "Translate")))
         return 0
     monkeypatch.setattr(QMessageBox, "exec", run)
     assert w.update_ask({"lines": ["3 pages of 40 can be updated.", "2 boxes moved to the footnotes"]}) is True
     assert shown[0][0] == "3 pages of 40 can be updated." and "• 2 boxes moved to the footnotes" in shown[0][1]
-    assert shown[0][2] == ["Update", "Not now"]
+    assert shown[0][2] == ["Not now", "Update"]
     monkeypatch.setattr(w, "start", lambda *a, **k: None)
     w.offer_retranslate(w.book(), [{"page": "page_001", "para": "p1"}, {"page": "page_001", "para": "p2"}],
                         title="Update this book", why="{has} words that changed after {it} {was} translated")
     assert shown[1][0].startswith("2 paragraphs on 1 page have words that changed after they were translated. "
                                   "Translate only those paragraphs again?")
+
+
+def test_readers_record_checks_settled_headings_too(window, tmp_path, monkeypatch):  # noqa: F811
+    from PIL import Image
+    from PySide6.QtWidgets import QMessageBox
+    from preserved_translations import gold, jobs
+    from preserved_translations.desktop import book_menu as M
+    w = window
+    b = w.book()
+    lp = b.work / "layout" / "page_001.json"
+    lay = json.loads(lp.read_text(encoding="utf-8"))
+    lay["image"] = "page_001.png"
+    lay["segments"][0].update(bbox=[100, 20, 600, 60], role="head", text="פניני שטחה")
+    lp.write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    (b.work / "pages").mkdir(exist_ok=True)
+    Image.new("RGB", (1000, 400), "white").save(b.work / "pages" / "page_001.png")
+    jobs.set_spot_text(b, "page_001", "s1", "פניני שמחה", "auto: second reader", extra={"rule": "heads"})
+    dlg = M.ReadersDialog(b, w)
+    assert dlg.settled.text() == "1 heading or spot settled without asking, not checked yet."
+    assert dlg.b_check.text() == "Check 1 of them"
+    shown = []
+
+    def run(box):
+        shown.append((box.windowTitle(), box.text(), sorted(x.text() for x in box.buttons()),
+                      not box.iconPixmap().isNull()))
+        box.clickedButton = lambda: next(x for x in box.buttons() if x.text() == "Right")
+        return 0
+    monkeypatch.setattr(QMessageBox, "exec", run)
+    dlg.check()
+    assert shown == [("Check a settled spot", "Settled as “פניני שמחה” (OCR read “פניני שטחה”).\n"
+                      "Is that what is printed here?", ["Right", "Stop", "Type the text…"], True)]
+    assert dlg.checked == (1, 0) and gold.scores(b.work)["rules"] == {"heads": {"n": 1, "right": 1}}
+    assert dlg.settled.text() == "Nothing settled to check."
+    dlg.close()

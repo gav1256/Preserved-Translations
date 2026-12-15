@@ -50,6 +50,10 @@ WORD_SURE = 0.90      # the second reader's least sure letter of a word it is "s
 WEB_WORDS = 200       # at most this many words (the least sure) go to web readers and the AI model
 LOOSE = ("changed-sure", "same-unsure")   # rules of judge_word not in use until a book's record turns them on (gold.py)
 QUOTE_SURE = 0.90     # quote marks all through the book: the second reader's least sure letter of the word
+FORM_MIN = 3          # a word "this book writes with a quote mark": read so at least this many times,
+FORM_RATIO = 4        # and at least this many times as often as without one
+GERESH_MAX = 4        # a word with a geresh at its end is an abbreviation only up to this many letters
+HEAD_PAGES = 3        # running heads: a word counts as one of the book's head words from this many pages on
 _NIQQUD = re.compile(r"[֑-ׇ]")
 _STRIP = "()[],.;:\"'׳״!?-–—*"
 
@@ -248,14 +252,16 @@ def load_suggestions(work: Path) -> dict:
 def resolve(book, chain: list[str] | None = None, ai: str = "", progress=None, **ai_kw) -> dict:
     """The unclear spots (resolve_spots), then the single unclear words
     (resolve_words), through the readers of `chain`, then the quote marks
-    of the pages not yet translated (quote_marks). Returns what
-    resolve_spots returns, with "words": what resolve_words returns and
-    "quotes": what quote_marks returns. progress(done, total, page) is
+    of the pages not yet translated (quote_marks) and their running heads
+    (running_heads). Returns what resolve_spots returns, with "words": what
+    resolve_words returns, "quotes": what quote_marks returns and "heads":
+    what running_heads returns. progress(done, total, page) is
     called per page of the quote marks (the long part of a large book)."""
     r = resolve_spots(book, chain, ai, **ai_kw)
     r["words"] = resolve_words(book, chain, ai, **ai_kw)
     if chain is None or "heocr" in chain:
         r["quotes"] = quote_marks(book, progress=progress)
+        r["heads"] = running_heads(book)
     return r
 
 
@@ -282,7 +288,9 @@ def resolve_spots(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
     if not hebrew:
         chain = [r for r in chain if r != "heocr"]
     sugg = load_suggestions(book.work)
-    trust = set(gold.book_policy(book)["trust"])
+    pol = gold.book_policy(book)
+    trust = set(pol["trust"])
+    ask = "spots" in pol["off"]                # settled spots the person checked were wrong here: only suggest
     store = gold.load_readings(book.work)
     heocr = None
     failed: set[str] = set()                   # a reader that can't be reached is not tried again
@@ -317,7 +325,7 @@ def resolve_spots(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
                 print(f"{NAMES[who]} could not be used ({type(err).__name__}); going on without it", flush=True)
                 continue
             readings += [(who, t) for t in got if t]
-            pick = judge(e.get("ocr", ""), readings, lex, seen, trust)
+            pick = None if ask else judge(e.get("ocr", ""), readings, lex, seen, trust)
             if pick:
                 break
         where = e["where"]
@@ -326,7 +334,7 @@ def resolve_spots(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
             text, who = pick
             store.pop(rid, None)
             jobs.set_spot_text(book, where["key"], e["seg"], text, f"auto: {NAMES[who]}",
-                               extra={"readings": [list(r) for r in readings]})
+                               extra={"rule": "spots", "readings": [list(r) for r in readings]})
             settled += 1
             by[who] = by.get(who, 0) + 1
             sugg.pop(jobs.item_id(e) + ":" + e["seg"], None)
@@ -598,7 +606,7 @@ def resolve_words(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
     from . import gold
     chain = list(chain) if chain is not None else list(WORD_READERS)
     order = [r for r in WORD_READERS if r in chain and (r != "ai" or ai)]
-    words = jobs.unclear_words(book, limit=None)
+    words = [e for e in jobs.unclear_words(book, limit=None) if not e.get("offer")]
     if not words:
         return {"settled": 0, "changed": 0, "left": 0, "by": {}}
     hebrew = jobs.is_hebrew_letters(book)
@@ -672,6 +680,8 @@ def resolve_words(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
 def word_suggestions(book, entry: dict) -> list[dict]:
     """What other readers read for an unclear word they could not settle."""
     from . import jobs
+    if entry.get("offer"):          # a word this book writes with a quote mark, standing without one
+        return [{"text": entry["offer"], "by": "this book's spelling", "ocr": entry.get("ocr")}]
     return [s for s in load_suggestions(book.work).get(jobs.item_id(entry), [])
             if isinstance(s, dict) and s.get("ocr") == entry.get("ocr")]
 
@@ -715,44 +725,203 @@ def quote_candidates(ws: list[dict], got: list[dict], sure: float = QUOTE_SURE) 
     return out
 
 
+# --- words this book writes with a quote mark ----------------------------------------
+_EDGE = "()[],.;:!?-–—*"
+_HEBW = re.compile("^[א-ת]+$")
+ALWAYS = {"וכו": "וכו'", "וגו": "וגו'"}     # never words without their mark
+
+
+def mark_shape(tok: str) -> tuple[str, str | None, str, str] | None:
+    """A token as (letters, its form with a quote mark or None, what stands
+    before, what stands after): "(רש"י," -> ("רשי", 'רש"י', "(", ","),
+    "וכו." -> ("וכו", None, "", "."). None for anything else: vowel points,
+    a mark in another place (an opening or closing quote), other signs."""
+    t = tok.translate(_QUOTE)
+    if _NIQQUD.search(t):
+        return None
+    c = t.strip(_EDGE)
+    if not c:
+        return None
+    i = t.index(c)
+    pre, post = t[:i], t[i + len(c):]
+    if _HEBW.match(c):
+        return c, None, pre, post
+    if c.endswith("'") and _HEBW.match(c[:-1]) and len(c) - 1 <= GERESH_MAX:
+        return c[:-1], c, pre, post
+    if len(c) >= 3 and c[-2] == '"' and _HEBW.match(c[:-2] + c[-1]):
+        return c[:-2] + c[-1], c, pre, post
+    return None
+
+
+def marked_forms(work: Path, least: int = FORM_MIN, ratio: int = FORM_RATIO) -> dict[str, str]:
+    """{letters: the word with its quote mark} for the words this book
+    writes with a geresh at the end (עמ', וכו') or gershayim before the last
+    letter (רש"י): read so at least LEAST times and RATIO times as often as
+    without a mark. This is the book's own word list of abbreviations (the
+    Hebrew word list holds no quote marks). A ' at a word's end that
+    closes a quoted phrase ('ששון ושמחה') is no geresh: where a ' opened
+    the phrase earlier in the box it is not counted, and a word that
+    mostly stands so is left out."""
+    marked: dict[str, dict[str, int]] = {}
+    bare: dict[str, int] = {}
+    closing: dict[str, int] = {}
+    d = Path(work) / "layout"
+    for lp in sorted(d.glob("*.json")) if d.is_dir() else []:
+        try:
+            lay = json.loads(lp.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for sg in lay.get("segments", []) if isinstance(lay, dict) else []:
+            if sg.get("kind") == "keep":
+                continue
+            opened = False                  # a ' opened a quoted phrase (it may close on the box's next line)
+            for ln in sg.get("lines", []):
+                for tok in (ln.get("text") or "").split():
+                    t = tok.translate(_QUOTE)
+                    sh = mark_shape(tok)
+                    if sh and sh[1] and opened and sh[1].endswith("'"):
+                        closing[sh[0]] = closing.get(sh[0], 0) + 1
+                    elif sh and sh[1]:
+                        marked.setdefault(sh[0], {})
+                        marked[sh[0]][sh[1]] = marked[sh[0]].get(sh[1], 0) + 1
+                    elif sh:
+                        bare[sh[0]] = bare.get(sh[0], 0) + 1
+                    if t.lstrip(_EDGE).startswith("'"):
+                        opened = True
+                    elif t.rstrip(_EDGE).endswith("'"):
+                        opened = False
+    out = dict(ALWAYS)
+    for letters, forms in marked.items():
+        form, n = max(forms.items(), key=lambda kv: kv[1])
+        if n >= least and n >= ratio * bare.get(letters, 0) and n >= ratio * closing.get(letters, 0):
+            out[letters] = form
+    return out
+
+
+def list_candidates(ws: list[dict], got: list[dict], forms: dict[str, str]) -> tuple[list, list]:
+    """The words of one line that stand without a quote mark though the
+    book writes them with one (marked_forms): ([(word, new text)] where the
+    second reader read that very mark, however unsure: fixed; [(word, new
+    text)] for the rest: offered to the person as cheap unclear words).
+    A one-letter word (ר') is only ever fixed, never offered: a single
+    letter standing alone is too often something else."""
+    cand = {}
+    for i, w in enumerate(ws):
+        sh = mark_shape(w["text"])
+        if sh and not sh[1] and sh[0] in forms and w.get("x0") is not None:
+            cand[i] = sh[2] + forms[sh[0]] + sh[3]
+    if not cand:
+        return [], []
+    a, b = [_letters(w["text"]) for w in ws], [_letters(w["s"]) for w in got]
+    read = {}
+    for op, i1, i2, j1, j2 in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if op == "equal":
+            read.update({i: got[j]["s"].translate(_QUOTE) for i, j in zip(range(i1, i2), range(j1, j2))})
+    fixes, offers = [], []
+    for i, new in cand.items():
+        sh, t = mark_shape(ws[i]["text"]), mark_shape(read.get(i, ""))
+        if t and t[1] == forms[sh[0]]:
+            fixes.append((i, new))
+        elif len(sh[0]) >= 2:
+            offers.append((i, new))
+    return fixes, offers
+
+
+def offers_path(work: Path) -> Path:
+    return Path(work) / "rescan" / "quote_offers.json"
+
+
+def heads_path(work: Path) -> Path:
+    return Path(work) / "rescan" / "heads.json"
+
+
+def _load(path: Path) -> dict:
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def quote_offers(book) -> list[dict]:
+    """The words offered by the quote-mark pass (list_candidates), as rows
+    like the unclear words' with "offer": the word with its mark. Only for
+    pages whose photo is the one the pass read."""
+    from . import jobs
+    out = []
+    for key, page in sorted(_load(offers_path(book.work)).items()):
+        if not isinstance(page, dict) or page.get("stamp") != jobs._page_stamp(book, key):
+            continue
+        out += [r for r in page.get("rows") or [] if isinstance(r, dict) and r.get("offer")]
+    return out
+
+
+def drop_offer(book, entry: dict) -> None:
+    """A word the person (or a reader) settled is no longer offered."""
+    p = offers_path(book.work)
+    data = _load(p)
+    key = entry["where"]["key"]
+    page = data.get(key)
+    if not isinstance(page, dict):
+        return
+    me = (entry["seg"], entry["line"], entry["word"])
+    rows = [r for r in page.get("rows") or [] if (r.get("seg"), r.get("line"), r.get("word")) != me]
+    if len(rows) != len(page.get("rows") or []):
+        page["rows"] = rows
+        p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
 def quote_marks(book, sure: float = QUOTE_SURE, write: bool = True, progress=None) -> dict:
     """Quote marks book-wide. OCR often drops or mistakes the ' of an
     abbreviation or the marks round a quoted word, on words it is otherwise
     sure of, so nothing lists them. The second line reader (HeOCR, on this
-    computer) reads every line of the pages not yet translated; where it
-    read the same letters, is sure, and differs only in a quote mark, its
-    marks are taken (noted in history.jsonl as "auto: second reader", rule
-    "quotes", so they are put back after a re-read and can be checked with
-    the other settled words). Unclear words still on the person's list,
-    words already settled, running heads and page numbers are left alone.
-    A page is read once (work/rescan/quotes.json). Not run where the book's
-    record turned the rule off (gold.py).
-    Returns {"changed": words, "pages": pages read, "lines": n} (and
+    computer) reads every line of the pages not yet translated:
+
+    * where it read the same letters, is sure, and differs only in a quote
+      mark, its marks are taken (rule "quotes");
+    * a word that stands without a mark though this book writes it with one
+      (marked_forms: עמ', רש"י) gets the mark where the second reader read
+      that mark at all, sure or not (rule "quotes-list"); where it did not,
+      the word is offered to the person with the other unclear words, the
+      book's spelling as the suggestion (work/rescan/quote_offers.json).
+
+    What is taken is noted in history.jsonl as "auto: second reader" with
+    its rule, so it is put back after a re-read and can be checked with the
+    other settled words. Unclear words still on the person's list, words
+    already settled, running heads and page numbers are left alone; the
+    running heads are read on the way for running_heads
+    (work/rescan/heads.json). A page is read once (work/rescan/quotes.json).
+    A rule the book's record turned off is not used (gold.py).
+    Returns {"changed": words, "listed": of them by the book's spelling,
+    "offered": words offered, "pages": pages read, "lines": n} (and
     "found": the words, as rows like the unclear words' with "new", when
     write is False)."""
     from PIL import Image
     from sefer_ocr import layout as L
     from sefer_ocr import rescan, second
     from . import gold, jobs
-    out = {"changed": 0, "pages": 0, "lines": 0}
+    out = {"changed": 0, "listed": 0, "offered": 0, "pages": 0, "lines": 0}
     if not jobs.is_hebrew_letters(book) or not second.available() or not (book.work / "layout").is_dir():
         return out
-    if write and "quotes" in gold.book_policy(book)["off"]:
-        return out
-    try:
-        done = json.loads(quotes_path(book.work).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        done = {}
-    listed = {(e["where"]["key"], e["seg"], e["line"], e["word"]) for e in jobs.unclear_words(book, limit=None)}
+    off = set(gold.book_policy(book)["off"]) if write else set()
+    done = _load(quotes_path(book.work))
+    heads = _load(heads_path(book.work))
+    offers = _load(offers_path(book.work))
+    listed = {(e["where"]["key"], e["seg"], e["line"], e["word"]) for e in jobs.unclear_words(book, limit=None)
+              if not e.get("offer")}
     todo = []
     for lp in sorted((book.work / "layout").glob("*.json")):
         key = lp.stem
         stamp = jobs._page_stamp(book, key)
-        if (write and done.get(key) == stamp and stamp) or (book.work / "translations" / f"{key}.json").exists():
+        if (book.work / "translations" / f"{key}.json").exists():
             continue
-        todo.append((lp, key, stamp))
+        body = not (write and done.get(key) == stamp and stamp)
+        head = not (isinstance(heads.get(key), dict) and heads[key].get("stamp") == stamp and stamp)
+        if body or head:
+            todo.append((lp, key, stamp, body))
     if not todo:
         return out
+    forms = marked_forms(book.work) if "quotes-list" not in off else {}
     reader = second.Reader()
     found = []
 
@@ -760,7 +929,9 @@ def quote_marks(book, sure: float = QUOTE_SURE, write: bool = True, progress=Non
         if write:
             quotes_path(book.work).parent.mkdir(parents=True, exist_ok=True)
             quotes_path(book.work).write_text(json.dumps(done), encoding="utf-8")
-    for n, (lp, key, stamp) in enumerate(todo):
+            heads_path(book.work).write_text(json.dumps(heads, ensure_ascii=False), encoding="utf-8")
+            offers_path(book.work).write_text(json.dumps(offers, ensure_ascii=False), encoding="utf-8")
+    for n, (lp, key, stamp, body) in enumerate(todo):
         if progress:
             try:
                 progress(n, len(todo), key)
@@ -772,41 +943,180 @@ def quote_marks(book, sure: float = QUOTE_SURE, write: bool = True, progress=Non
             im = Image.open(book.work / "pages" / lay.get("image", ""))
         except (OSError, ValueError):
             continue
-        picks = []
+        picks, offered, read_heads = [], [], []
         with im:
             for sg in lay.get("segments", []):
-                if sg.get("role") in ("head", "foot", "pageno") or sg.get("fixed_by") or not sg.get("id") \
-                        or sg.get("kind") == "keep":
+                if not sg.get("id") or sg.get("fixed_by") or sg.get("kind") == "keep":
+                    continue
+                if sg.get("role") == "head":
+                    lines = [ln for ln in sg.get("lines", []) if ln.get("bbox")]
+                    if 1 <= len(lines) <= 2 and _HEB.search(sg.get("text") or ""):
+                        t = " ".join(" ".join(w["s"] for w in reader.read_line(im, ln["bbox"])) for ln in lines)
+                        read_heads.append([sg["id"], sg.get("text") or "", " ".join(t.translate(_QUOTE).split())])
+                    continue
+                if not body or sg.get("role") in ("foot", "pageno"):
                     continue
                 for li, ln in enumerate(sg.get("lines", [])):
                     ws = L.line_words(ln)
                     if not ws or not ln.get("bbox") or not _HEB.search(ln.get("text") or ""):
                         continue
                     out["lines"] += 1
-                    for wi, t in quote_candidates(ws, reader.read_line(im, ln["bbox"]), sure):
+                    got = reader.read_line(im, ln["bbox"])
+                    takes = [(wi, t, "quotes") for wi, t in (quote_candidates(ws, got, sure)
+                                                              if "quotes" not in off else [])]
+                    fixes, offs = list_candidates(ws, got, forms) if forms else ([], [])
+                    takes += [(wi, t, "quotes-list") for wi, t in fixes if wi not in {x[0] for x in takes}]
+                    for wi, t, rule in takes + [(wi, t, "") for wi, t in offs if wi not in {x[0] for x in takes}]:
                         if (key, sg["id"], li, wi) in listed or rescan._fixed_word(ln, ws[wi]):
                             continue
-                        picks.append({"action": "word", "where": {"key": key, "image": lay.get("image", "")},
-                                      "seg": sg["id"], "line": li, "word": wi, "ocr": ws[wi]["text"],
-                                      "bbox": L.word_box(ln, ws[wi]), "line_bbox": list(ln["bbox"]), "new": t})
+                        row = {"action": "word", "where": {"key": key, "image": lay.get("image", "")},
+                               "seg": sg["id"], "line": li, "word": wi, "ocr": ws[wi]["text"],
+                               "bbox": L.word_box(ln, ws[wi]), "line_bbox": list(ln["bbox"])}
+                        if rule:
+                            picks.append({**row, "new": t, "rule": rule})
+                        else:
+                            offered.append({**row, "offer": t})
         out["pages"] += 1
-        for e in picks:
+        # from the end of each line backwards, so the places of the words still to do hold
+        for e in sorted(picks, key=lambda e: (e["seg"], e["line"], -e["word"])):
             if write:
                 try:
                     rescan.set_word(book.work, key, e["seg"], e["line"], e["word"], e["new"], "auto: second reader")
                 except KeyError:
                     continue
-                jobs.note_word(book, e, e["new"], "auto: second reader", {"rule": "quotes"})
+                jobs.note_word(book, e, e["new"], "auto: second reader", {"rule": e["rule"]})
             found.append(e)
             out["changed"] += 1
-        if write and stamp:
-            done[key] = stamp
+            out["listed"] += e["rule"] == "quotes-list"
+        out["offered"] += len(offered)
+        if not write:
+            found += offered
+        elif stamp:
+            heads[key] = {"stamp": stamp, "r": read_heads}
+            if body:
+                done[key] = stamp
+                offers[key] = {"stamp": stamp, "rows": offered}
+                if not offered:
+                    offers.pop(key, None)
     if progress:
         progress(len(todo), len(todo), "")
     if write:
         save()
         if out["changed"]:
-            print(f"quote marks: {out['changed']} taken from the second reader on {out['pages']} pages", flush=True)
+            print(f"quote marks: {out['changed']} taken from the second reader on {out['pages']} pages"
+                  + (f"; {out['offered']} more words to look at" if out["offered"] else ""), flush=True)
     else:
+        out["found"] = found
+    return out
+
+
+# --- running heads ----------------------------------------------------------------------
+def _head_words(text: str) -> list[str]:
+    return [_letters(t) for t in str(text or "").translate(_QUOTE).split() if _letters(t)]
+
+
+def _one_off(a: str, b: str) -> bool:
+    """Do the two words differ by one letter (changed, added or left out)?"""
+    if a == b or abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b)) == 1
+    a, b = (a, b) if len(a) < len(b) else (b, a)
+    return any(b[:i] + b[i + 1:] == a for i in range(len(b)))
+
+
+def _outvoted(w: str, vocab: list[str], pages) -> bool:
+    """Is there a head word one letter off that more pages have?"""
+    n = pages(w)
+    return any(_one_off(w, c) and pages(c) > n for c in vocab)
+
+
+def running_heads(book, write: bool = True) -> dict:
+    """The second reader as another opinion on the running heads. A head
+    is the same few words on many pages, so the pages vouch for each other:
+    a word read in the heads of HEAD_PAGES pages or more, by either reader,
+    is one of the book's head words. Where OCR's head and the second
+    reader's differ (the second reader's readings are kept by quote_marks,
+    work/rescan/heads.json), the second reader's is taken when all its
+    words are head words, none of its new words is one letter off a head
+    word that more pages have (שמהה beside שמחה), and
+
+    * OCR's are not all head words (פניני שטחה for פניני שמחה), or
+    * the two have the same number of words, and each word that differs is
+      one OCR too read in a head somewhere, the second reader read on
+      HEAD_PAGES pages, and the Hebrew word list knows better than OCR's
+      word here (שער for שעד: a misreading OCR repeats page after page).
+
+    Noted in history.jsonl as "auto: second reader", rule "heads": put back
+    after a re-read, checked with the other settled spots, turned off by
+    the book's record like any rule. Pages already translated are left
+    alone. Returns {"changed": heads, "heads": heads looked at} (and
+    "found": [{"key", "seg", "ocr", "new"}] when write is False)."""
+    from . import gold, jobs
+    out = {"changed": 0, "heads": 0}
+    store = _load(heads_path(book.work))
+    if not store or not jobs.is_hebrew_letters(book):
+        return out
+    if write and "heads" in gold.book_policy(book)["off"]:
+        return out
+    ocr_pages: dict[str, set] = {}       # word -> pages where OCR read it in a head
+    sec_pages: dict[str, set] = {}       # word -> pages where the second reader did
+    rows = []
+    for lp in sorted((book.work / "layout").glob("*.json")):
+        key = lp.stem
+        try:
+            lay = json.loads(lp.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        page = store.get(key) if isinstance(store.get(key), dict) else {}
+        fresh = page.get("stamp") == jobs._page_stamp(book, key)
+        read = {r[0]: r for r in page.get("r") or [] if isinstance(r, list) and len(r) >= 3} if fresh else {}
+        for sg in lay.get("segments", []) if isinstance(lay, dict) else []:
+            if sg.get("role") != "head" or not sg.get("id"):
+                continue
+            text = sg.get("text") or ""
+            for w in _head_words(text):
+                ocr_pages.setdefault(w, set()).add(key)
+            r = read.get(sg["id"])
+            if r and r[1] == text and r[2]:
+                for w in _head_words(r[2]):
+                    sec_pages.setdefault(w, set()).add(key)
+                if not sg.get("fixed_by") and not (book.work / "translations" / f"{key}.json").exists():
+                    rows.append((key, sg["id"], text, r[2]))
+    if not rows:
+        return out
+    try:
+        from sefer_ocr import lexicon
+        lex = lexicon.load() or {}
+    except Exception:  # noqa: BLE001 - without the word list only heads with a word no page shares are mended
+        lex = {}
+    pages = lambda w: len(ocr_pages.get(w, set()) | sec_pages.get(w, set()))  # noqa: E731
+    good = lambda w: pages(w) >= HEAD_PAGES  # noqa: E731
+    vocab = [w for w in set(ocr_pages) | set(sec_pages) if good(w)]
+    found = []
+    for key, seg, text, reading in rows:
+        out["heads"] += 1
+        o, t = _head_words(text), _head_words(reading)
+        if not t or o == t or not all(good(w) for w in t) or abs(len(o) - len(t)) > 2 or _sim(text, reading) < 0.5:
+            continue
+        if any(_outvoted(w, vocab, pages) for w in set(t) - set(o)):
+            continue                    # a look-alike of a head word more pages have: likelier a misreading
+        if all(good(w) for w in o):
+            if len(o) != len(t) or not all(
+                    a == b or (b in ocr_pages and len(sec_pages.get(b, ())) >= HEAD_PAGES
+                               and lex.get(b, 0) > lex.get(a, 0)) for a, b in zip(o, t)):
+                continue
+        found.append({"key": key, "seg": seg, "ocr": text, "new": reading})
+        if write:
+            try:
+                jobs.set_spot_text(book, key, seg, reading, "auto: second reader",
+                                   extra={"rule": "heads", "readings": [["heocr", reading]]})
+            except (KeyError, OSError, ValueError):
+                found.pop()
+                continue
+        out["changed"] += 1
+    if write and out["changed"]:
+        print(f"running heads: {out['changed']} of {out['heads']} mended from the second reader", flush=True)
+    if not write:
         out["found"] = found
     return out

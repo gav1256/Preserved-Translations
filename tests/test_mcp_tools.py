@@ -49,7 +49,8 @@ def test_tool_list_local_and_remote(tmp_path):
     local, remote = tool_names(mcp_server.build(lib)), tool_names(mcp_server.build(lib, remote=True))
     new = {"names_and_terms", "set_names_and_terms", "word_list", "set_word", "paragraphs_to_look_at",
            "paragraph_is_fine", "translate_page_again", "unclear_spots", "set_spot_text", "set_book",
-           "make_outputs", "backup_book", "words_to_look_at", "change_word", "readers_record", "check_settled_word"}
+           "make_outputs", "backup_book", "words_to_look_at", "change_word", "readers_record", "check_settled_word",
+           "update_book"}
     assert new <= local and new <= remote
     # a remote caller gets no tool that reads a path on this computer
     assert local - remote == {"import_book", "replace_page", "add_pages", "restore_backup"}
@@ -209,4 +210,21 @@ def test_readers_record_and_check_settled_word(tmp_path, package, monkeypatch):
                 **{k: s[k] for k in ("page_key", "spot", "line", "word")}).startswith("Saved")
     assert "prlests" in _seg(b, "s6")["text"]
     assert gold.scores(b.work)["rules"] == {"changed": {"n": 1, "right": 1}, "same-known": {"n": 1, "right": 0}}
+    assert json.loads(call("readers_record", book_id=b.id))["to_check"] == 0
+
+
+def test_settled_spots_through_the_chat_tools(chat):
+    from preserved_translations import gold
+    call, b, _ = chat
+    lp = b.work / "layout" / "page_001.json"
+    lay = json.loads(lp.read_text(encoding="utf-8"))
+    lay["segments"][0].update(bbox=[100, 20, 600, 60], role="head", text="פניני שטחה")
+    lp.write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    jobs.set_spot_text(b, "page_001", "s1", "פניני שמחה", "auto: second reader", extra={"rule": "heads"})
+    got = json.loads(call("readers_record", book_id=b.id))
+    assert got["to_check"] == 1
+    assert got["sample"] == [{"page_key": "page_001", "spot": "s1", "line": -1, "word": -1,
+                              "settled_as": "פניני שמחה", "ocr_read": "פניני שטחה", "in_line": "פניני שמחה"}]
+    assert call("check_settled_word", book_id=b.id, page_key="page_001", spot="s1", line=-1, word=-1) == "Noted as right."
+    assert gold.scores(b.work)["rules"] == {"heads": {"n": 1, "right": 1}}
     assert json.loads(call("readers_record", book_id=b.id))["to_check"] == 0

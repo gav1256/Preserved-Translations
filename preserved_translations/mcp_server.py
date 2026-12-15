@@ -306,16 +306,18 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         """How often each reader was right in this book, by the person's own
         answers for unclear words and spots, and what that changed in what is
         settled without asking ("lines": sentences to show the person). Also
-        "to_check": how many words were settled without asking and not
-        checked yet, with a sample of up to 10 (page key, spot, line, word,
-        the word as settled, what OCR read, the line around it). Ask the
-        person about each and call check_settled_word."""
+        "to_check": how many words and spots (headings) were settled without
+        asking and not checked yet, with a sample of up to 10 (page key,
+        spot, line and word (-1 for a whole spot), the text as settled, what
+        OCR read, the line around it). Ask the person about each and call
+        check_settled_word."""
         from . import gold
         b = lib.get(book_id)
         rep = gold.report(b)
-        left = gold.settled_words(b)
-        smp = [{"page_key": e["where"]["key"], "spot": e["seg"], "line": e["line"], "word": e["word"],
-                "settled_as": e["ocr"], "ocr_read": e["was"], "in_line": jobs.word_context(b, e)}
+        left = gold.settled(b)
+        smp = [{"page_key": e["where"]["key"], "spot": e["seg"], "line": e.get("line", -1), "word": e.get("word", -1),
+                "settled_as": e["ocr"], "ocr_read": e["was"],
+                "in_line": jobs.word_context(b, e) if e["action"] == "settled" else e["ocr"]}
                for e in gold.sample(b, 10)]
         return json.dumps({"lines": rep["lines"] or ["No record yet. It starts with the person's first answers."],
                            "changed": rep["policy"], "to_check": len(left), "sample": smp},
@@ -323,19 +325,20 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
 
     @server.tool()
     def check_settled_word(book_id: str, page_key: str, spot: str, line: int, word: int, text: str = "") -> str:
-        """The person looked at a word that was settled without asking (from
-        readers_record "sample"): text empty = it is right; otherwise the word
-        as the person says it is printed (never your own guess). It counts in
-        the record of the rule that settled it."""
+        """The person looked at a word or spot that was settled without
+        asking (from readers_record "sample"; a whole spot has line and word
+        -1): text empty = it is right; otherwise what the person says is
+        printed (never your own guess). It counts in the record of the rule
+        that settled it."""
         from . import gold
         b = lib.get(book_id)
-        e = next((e for e in gold.settled_words(b) if e["where"]["key"] == page_key and e["seg"] == spot
-                  and e["line"] == line and e["word"] == word), None)
+        e = next((e for e in gold.settled(b) if e["where"]["key"] == page_key and e["seg"] == spot
+                  and e.get("line", -1) == line and e.get("word", -1) == word), None)
         if e is None:
-            return "No such settled word: see readers_record."
+            return "No such settled word or spot: see readers_record."
         text = " ".join(text.split())
-        if len(text) > 60:
-            return "Not saved: give the one word printed there."
+        if len(text) > (60 if e["action"] == "settled" else 400):
+            return "Not saved: give only what is printed there."
         if not quiet(gold.check_settled, b, e, text or None):
             return "Not saved: the page was read again since. See readers_record."
         return "Noted as right." if not text or text == e["ocr"] else "Saved. The page will be translated again."

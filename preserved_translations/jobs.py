@@ -581,10 +581,48 @@ def unclear_words(book: Book, report: dict | None = None, limit: int | None = WO
             continue
         if item_id(e) not in skip:
             out.append(e)
+    # words this book writes with a quote mark, standing without one (spots.quote_marks): cheap to settle
+    from . import spots
+    have = {(e["where"]["key"], e["seg"], e["line"], e["word"]) for e in out}
+    refs = None
+    for r in spots.quote_offers(book):
+        try:
+            key = r["where"]["key"]
+            if (key, r["seg"], int(r["line"]), int(r["word"])) in have:
+                continue
+            if refs is None:
+                refs = _page_refs(book, rep)
+            e = {"action": "word", "where": refs.get(key) or {"image": key, "key": key}, "seg": r["seg"],
+                 "line": int(r["line"]), "word": int(r["word"]), "ocr": r["ocr"], "crop": "", "bbox": r.get("bbox"),
+                 "line_bbox": r.get("line_bbox"), "conf": None, "offer": r["offer"]}
+            e["text"] = (f"Quote mark on {rescan.describe(e['where'])}? OCR read “{e['ocr']}”; this book "
+                         f"writes “{e['offer']}”.")
+        except (KeyError, TypeError, ValueError):
+            continue
+        if item_id(e) not in skip:
+            out.append(e)
     if limit is not None and len(out) > limit:
         keep = {id(e) for e in sorted(out, key=lambda e: e["conf"] if e["conf"] is not None else 100)[:limit]}
         out = [e for e in out if id(e) in keep]
     return out
+
+
+def _page_refs(book: Book, rep: dict) -> dict:
+    """{page key: how the report names the page ("image 3 (049.jpg), p. 49")}."""
+    refs = {}
+
+    def walk(x):
+        if isinstance(x, dict):
+            if "key" in x and "image" in x and x["key"] not in refs:
+                refs[x["key"]] = {k: v for k, v in x.items() if k != "slot"}
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+    walk({k: v for k, v in rep.items() if k != "unclear_words"})
+    walk([u.get("where") for u in rep.get("unclear_words") or [] if isinstance(u, dict)])
+    return refs
 
 
 def word_count(book: Book, report: dict | None = None) -> int:
@@ -686,6 +724,9 @@ def fix_word(book: Book, entry: dict, text: str, how: str = "typed", recheck: bo
     text = " ".join((text or "").split())
     if not text:
         return False
+    if entry.get("offer"):
+        from . import spots
+        spots.drop_offer(book, entry)       # settled either way (or gone): not offered again
     if _word_now(book, entry) != entry.get("ocr"):
         if recheck:
             check_pages(book, quiet=True)

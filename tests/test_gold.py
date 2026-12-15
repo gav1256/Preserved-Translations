@@ -234,14 +234,14 @@ def test_quote_marks_taken_book_wide(tmp_path, package, monkeypatch):
     assert [(e["ocr"], e["new"]) for e in dry["found"]] == [("השנה", "ה'שנה"), ('"אשר', "'אשר"), ("עי", "עי'")]
     assert _seg(b, "s1")["text"] == "זו השנה הראשונה"                              # nothing written yet
     r = spots.quote_marks(b)
-    assert r == {"changed": 3, "pages": 1, "lines": 4}
+    assert r == {"changed": 3, "listed": 0, "offered": 0, "pages": 1, "lines": 4}
     assert _seg(b, "s1")["text"] == "זו ה'שנה הראשונה" and _seg(b, "s2")["text"] == "ברכת 'אשר ברא"
     assert _seg(b, "s3")["text"] == "לא רק ל'ימי המשתה"                            # a mark is never taken away
     fx = _seg(b, "s4")["lines"][0]["word_fixes"][0]
     assert (fx["was"], fx["text"], fx["by"]) == ("עי", "עי'", "auto: second reader")
     assert {n["rule"] for n in gold.notes(b.work)} == {"quotes"}
     # a page is read once; the settled marks can be checked like any settled word
-    assert spots.quote_marks(b) == {"changed": 0, "pages": 0, "lines": 0}
+    assert spots.quote_marks(b) == {"changed": 0, "listed": 0, "offered": 0, "pages": 0, "lines": 0}
     assert len(gold.settled_words(b)) == 3
     # put back when the page is read again
     lay = json.loads((b.work / "layout" / "p001.json").read_text("utf-8"))
@@ -278,3 +278,223 @@ def test_quote_marks_report_pages_and_keep_what_is_done_when_stopped(tmp_path, p
     with pytest.raises(Stopped):
         spots.quote_marks(b, progress=stop)
     assert json.loads((b.work / "rescan" / "quotes.json").read_text("utf-8")) == {}
+
+
+# --- quote marks from the book's own spelling ------------------------------------------
+def test_mark_shape_and_the_books_marked_words(tmp_path):
+    S = spots.mark_shape
+    assert S('(רש"י,') == ("רשי", 'רש"י', "(", ",") and S("וכו.") == ("וכו", None, "", ".")
+    assert S("עמ׳") == ("עמ", "עמ'", "", "") and S('"אשר') is None and S("וְאָמַר") is None and S("abc") is None
+    assert S("ושמחה'") is None                       # five letters and a ' at the end: a quote that closes
+    lay = {"segments": [
+        {"id": "s1", "lines": [{"text": "ראה עמ' ג ועוד עמ' ד וגם עמ' ה שם"}, {"text": 'פירש רש"י כך וכן רש"י שם ועוד רש״י'}]},
+        # a quoted phrase closes on the next line: its ' is no geresh
+        {"id": "s2", "lines": [{"text": "אמרו 'ברה"}, {"text": "כחמה' ועוד 'ברה כחמה' וכן 'ברה כחמה' ושוב 'יפה כחמה'"}]},
+        {"id": "s3", "lines": [{"text": "פי' אחד ופי' שני פי' שלישי אבל פי הבאר פי האתון"}]},
+        {"id": "s4", "kind": "keep", "lines": [{"text": "תוס' תוס' תוס' תוס'"}]}]}
+    (tmp_path / "layout").mkdir()
+    (tmp_path / "layout" / "p001.json").write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    forms = spots.marked_forms(tmp_path)
+    # read with the mark three times and four times as often as without; a word of both kinds is left out
+    assert forms == {"וכו": "וכו'", "וגו": "וגו'", "עמ": "עמ'", "רשי": 'רש"י'}
+
+
+def test_list_candidates_fix_where_the_reader_saw_the_mark_else_offer():
+    forms = {"עמ": "עמ'", "רשי": 'רש"י', "ר": "ר'", "וכו": "וכו'"}
+    ws = [{"text": t, "x0": 10 * i, "x1": 10 * i + 8} for i, t in enumerate(
+        ["(עמ", "רשי,", "ר", "שמעון", "ר", "וכו.", "עמ'"])]
+    got = [{"s": "(עמ׳", "p": .4}, {"s": "רשי,", "p": .99}, {"s": "ר׳", "p": .3}, {"s": "שמעון", "p": .9},
+           {"s": "ר", "p": .9}, {"s": "וכי", "p": .9}, {"s": "עמ'", "p": .9}]
+    fixes, offers = spots.list_candidates(ws, got, forms)
+    # the reader read that mark, however unsure: fixed. It did not (or read other letters): offered,
+    # the signs round the word kept. One letter alone is never offered.
+    assert fixes == [(0, "(עמ'"), (2, "ר'")] and offers == [(1, 'רש"י,'), (5, "וכו'.")]
+    assert spots.list_candidates(ws, [], forms) == ([], [(0, "(עמ'"), (1, 'רש"י,'), (5, "וכו'.")])
+
+
+class _UnsureReader:
+    """Reads each line as it stands, a mark on some words, never sure of those."""
+    says: dict = {}
+    lines: dict = {}
+
+    def read_line(self, im, bbox):
+        return [{"s": self.says.get(t, t), "p": 0.5 if t in self.says else 0.99} for t in self.lines[tuple(bbox)]]
+
+
+def _book_with_marks(tmp_path, package, monkeypatch):
+    from sefer_ocr import second
+    b = _book_with_words(tmp_path, package, bad=())
+    lp = b.work / "layout" / "p001.json"
+    lay = json.loads(lp.read_text("utf-8"))
+    texts = ["ראה עמ' ג עמ' ד עמ' ה עמ' ו", "ושם עמ ז כתב", "ככתוב וגו בסוף", "דברי ר שמעון"]
+    _UnsureReader.lines, _UnsureReader.says = {}, {"עמ": "עמ'"}
+    for sg, text in zip(lay["segments"], texts):
+        ln = sg["lines"][0]
+        toks = text.split()
+        ln["text"] = sg["text"] = text
+        ln["words"] = [[t, 150 + 100 * i, 240 + 100 * i, 93] for i, t in enumerate(toks)]
+        _UnsureReader.lines[tuple(ln["bbox"])] = toks
+    lay["segments"] = lay["segments"][:4]
+    lp.write_text(json.dumps(lay, ensure_ascii=False), "utf-8")
+    (b.work / "translations" / "p001.json").unlink()
+    monkeypatch.setattr(jobs, "is_hebrew_letters", lambda book: True)
+    monkeypatch.setattr(second, "available", lambda: True)
+    monkeypatch.setattr(second, "Reader", lambda *a, **k: _UnsureReader())
+    return b
+
+
+def test_quote_marks_from_the_books_spelling(tmp_path, package, monkeypatch):
+    b = _book_with_marks(tmp_path, package, monkeypatch)
+    r = spots.quote_marks(b)
+    assert (r["changed"], r["listed"], r["offered"]) == (1, 1, 1)
+    # the book writes עמ' and the second reader read the mark, unsurely: taken, noted under its own rule
+    assert _seg(b, "s2")["text"] == "ושם עמ' ז כתב"
+    note = gold.notes(b.work)[-1]
+    assert (note["old"], note["new"], note["how"], note["rule"]) == ("עמ", "עמ'", "auto: second reader", "quotes-list")
+    assert [e["rule"] for e in gold.settled_words(b)] == ["quotes-list"]
+    # וגו is never a word without its mark and no reader read one: offered with the unclear words
+    assert _seg(b, "s3")["text"] == "ככתוב וגו בסוף"
+    offers = [e for e in jobs.unclear_words(b, limit=None) if e.get("offer")]
+    assert [(e["ocr"], e["offer"], e["seg"]) for e in offers] == [("וגו", "וגו'", "s3")]
+    assert "this book writes “וגו'”" in offers[0]["text"] and jobs.word_count(b) == 1
+    assert spots.word_suggestions(b, offers[0]) == [{"text": "וגו'", "by": "this book's spelling", "ocr": "וגו"}]
+    # the readers do not judge an offered word (the second reader would say "as OCR read it")
+    monkeypatch.setattr(spots._WordReaders, "read", lambda self, who, e: [(who, e["ocr"], True)])
+    assert spots.resolve_words(b, ["heocr"])["settled"] == 0 and jobs.word_count(b) == 1
+    # the person takes the suggestion: set, noted as theirs, and no longer offered
+    assert jobs.fix_word(b, offers[0], "וגו'", "typed")
+    assert _seg(b, "s3")["text"] == "ככתוב וגו' בסוף" and jobs.word_count(b) == 0
+    assert gold.notes(b.work)[-1]["how"] == "typed"
+    # the record can turn the rule off for this book
+    assert spots.quote_marks(b)["pages"] == 0
+
+
+def test_quote_list_rule_turned_off_by_the_record(tmp_path, package, monkeypatch):
+    b = _book_with_marks(tmp_path, package, monkeypatch)
+    monkeypatch.setattr(gold, "book_policy", lambda book: {"off": ["quotes-list"], "on": [], "trust": []})
+    r = spots.quote_marks(b)
+    assert (r["changed"], r["offered"]) == (0, 0) and _seg(b, "s2")["text"] == "ושם עמ ז כתב"
+
+
+# --- running heads: the second reader as another opinion; settled spots checked by sample ----
+def _book_with_heads(tmp_path, heads):
+    """heads: per page (OCR's head, the second reader's). The body is one line."""
+    lib = Library(tmp_path / "lib")
+    root = lib.root / "heads"
+    (root / "work" / "layout").mkdir(parents=True)
+    (root / "work" / "rescan").mkdir()
+    (root / "book.json").write_text(json.dumps({"title": "Heads", "language": "he"}), encoding="utf-8")
+    store = {}
+    for n, (ocr, read) in enumerate(heads, 1):
+        key = f"p{n:03d}"
+        lay = {"image": f"{key}.png", "segments": [
+            {"id": "s1", "kind": "text", "role": "head", "bbox": [100, 20, 600, 50], "text": ocr,
+             "lines": [{"bbox": [100, 20, 600, 50], "text": ocr}]},
+            {"id": "s2", "kind": "text", "role": "", "bbox": [100, 100, 900, 140], "text": "גוף הדף",
+             "lines": [{"bbox": [100, 100, 900, 140], "text": "גוף הדף"}]}], "paragraphs": []}
+        (root / "work" / "layout" / f"{key}.json").write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+        if read is not None:
+            store[key] = {"stamp": [], "r": [["s1", ocr, read]]}
+    (root / "work" / "rescan" / "heads.json").write_text(json.dumps(store, ensure_ascii=False), encoding="utf-8")
+    return lib.get("heads")
+
+
+def _head(b, key):
+    return json.loads((b.work / "layout" / f"{key}.json").read_text(encoding="utf-8"))["segments"][0]["text"]
+
+
+def test_running_heads_by_the_words_the_pages_share(tmp_path, monkeypatch):
+    from sefer_ocr import lexicon
+    monkeypatch.setattr(lexicon, "load", lambda: {"שער": 900, "שעד": 200, "שמחה": 800, "שטחה": 3, "התורה": 500})
+    good = ("פניני שמחה", "פניני שמחה")
+    b = _book_with_heads(tmp_path, [
+        good, good, good,
+        ("פניני שטחה", "פניני שמחה"),            # p004 OCR's word is on no other page: the second reader's is taken
+        ("פניני שפת חה", "פניני שמחה"),           # p005 the same, with a word split in two
+        ("פניני שמחה", "פניני שמהה"),             # p006 OCR was right; the reader's word is no head word
+        ("פניני שמה 1", "פניני שמהה"),            # p007 both wrong: left
+        ("שעד התורה", "שער התורה"), ("שעד התורה", "שער התורה"), ("שעד התורה", "שער התורה"),   # p008-10
+        ("שער התורה", "שער התורה"),               # p011 OCR too read שער here
+        ("שעד התורה", None),                      # p012 not read by the second reader: left
+        ("פרק שלישי בענין", "פרק רביעי בענין")])  # p013 a head of its own: nothing vouches for either
+    dry = spots.running_heads(b, write=False)
+    assert [(f["key"], f["new"]) for f in dry["found"]] == [
+        ("p004", "פניני שמחה"), ("p005", "פניני שמחה"), ("p008", "שער התורה"), ("p009", "שער התורה"),
+        ("p010", "שער התורה")]
+    assert _head(b, "p004") == "פניני שטחה"
+    r = spots.running_heads(b)
+    assert r == {"changed": 5, "heads": 12}
+    assert _head(b, "p004") == "פניני שמחה" and _head(b, "p008") == "שער התורה" and _head(b, "p012") == "שעד התורה"
+    assert _head(b, "p006") == "פניני שמחה" and _head(b, "p007") == "פניני שמה 1"
+    note = gold.notes(b.work)[0]
+    assert (note["how"], note["rule"], note["old"], note["new"]) == ("auto: second reader", "heads", "פניני שטחה",
+                                                                     "פניני שמחה")
+    assert spots.running_heads(b)["changed"] == 0           # a mended head is the book's text now
+    # a translated page is left alone
+    b2 = _book_with_heads(tmp_path / "two", [good, good, good, ("פניני שטחה", "פניני שמחה")])
+    (b2.work / "translations").mkdir()
+    (b2.work / "translations" / "p004.json").write_text("{}", encoding="utf-8")
+    assert spots.running_heads(b2)["changed"] == 0
+
+
+def test_a_misreading_the_ocr_repeats_does_not_outvote_the_head(tmp_path, monkeypatch):
+    from sefer_ocr import lexicon
+    monkeypatch.setattr(lexicon, "load", lambda: {})
+    # OCR read שמהה on four pages, so it "is" a head word; the true head has more pages and is one letter off
+    b = _book_with_heads(tmp_path, [("פניני שמחה", "פניני שמחה")] * 6 + [("פניני שמהה", "פניני שמהה")] * 4
+                         + [("פניני שמה 1", "פניני שמהה")])
+    assert spots.running_heads(b, write=False)["found"] == []
+
+
+def test_settled_spots_are_checked_by_sample_and_the_record_follows(tmp_path, monkeypatch):
+    from sefer_ocr import lexicon
+    monkeypatch.setattr(lexicon, "load", lambda: {"שמחה": 800, "שטחה": 3})
+    good = ("פניני שמחה", "פניני שמחה")
+    b = _book_with_heads(tmp_path, [good, good, good] + [("פניני שטחה", "פניני שמחה")] * 3)
+    assert spots.running_heads(b)["changed"] == 3
+    rows = gold.settled_spots(b)
+    assert [(e["where"]["key"], e["ocr"], e["was"], e["rule"]) for e in rows] == [
+        (k, "פניני שמחה", "פניני שטחה", "heads") for k in ("p004", "p005", "p006")]
+    assert gold.settled(b) == rows and {e["action"] for e in gold.sample(b, 10)} == {"settled-spot"}
+    # right: noted as checked, the page keeps its translation
+    (b.work / "translations").mkdir()
+    (b.work / "translations" / "p004.json").write_text('{"s1": "Pearls"}', encoding="utf-8")
+    assert gold.check_settled(b, rows[0])
+    assert (b.work / "translations" / "p004.json").exists() and gold.notes(b.work)[-1]["how"] == "checked"
+    assert gold.scores(b.work)["rules"] == {"heads": {"n": 1, "right": 1}} and len(gold.settled_spots(b)) == 2
+    # typed twice: the rule was wrong here, and is no longer used in this book
+    for e in rows[1:]:
+        assert gold.check_settled(b, e, "פנינים שמחה")
+    assert _head(b, "p005") == "פנינים שמחה" and gold.settled_spots(b) == []
+    assert gold.scores(b.work)["rules"] == {"heads": {"n": 3, "right": 1}}
+    assert gold.book_policy(b)["off"] == ["heads"]
+    assert any(ln.startswith("No longer settled without asking: a running head") for ln in gold.report(b)["lines"])
+    store = json.loads(spots.heads_path(b.work).read_text(encoding="utf-8"))
+    store["p007"] = {"stamp": [], "r": [["s1", "פניני שטחה", "פניני שמחה"]]}
+    lay = json.loads((b.work / "layout" / "p006.json").read_text(encoding="utf-8"))
+    lay["segments"][0].update(text="פניני שטחה")
+    lay["segments"][0].pop("fixed_by", None)
+    (b.work / "layout" / "p007.json").write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    spots.heads_path(b.work).write_text(json.dumps(store, ensure_ascii=False), encoding="utf-8")
+    assert spots.running_heads(b) == {"changed": 0, "heads": 0}
+
+
+def test_unclear_spots_only_suggested_once_the_record_turned_them_off(tmp_path, package, monkeypatch):
+    from .test_rescan import _book_with_spot
+    b = _book_with_spot(tmp_path, package)
+    jobs.check_pages(b, quiet=True)
+    from sefer_ocr import lexicon
+    monkeypatch.setattr(lexicon, "load", lambda: {w: 9 for w in "The priests entered from".split()})
+    monkeypatch.setattr(jobs, "languages", lambda book: ("Hebrew", "English"))
+    monkeypatch.setattr(spots, "read_engine", lambda crop, heb: ["The priests entered from", "The priests entered from"])
+    monkeypatch.setattr(gold, "book_policy", lambda book: {"off": ["spots"], "on": [], "trust": []})
+    r = spots.resolve_spots(b, ["engine"])
+    assert r["settled"] == 0 and r["left"] == 1
+    e = next(e for e in jobs.rescan_report(b)["rescan"] if e["action"] == "unclear")
+    assert spots.suggestions_for(b, e)[0]["text"] == "The priests entered from"
+    monkeypatch.undo()
+    monkeypatch.setattr(lexicon, "load", lambda: {w: 9 for w in "The priests entered from".split()})
+    monkeypatch.setattr(jobs, "languages", lambda book: ("Hebrew", "English"))
+    monkeypatch.setattr(spots, "read_engine", lambda crop, heb: ["The priests entered from", "The priests entered from"])
+    assert spots.resolve_spots(b, ["engine"])["settled"] == 1
+    assert gold.notes(b.work)[-1]["rule"] == "spots" and [e["rule"] for e in gold.settled_spots(b)] == ["spots"]

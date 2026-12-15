@@ -1231,7 +1231,7 @@ class Main(BookMenu, QMainWindow):
             cells = (icons.get(e["action"], "•"),) + jobs.row_cells(e)
             if e["action"] in ("unclear", "word"):
                 sg = spots.suggestions_for(b, e) if e["action"] == "unclear" else spots.word_suggestions(b, e)
-                if sg:
+                if sg and not e.get("offer"):      # an offered quote mark says its suggestion itself
                     cells = cells[:3] + (cells[3] + f". Other readers suggest: “{sg[0]['text'][:50]}”"
                                          + (f" (+{len(sg) - 1} more)" if len(sg) > 1 else ""),)
             for c, t in enumerate(cells):

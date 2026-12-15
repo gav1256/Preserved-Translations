@@ -50,6 +50,9 @@ RULES = {  # each rule of spots.judge_word, as the person reads it
     "changed-sure": "another word the second reader is sure of",
     "same-unsure": "a word one reader read the same, though not surely",
     "quotes": "quote marks all through the book",
+    "quotes-list": "a quote mark on a word this book writes with one",
+    "spots": "an unclear spot the readers agreed on",
+    "heads": "a running head, by the words the book's heads share",
 }
 
 
@@ -173,7 +176,7 @@ def entries(work: Path) -> list[dict]:
                  "readings": list((auto or person).get("readings") or first.get("readings") or []), "auto": None}
             if auto is not None:
                 e["auto"] = {"text": auto.get("new", ""), "by": str(auto.get("how", ""))[6:],
-                             "rule": auto.get("rule", "")}
+                             "rule": auto.get("rule", "") or ("spots" if kind == "spot" else "")}
             out.append(e)
     return out
 
@@ -189,7 +192,7 @@ def scores(work: Path, lex: dict | None = None, seen: dict | None = None, gold: 
         "readers": {reader: {"n", "right"}}   words: the reader's word has the letters of the person's;
         "spot_readers": {reader: {"n", "right"}}   spots: every word of it has;
         "ocr": {"n", "right"}   how often OCR's own doubted word was right;
-        "rules": {rule: {"n", "right"}}   words settled without asking that the person then checked;
+        "rules": {rule: {"n", "right"}}   words and spots settled without asking that the person then checked;
         "would": {rule: {"n", "right"}}}  rules not in use, on the words the person answered."""
     from . import spots as S
     gold = entries(work) if gold is None else gold
@@ -205,6 +208,8 @@ def scores(work: Path, lex: dict | None = None, seen: dict | None = None, gold: 
                 if len(r) >= 2 and r[0] not in done:
                     done.add(r[0])                      # a reader's first reading
                     _tally(out["spot_readers"], r[0], [_letters(t) for t in str(r[1]).split() if _letters(t)] == want)
+            if e["auto"]:       # a spot settled without asking that the person then checked
+                _tally(out["rules"], e["auto"]["rule"], _norm(e["auto"]["text"]) == _norm(truth))
             continue
         out["words"] += 1
         _tally(out, "ocr", _letters(e["ocr"]) == _letters(truth))
@@ -346,12 +351,47 @@ def settled_words(book) -> list[dict]:
     return out
 
 
+def settled_spots(book) -> list[dict]:
+    """The spots (whole boxes: an unclear spot, a running head) a reader
+    settled without asking that the person has not looked at since, where
+    the text still stands: rows {"action": "settled-spot", "where", "seg",
+    "ocr": the text as it stands, "was": what OCR read, "rule", "by", "bbox"}."""
+    last: dict[tuple, dict] = {}
+    for h in notes(book.work):
+        if "kind" not in h and h.get("bbox"):
+            last[(h["key"], tuple(h["bbox"]))] = h
+    out, lays = [], {}
+    for (key, bbox), h in last.items():
+        if not str(h.get("how") or "").startswith("auto"):
+            continue
+        if key not in lays:
+            try:
+                lays[key] = json.loads((book.work / "layout" / f"{key}.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                lays[key] = None
+        lay = lays[key]
+        sg = next((x for x in (lay or {}).get("segments", []) if x.get("id") and x.get("bbox")
+                   and (list(x["bbox"]) == list(bbox) or _iou(x["bbox"], bbox) >= 0.8)), None)
+        if sg is None or _norm(sg.get("text")) != _norm(h.get("new")):
+            continue
+        out.append({"action": "settled-spot", "where": {"key": key, "image": lay.get("image", key)}, "seg": sg["id"],
+                    "ocr": sg.get("text", ""), "was": h.get("old", ""), "rule": h.get("rule") or "spots",
+                    "by": str(h.get("how", ""))[6:], "bbox": list(sg["bbox"]),
+                    "text": f"Settled without asking on {key}: “{sg.get('text', '')}”"})
+    return out
+
+
+def settled(book) -> list[dict]:
+    """Everything settled without asking and not checked yet: words, then spots."""
+    return settled_words(book) + settled_spots(book)
+
+
 def sample(book, n: int = 10) -> list[dict]:
-    """N of the settled words for the person to check, taken in turn from
-    each rule (the rules with the fewest checked words first, so that every
-    rule gets a record), the same ones each time until they are checked."""
+    """N of the settled words and spots for the person to check, taken in
+    turn from each rule (the rules with the fewest checked first, so that
+    every rule gets a record), the same ones each time until they are checked."""
     import random
-    rows = settled_words(book)
+    rows = settled(book)
     checked = scores(book.work, gold=[e for e in entries(book.work) if e["auto"]])["rules"]
     by_rule: dict[str, list[dict]] = {}
     for r in rows:
@@ -368,10 +408,37 @@ def sample(book, n: int = 10) -> list[dict]:
     return out
 
 
+def spot_picture(book, entry: dict, pad: float = 0.6):
+    """The settled spot cut from the page with some room round it (a PIL
+    image), or None when the page's picture cannot be had."""
+    from PIL import Image
+    try:
+        lay = json.loads((book.work / "layout" / f"{entry['where']['key']}.json").read_text(encoding="utf-8"))
+        with Image.open(book.work / "pages" / lay.get("image", "")) as im:
+            x0, y0, x1, y1 = entry["bbox"]
+            m = int(pad * max(8, y1 - y0))
+            return im.convert("RGB").crop((max(0, x0 - m), max(0, y0 - m), min(im.width, x1 + m),
+                                           min(im.height, y1 + m)))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def check_settled(book, entry: dict, text: str | None = None) -> bool:
-    """The person looked at a settled word: it is right (text None or the
-    word as it stands), or they typed what is printed. Either way it is
-    noted, and counts in the record of the rule that settled it."""
+    """The person looked at a settled word or spot: it is right (text None
+    or the text as it stands), or they typed what is printed. Either way
+    it is noted, and counts in the record of the rule that settled it."""
     from . import jobs
     text = " ".join((text or "").split()) or entry["ocr"]
-    return jobs.fix_word(book, entry, text, "checked" if text == entry["ocr"] else "typed", recheck=False)
+    if entry.get("action") != "settled-spot":
+        return jobs.fix_word(book, entry, text, "checked" if text == entry["ocr"] else "typed", recheck=False)
+    key, right = entry["where"]["key"], _norm(text) == _norm(entry["ocr"])
+    # a spot that is right as it stands changes no text: the page keeps its translation
+    keep = [(f, f.read_bytes()) for f in (book.work / "translations" / f"{key}.json", book.work / "out" / f"{key}.jpg")
+            if right and f.exists()]
+    try:
+        jobs.set_spot_text(book, key, entry["seg"], entry["ocr"] if right else text, "checked" if right else "typed")
+    except (KeyError, OSError, ValueError, StopIteration):
+        return False
+    for f, data in keep:
+        f.write_bytes(data)
+    return True
