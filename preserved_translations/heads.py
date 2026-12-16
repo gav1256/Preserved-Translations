@@ -1644,7 +1644,7 @@ def said_undo(r: dict) -> str:
         return r["error"]
     n, p = r.get("back", 0), len(r.get("pages") or [])
     if not n and r.get("exact"):
-        return (f"Undone: the answer is taken back" + (f"; {p} page{'' if p == 1 else 's'} as before it" if p else "")
+        return ("Undone: the answer is taken back" + (f"; {p} page{'' if p == 1 else 's'} as before it" if p else "")
                 + ". The question is asked again.")
     return (f"Undone: {n} box{'' if n == 1 else 'es'} put back in the running heads as they were read"
             + (f"; {p} page{'' if p == 1 else 's'} as before the answer" if r.get("exact") else
