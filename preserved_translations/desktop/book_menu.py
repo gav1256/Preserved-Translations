@@ -374,13 +374,17 @@ class ReadersDialog(QDialog):
         from .. import heads
         from .ask_dialogs import DroppedHeadsDialog
         dlg = DroppedHeadsDialog(self.book, heads.dropped_boxes(self.book), self)
+        parent = self.parent()
+        say = parent.say if parent is not None and hasattr(parent, "say") else (lambda text: None)
         if dlg.exec() == QDialog.Accepted and dlg.picked:
             r = heads.bring_back(self.book, dlg.picked)
             self.brought = r
-            parent = self.parent()
-            if parent is not None and hasattr(parent, "say"):
-                parent.say(f"{r['back']} box{'' if r['back'] == 1 else 'es'} put back in the running heads of "
-                           f"{len(r['pages'])} page{'' if len(r['pages']) == 1 else 's'}.")
+            say(f"{r['back']} box{'' if r['back'] == 1 else 'es'} put back in the running heads of "
+                f"{len(r['pages'])} page{'' if len(r['pages']) == 1 else 's'}.")
+        if dlg.result() == QDialog.Accepted and getattr(dlg, "never", None):
+            new = heads.never_drop(self.book, dlg.never)
+            if new:
+                say("Not dropped on the pages read from now on: " + ", ".join(f"“{x}”\u200e" for x in new) + ".")
         self.fill()
 
     def offer_again(self):

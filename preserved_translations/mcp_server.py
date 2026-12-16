@@ -625,14 +625,21 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         return json.dumps(got, ensure_ascii=False, indent=1) if got else "No running head is read two ways."
 
     @server.tool()
-    def dropped_head_boxes(book_id: str, bring_back: list[str] | None = None) -> str:
+    def dropped_head_boxes(book_id: str, bring_back: list[str] | None = None,
+                           never_drop: list[str] | None = None) -> str:
         """Head boxes of one sign dropped by an answer to "boxes_of_one_sign"
         (each: "place" = page key and box id, "read" = the sign). If the
         person says one held a letter, number or sign of the page, call
         again with bring_back = its places: the box is put back as read and
-        is not dropped again."""
+        is not dropped again. never_drop = signs the person wants kept on
+        the pages read later."""
         from . import heads
         b = lib.get(book_id)
+        if never_drop:
+            new = heads.never_drop(b, [str(x).strip() for x in never_drop])
+            if not bring_back:
+                return ("Not dropped on the pages read from now on: " + ", ".join(new) + ".") if new else \
+                    "Those signs were not dropped already."
         if bring_back:
             want = [tuple(str(x).split(":", 1)) for x in bring_back if ":" in str(x)]
             have = {(e["key"], e["id"]) for e in heads.dropped_boxes(b)}

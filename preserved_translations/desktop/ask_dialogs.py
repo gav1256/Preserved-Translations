@@ -381,6 +381,23 @@ class DroppedHeadsDialog(QDialog):
                        "belongs to the page: it is put back as it was read, and is not dropped again.")
         intro.setWordWrap(True)
         v.addWidget(intro)
+        # a sign as such: not dropped on the pages read later, whichever of its boxes come back here
+        self.never: list[str] = []
+        self.sign_ticks: dict[str, QCheckBox] = {}
+        counts: dict[str, int] = {}
+        for e in boxes:
+            counts[e["sign"]] = counts.get(e["sign"], 0) + 1
+        srow = QHBoxLayout()
+        srow.addWidget(QLabel("Never drop this sign on pages read later:"))
+        for sign, n in sorted(counts.items(), key=lambda kv: -kv[1]):
+            t = QCheckBox(f"“{sign}”\u200e ({n})")
+            t.setToolTip("Boxes of this sign stay in the running heads of the pages read from now on. "
+                         "The boxes dropped already stay dropped unless you tick them below.")
+            t.toggled.connect(self._count)
+            self.sign_ticks[sign] = t
+            srow.addWidget(t)
+        srow.addStretch(1)
+        v.addLayout(srow)
         inner = QWidget()
         g = QGridLayout(inner)
         self.ticks: dict[int, QCheckBox] = {}
@@ -428,10 +445,13 @@ class DroppedHeadsDialog(QDialog):
 
     def _count(self, *_):
         n = sum(t.isChecked() for t in self.ticks.values())
-        self.b_back.setText("Bring back the ticked box" if n == 1 else f"Bring back the {n} ticked boxes")
-        self.b_back.setEnabled(bool(n))
+        k = sum(t.isChecked() for t in getattr(self, "sign_ticks", {}).values())
+        self.b_back.setText(("Bring back the ticked box" if n == 1 else f"Bring back the {n} ticked boxes") if n or not k
+                            else "Never drop the ticked sign" + ("s" if k > 1 else ""))
+        self.b_back.setEnabled(bool(n or k))
 
     def back(self):
         self.picked = [i for i, t in self.ticks.items() if t.isChecked()]
-        if self.picked:
+        self.never = [s for s, t in self.sign_ticks.items() if t.isChecked()]
+        if self.picked or self.never:
             self.accept()
