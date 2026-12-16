@@ -36,6 +36,10 @@ cut from its page and asks which is printed, and answer() mends every page.
   or one box with a part of it where the whole head stands on the pages
   around ("שמחה" alone). One question per head ("kind": "whole"): the boxes
   are joined into one with the whole head, or the part gets the whole text.
+  A box of one sign that spans much of the place where the head stands on
+  the pages around, on a page without that head (round 15: "שׁ" under
+  "פניני שמחה"), is the head misread: asked about here ("how": "sign"),
+  not offered for dropping with the boxes of one sign.
 
 * Boxes of one sign (find_signs, round 12): a head box that reads "-", "₪"
   or one letter on a page that has a whole head is an ornament or a speck
@@ -85,6 +89,8 @@ SPLIT_LONG = 8        # ... one letter in a shorter head
 PART_MIN = 3          # one box with a part of the head: at least this many letters of it
 SIGN_LEN = 3          # a box of one sign: at most this many signs, one letter or digit among them at most
 SIGN_PICS = 3         # places of one sign shown in the window
+SIGN_WIDE = 0.3       # a box of one sign as wide as this share of a head that stands there nearby is that head misread ...
+SIGN_IN = 0.02        # ... when it lies within the head's span (this share of the page's width either side)
 DOUBLE_RULE = "head-double"
 KNOWN_RULE = "head-known"
 KNOWN_HOW = "auto: known head"
@@ -350,7 +356,8 @@ def find_whole(work: Path, scan: list | None = None, doubt: set | None = None) -
 
     Returns [{"kind": "whole", "id", "head": the whole head as most pages
     write it, "pages": n, "forms": [{"id", "read": the pieces as read
-    (" | " between boxes), "how": "split" or "part", "places": [[page key,
+    (" | " between boxes), "how": "split", "part" or "sign" (_wide_sign:
+    a box of one sign that spans the head's place), "places": [[page key,
     [box ids in reading order], the box round them all], ...]}]}], the
     head with most pieces first; a form's places in page order."""
     scan = scan if scan is not None else _scan(work)
@@ -359,6 +366,7 @@ def find_whole(work: Path, scan: list | None = None, doubt: set | None = None) -
     one = Counter()                              # what one box reads (its words) -> pages
     raw: dict[tuple, Counter] = {}
     where: dict[tuple, list] = {}                # whole head -> [(page index, x0, x1 as shares of the width)]
+    tall: dict[tuple, dict] = {}                 # whole head -> {page index: (y0, y1 as shares of the width)}
     for key, w, rtl, sg in scan:
         if not sg.get("bbox"):
             continue
@@ -372,6 +380,7 @@ def find_whole(work: Path, scan: list | None = None, doubt: set | None = None) -
             raw.setdefault(ws, Counter())[_norm(sg["text"])] += 1
             if width[key]:
                 where.setdefault(ws, []).append((order[key], sg["bbox"][0] / width[key], sg["bbox"][2] / width[key]))
+                tall.setdefault(ws, {})[order[key]] = (sg["bbox"][1] / width[key], sg["bbox"][3] / width[key])
     least = max(HEAD_PAGES, -(-len(by_page) * HEAD_SHARE // 1))
     wholes = [t for t, n in one.most_common() if n >= least and len(t) >= 2 and not set(t) & (doubt or set())]
     letters = {t: "".join(t) for t in wholes}
@@ -382,11 +391,14 @@ def find_whole(work: Path, scan: list | None = None, doubt: set | None = None) -
 
     apart = kept_apart(work)
 
+    taken: set = set()
+
     def put(t, read, how, key, sgs):
         bb = [min(s["bbox"][0] for s in sgs), min(s["bbox"][1] for s in sgs),
               max(s["bbox"][2] for s in sgs), max(s["bbox"][3] for s in sgs)]
         if len(sgs) > 1 and _is_apart(apart, key, bb):
             return                               # the person split these pieces back (unjoin)
+        taken.update((key, s["id"]) for s in sgs)
         found.setdefault(t, {}).setdefault((read, how), []).append([key, [s["id"] for s in sgs], bb])
     for key, sgs in by_page.items():
         i = order[key]
@@ -432,6 +444,10 @@ def find_whole(work: Path, scan: list | None = None, doubt: set | None = None) -
                                 best = (abs(j - i), t)
                 if best:
                     put(best[1], _norm(sg["text"]), "part", key, [sg])
+        for sg in sgs:
+            t = None if (key, sg["id"]) in taken else _wide_sign(sg, key, i, sgs, width, wholes, letters, where, tall)
+            if t:
+                put(t, _norm(sg["text"]), "sign", key, [sg])
     out = []
     for t, forms in found.items():
         head = raw[t].most_common(1)[0][0]
@@ -440,6 +456,39 @@ def find_whole(work: Path, scan: list | None = None, doubt: set | None = None) -
         out.append({"kind": "whole", "id": whole_id(head), "head": head,
                     "pages": len({pl[0] for f in fs for pl in f["places"]}), "forms": fs})
     return sorted(out, key=lambda w: (-w["pages"], w["head"]))
+
+
+def _wide_sign(sg: dict, key: str, i: int, sgs: list, width: dict, wholes: list, letters: dict,
+               where: dict, tall: dict) -> tuple | None:
+    """A box of one sign (_sign) that is a whole head misread (round 15:
+    "שׁ" for "פניני שמחה"): on a page within NEAR the head stands where the
+    box stands: the box lies within the head's span (SIGN_IN of the page's
+    width either side), is SIGN_WIDE of its width or more, and its middle
+    is on the head's line; and no box of this page reads that head (but
+    for a letter or two). Returns the head (its words), or None. Not a
+    dash (find_dashes joins those) and not a box the person typed."""
+    w = width.get(key)
+    if not w or not _sign(sg.get("text")) or _is_dash(sg.get("text")) or not _ours(sg):
+        return None
+    x0, y0, x1, y1 = (v / w for v in sg["bbox"])
+    mid = (y0 + y1) / 2
+    have = ["".join(_words(s["text"])) for s in sgs if s is not sg]
+    best = None
+    for t in wholes:
+        if any(_apart(h, letters[t], 2) <= 2 for h in have):
+            continue                              # the page has this head already
+        near = [(j, a, b) for j, a, b in where.get(t, ()) if j != i and abs(j - i) <= NEAR]
+        if not near:
+            continue
+        wide = sorted(b - a for _, a, b in near)[len(near) // 2]        # the head's width there (a box cut short is no measure)
+        for j, a, b in near:
+            if best and abs(j - i) >= best[0]:
+                continue
+            ta, tb = tall[t].get(j, (0.0, 0.0))
+            if (x0 >= a - SIGN_IN and x1 <= b + SIGN_IN and x1 - x0 >= SIGN_WIDE * wide
+                    and ta - (tb - ta) / 2 <= mid <= tb + (tb - ta) / 2):
+                best = (abs(j - i), t)
+    return best[1] if best else None
 
 
 # --- boxes of one sign, two heads in one box, known heads (round 12) -------------------
@@ -570,6 +619,7 @@ def into_heading(book, key: str, ids: list[str]) -> str:
     work = book.work
     if (work / "translations" / f"{key}.json").exists():
         return "kept"
+    _keep(key)
     lp = work / "layout" / f"{key}.json"
     lay = json.loads(lp.read_text(encoding="utf-8"))
     by = {sg.get("id"): sg for sg in lay["segments"]}
@@ -605,7 +655,7 @@ def into_heading(book, key: str, ids: list[str]) -> str:
 
 
 def find_signs(work: Path, scan: list | None = None, numbered: set | None = None,
-               doubt: set | None = None) -> dict | None:
+               doubt: set | None = None, skip: set | None = None) -> dict | None:
     """The head boxes of one sign, by the layouts alone: a box among the
     running heads that reads one sign or letter (_sign), on a page that
     has a whole head of the book in another box. Such a box is an
@@ -617,7 +667,9 @@ def find_signs(work: Path, scan: list | None = None, numbered: set | None = None
     Boxes the person typed are left. Returns one question for them all:
     {"kind": "signs", "id": "signs", "pages": n, "forms": [{"id", "read":
     the sign, "how": "sign", "places": [[page key, [box id], bbox], ...]}]}
-    (the sign in most places first), or None."""
+    (the sign in most places first), or None. SKIP: (page key, box id)
+    of boxes not to offer (a whole head misread as one sign, still asked
+    about as such: find_whole, "sign")."""
     if scan is None:
         numbered = set()
         scan = _scan(work, numbered)
@@ -629,7 +681,7 @@ def find_signs(work: Path, scan: list | None = None, numbered: set | None = None
             continue
         for sg in sgs:
             sign = _sign(sg["text"])
-            if (key, sg["id"]) in dashes:
+            if (key, sg["id"]) in dashes or (key, sg["id"]) in (skip or ()):
                 continue
             if not sign or not _ours(sg) or (_may_be_number(sign) and key not in (numbered or ())):
                 continue
@@ -874,7 +926,7 @@ def twins(book) -> list[dict]:
     info = book.info
     stamp = _stamp(book.work) + [sorted(done.items()), sorted((info.get("head_likes") or {}).items()),
                                  sorted(apart_words(book)), sorted(whole.items()), sorted(signs.items()),
-                                 sorted(double.items()), 12]
+                                 sorted(double.items()), 15]
     p = cache_path(book.work)
     try:
         kept = json.loads(p.read_text(encoding="utf-8"))
@@ -926,7 +978,8 @@ def row_text(t: dict) -> str:
         return (f"On {_n(t['pages'])} two running heads were read as one box "
                 f"(“{t['forms'][0]['read']}”{LRM}). Split it in two? One answer for all.")
     if t.get("kind") == "whole":
-        return (f"The running head “{t['head']}”{LRM} stands in pieces or cut short on {_n(t['pages'])}. "
+        sign = " (or misread as one sign)" if any(f.get("how") == "sign" for f in t["forms"]) else ""
+        return (f"The running head “{t['head']}”{LRM} stands in pieces or cut short{sign} on {_n(t['pages'])}. "
                 "Is it printed whole there? One answer mends them.")
     n = t["pages"]
     reads = ", ".join(f"“{w}”{LRM} on {_n(n[w])}" for w in t["words"])
@@ -1046,6 +1099,7 @@ def mend(book, key: str, seg: str, text: str, how: str, donors: dict[str, str] |
     "translated", else it stays as it was: "kept". KeyError: no such box."""
     from . import jobs
     work = book.work
+    _keep(key)
     tp, pp, jp = work / "translations" / f"{key}.json", work / "translations" / f"{key}.paras.json", \
         work / "out" / f"{key}.jpg"
     was = {f: f.read_bytes() for f in (tp, jp) if f.exists()}
@@ -1156,6 +1210,7 @@ def drop(book, key: str, segs: list[str]) -> str:
     import time
     from .files import read_json, write_json
     work = book.work
+    _keep(key)
     lp = work / "layout" / f"{key}.json"
     lay = json.loads(lp.read_text(encoding="utf-8"))
     out = [sg for sg in lay["segments"] if sg.get("id") in set(segs)]
@@ -1378,28 +1433,62 @@ def _stamp_of(f: Path):
         return None
 
 
+UNDO_KEEP = 5         # head answers that can be taken back, the last first
+HEAD_INFO = ("head_twins", "head_likes", "head_apart", "head_whole", "head_signs", "head_double")
+NOTES = ("rescan/history.jsonl", "rescan/head_dropped.jsonl")
+_ACTIVE: list = []    # the _Snap of the answer being applied now: every page it changes is kept first
+
+
+def _keep(key: str) -> None:
+    """Before a page's files change: keep them for the answer's undo (_Snap)."""
+    if _ACTIVE:
+        _ACTIVE[-1].page(key)
+
+
 class _Snap:
-    """The files of the pages an answer changes, kept as they were before
-    it (work/rescan/undo/, the last answer only), with the lengths of the
-    notes kept in the history and of the dropped boxes, the list of pages
-    to rescan and the answers given before. undo_drop puts them all back
-    when nothing has changed them since."""
+    """The files of the pages an answer on the running heads changes, kept
+    as they were before it (work/rescan/undo/<token>/, the last UNDO_KEEP
+    answers), with the lengths of the notes kept in the history and of the
+    dropped boxes, the list of pages to rescan, the pages seen and every
+    answer given before. undo_answer puts them all back when nothing has
+    changed them since. Used as `with _Snap(book, what) as snap:`: every
+    page that mend, join, split, drop and into_heading change meanwhile is
+    kept (_keep)."""
     NAMES = ("layout/{k}.json", "translations/{k}.json", "translations/{k}.paras.json", "out/{k}.jpg")
 
-    def __init__(self, book):
+    def __init__(self, book, what: str = ""):
         import shutil
+        import time
         import uuid
         self.book, self.work = book, Path(book.work)
-        self.d = _undo_dir(self.work)
-        shutil.rmtree(self.d, ignore_errors=True)
+        root = _undo_dir(self.work)
+        for old in ("manifest.json", "rescan.json", "files"):            # one answer kept as before round 15
+            x = root / old
+            shutil.rmtree(x, ignore_errors=True) if x.is_dir() else x.unlink(missing_ok=True)
+        self.token = f"{time.time_ns():x}{uuid.uuid4().hex[:6]}"         # in the order made
+        self.d = root / self.token
         (self.d / "files").mkdir(parents=True, exist_ok=True)
-        self.token = uuid.uuid4().hex[:12]
-        hp, dp, rp = self.work / "rescan" / "history.jsonl", dropped_path(self.work), self.work / "rescan.json"
-        self.m = {"token": self.token, "signs": book.info.get("head_signs"), "pages": {},
-                  "history": hp.stat().st_size if hp.exists() else 0,
-                  "dropped": dp.stat().st_size if dp.exists() else 0, "rescan": rp.exists()}
+        w, rp, sp = self.work, self.work / "rescan.json", seen_path(self.work)
+        self.m = {"token": self.token, "what": what, "when": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                  "info": {k: book.info.get(k) for k in HEAD_INFO}, "pages": {},
+                  "notes": {n: _stamp_of(w / n) for n in NOTES}, "rescan": rp.exists(),
+                  "seen": sp.exists()}
+        self.m["history"], self.m["dropped"] = ((self.m["notes"][n] or [0])[0] for n in NOTES)
         if rp.exists():
             shutil.copy2(rp, self.d / "rescan.json")
+        if sp.exists():
+            shutil.copy2(sp, self.d / "head_seen.json")
+
+    def __enter__(self):
+        _ACTIVE.append(self)
+        return self
+
+    def __exit__(self, *exc):
+        _ACTIVE.remove(self)
+        if exc[0] is not None:
+            import shutil
+            shutil.rmtree(self.d, ignore_errors=True)
+        return False
 
     def page(self, key: str) -> None:
         import shutil
@@ -1413,27 +1502,56 @@ class _Snap:
                 had.append(n)
         self.m["pages"][key] = had
 
-    def done(self) -> str:
+    def done(self, what: str | None = None) -> str:
         """Note how the answer left the files (an undo only when they are still so); returns the undo's token."""
+        import shutil
         w = self.work
+        if what is not None:
+            self.m["what"] = what
         self.m["after"] = {name.format(k=k): _stamp_of(w / name.format(k=k)) for k in self.m["pages"] for name in self.NAMES}
-        for name in ("rescan/history.jsonl", "rescan/head_dropped.jsonl", "rescan.json"):
+        for name in NOTES + ("rescan.json",):
             self.m["after"][name] = _stamp_of(w / name)
         (self.d / "manifest.json").write_text(json.dumps(self.m, ensure_ascii=False), encoding="utf-8")
+        for old in [x["token"] for x in undo_list(self.book)][UNDO_KEEP:]:
+            shutil.rmtree(_undo_dir(w) / old, ignore_errors=True)
         return self.token
 
 
+def undo_list(book) -> list[dict]:
+    """The head answers that can be taken back, the last first: [{"token",
+    "what": what the answer did, as said, "when", "pages": n}]."""
+    out = []
+    d = _undo_dir(book.work)
+    for x in sorted(d.iterdir(), reverse=True) if d.is_dir() else []:
+        try:
+            m = json.loads((x / "manifest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        out.append({"token": m.get("token"), "what": m.get("what") or "", "when": m.get("when") or "",
+                    "pages": len(m.get("pages") or {})})
+    return out
+
+
+def forget_undo(book) -> None:
+    import shutil
+    shutil.rmtree(_undo_dir(book.work), ignore_errors=True)
+
+
 def _undo_exact(book, token: str) -> dict | None:
-    """Put back the files kept before the answer of TOKEN (_Snap), when no
-    file has changed since the answer. Returns {"back", "pages"} or None."""
+    """Put back the files kept before the answer of TOKEN (_Snap), when it
+    is the last answer kept and no file has changed since. Returns
+    {"back", "pages", "exact", "what"} or None."""
     import shutil
     w = Path(book.work)
-    d = _undo_dir(w)
+    kept = undo_list(book)
+    if not kept or kept[0]["token"] != token:
+        return None
+    d = _undo_dir(w) / token
     try:
         m = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if m.get("token") != token or any(_stamp_of(w / n) != st for n, st in (m.get("after") or {}).items()):
+    if any(_stamp_of(w / n) != st for n, st in (m.get("after") or {}).items()):
         return None
     back = 0
     try:
@@ -1450,18 +1568,50 @@ def _undo_exact(book, token: str) -> dict | None:
                 shutil.copy2(d / "files" / f"{key}.{n}", f)
             else:
                 f.unlink(missing_ok=True)
-    for f, size in ((w / "rescan" / "history.jsonl", m["history"]), (dropped_path(w), m["dropped"])):
+    notes = m.get("notes") or {NOTES[0]: [m["history"], 0], NOTES[1]: [m["dropped"], 0]}
+    for name, st in notes.items():
+        f = w / name
+        if st is None:
+            f.unlink(missing_ok=True)                    # made by the answer
+            continue
+        size, when = st
         if f.exists():
             with f.open("r+b") as fh:
                 fh.truncate(size)
+            if when:
+                os.utime(f, ns=(when, when))             # as it was: an undo of the answer before is still exact
     if m.get("rescan"):
         shutil.copy2(d / "rescan.json", w / "rescan.json")
-    sig = m.get("signs")
-    info = {k: v for k, v in book.info.items() if k != "head_signs"}
+    if "seen" in m:
+        if m["seen"]:
+            shutil.copy2(d / "head_seen.json", seen_path(w))
+        else:
+            seen_path(w).unlink(missing_ok=True)
+    said = m.get("info") if isinstance(m.get("info"), dict) else {"head_signs": m.get("signs")}
+    info = {k: v for k, v in book.info.items() if k not in said}
     from .files import write_json
-    write_json(book.root / "book.json", {**info, **({"head_signs": sig} if isinstance(sig, dict) else {})})
+    write_json(book.root / "book.json", {**info, **{k: v for k, v in said.items() if v is not None}})
     shutil.rmtree(d, ignore_errors=True)
-    return {"back": back, "pages": sorted(m["pages"]), "exact": True}
+    return {"back": back, "pages": sorted(m["pages"]), "exact": True, "what": m.get("what") or ""}
+
+
+def undo_answer(book, token: str | None = None) -> dict:
+    """Take back the last answer on the running heads (TOKEN: that
+    answer's, or None for the last one kept): every page it changed, the
+    notes and the answers as they were, so the question is asked again.
+    Only while nothing has changed those files since; an answer that can
+    no longer be taken back is forgotten (and the ones before it).
+    Returns as _undo_exact, or {"error": why}."""
+    kept = undo_list(book)
+    if not kept:
+        return {"error": "No answer on the running heads is kept to take back."}
+    if token and kept[0]["token"] != token:
+        return {"error": "Only the last answer can be taken back; take back the ones after it first."}
+    got = _undo_exact(book, kept[0]["token"])
+    if got is None:
+        forget_undo(book)
+        return {"error": "The pages that answer changed have changed since; it can no longer be taken back."}
+    return got
 
 
 def undo_drop(book, undo: dict) -> dict:
@@ -1477,6 +1627,8 @@ def undo_drop(book, undo: dict) -> dict:
         got = _undo_exact(book, undo["token"])
         if got is not None:
             return got
+        import shutil
+        shutil.rmtree(_undo_dir(book.work) / str(undo["token"]), ignore_errors=True)
     places = [list(p) for p in undo.get("places") or []]
     r = bring_back(book, places, how=None) if places else {"back": 0, "pages": []}
     said = sign_answers(book)
@@ -1487,8 +1639,13 @@ def undo_drop(book, undo: dict) -> dict:
 
 
 def said_undo(r: dict) -> str:
-    """What undo_drop did, as a sentence for the window."""
+    """What undo_drop or undo_answer did, as a sentence for the window."""
+    if r.get("error"):
+        return r["error"]
     n, p = r.get("back", 0), len(r.get("pages") or [])
+    if not n and r.get("exact"):
+        return ("Undone: the answer is taken back" + (f"; {p} page{'' if p == 1 else 's'} as before it" if p else "")
+                + ". The question is asked again.")
     return (f"Undone: {n} box{'' if n == 1 else 'es'} put back in the running heads as they were read"
             + (f"; {p} page{'' if p == 1 else 's'} as before the answer" if r.get("exact") else
                f" on {p} page{'' if p == 1 else 's'}") + ". The question on them is asked again.")
@@ -1529,6 +1686,7 @@ def split(book, key: str, seg: str, parts: list[str], how: str, donors: dict[str
     from . import jobs
     from .files import read_json, write_json
     work = book.work
+    _keep(key)
     lp = work / "layout" / f"{key}.json"
     lay = json.loads(lp.read_text(encoding="utf-8"))
     at = next((i for i, sg in enumerate(lay["segments"]) if sg.get("id") == seg), None)
@@ -1618,6 +1776,7 @@ def join(book, key: str, segs: list[str], text: str, how: str, donors: dict[str,
     from . import jobs
     from .files import read_json, write_json
     work = book.work
+    _keep(key)
     lp = work / "layout" / f"{key}.json"
     lay = json.loads(lp.read_text(encoding="utf-8"))
     by = {sg.get("id"): sg for sg in lay["segments"]}
@@ -1903,14 +2062,15 @@ def answer_forms(book, q: dict, yes: list[str] | None = None, no: list[str] | No
     no = [i for i in (no or []) if i in ids]
     yes = [i for i in (ids if yes is None else yes) if i in ids and i not in no]
     name, kept = ("head_signs", sign_answers(book)) if kind == "signs" else ("head_double", double_answers(book))
-    snap = _Snap(book) if kind == "signs" else None
-    book.save_info(**{name: {**kept, **{i: True for i in yes}, **{i: False for i in no}}})
-    forms = [f for f in q["forms"] if f["id"] in yes]
-    r = _apply_signs(book, forms, snap) if kind == "signs" else _apply_double(book, forms)
-    note_seen(book)
-    r = _rest_after(book, r, snap)
-    if snap is not None:
-        r["undo"] = {"places": r.pop("dropped", []), "signs": yes + no, "token": snap.done()}     # undo_drop
+    with _Snap(book) as snap:
+        book.save_info(**{name: {**kept, **{i: True for i in yes}, **{i: False for i in no}}})
+        forms = [f for f in q["forms"] if f["id"] in yes]
+        r = _apply_signs(book, forms, snap) if kind == "signs" else _apply_double(book, forms)
+        note_seen(book)
+        r = _rest_after(book, r, snap)
+    r["undo"] = {"token": snap.done(_said_forms(q, r, yes))}            # undo_answer
+    if kind == "signs":
+        r["undo"].update(places=r.pop("dropped", []), signs=yes + no)    # undo_drop
     return r
 
 
@@ -1971,10 +2131,13 @@ def answer_whole(book, whole: dict, yes: list[str] | None = None, no: list[str] 
     ids = [f["id"] for f in whole["forms"]]
     no = [i for i in (no or []) if i in ids]
     yes = [i for i in (ids if yes is None else yes) if i in ids and i not in no]
-    book.save_info(head_whole={**whole_answers(book), **{i: True for i in yes}, **{i: False for i in no}})
-    r = _apply_whole(book, [f for f in whole["forms"] if f["id"] in yes], whole["head"])
-    note_seen(book)
-    return _rest_after(book, r)
+    with _Snap(book) as snap:
+        book.save_info(head_whole={**whole_answers(book), **{i: True for i in yes}, **{i: False for i in no}})
+        r = _apply_whole(book, [f for f in whole["forms"] if f["id"] in yes], whole["head"])
+        note_seen(book)
+        r = _rest_after(book, r)
+    r["undo"] = {"token": snap.done(_said_forms(whole, r, yes))}
+    return r
 
 
 def _apply(book, to: dict[str, str], shown: str) -> dict:
@@ -2025,14 +2188,16 @@ def answer(book, twin: dict, printed: str | None, like: list[str] | None = None,
         info["head_likes"] = {**(kept if isinstance(kept, dict) else {}), **{w: printed for w in like}}
     if apart:
         info["head_apart"] = sorted(apart_words(book) | set(apart))
-    if info:
-        book.save_info(**info)
-    note_seen(book)
-    to = {w: printed for w in [*twin["words"], *like] if w != printed} if printed else {}
-    if not to:
-        return _rest_after(book, {"mended": 0, "translated": 0, "kept": 0, "pages": []})
-    shown = next((s[0] for s in (twin.get("show") or {}).get(printed) or []), "")
-    return _rest_after(book, _apply(book, to, shown))
+    with _Snap(book) as snap:
+        if info:
+            book.save_info(**info)
+        note_seen(book)
+        to = {w: printed for w in [*twin["words"], *like] if w != printed} if printed else {}
+        shown = next((s[0] for s in (twin.get("show") or {}).get(printed) or []), "")
+        r = _rest_after(book, _apply(book, to, shown) if to else {"mended": 0, "translated": 0, "kept": 0, "pages": []})
+    r["undo"] = {"token": snap.done(_said(r, printed) if printed or len(twin["words"]) > 1 else
+                                    "Noted: they are other heads.")}
+    return r
 
 
 def settle_rest(book, snap: "_Snap | None" = None) -> dict:
@@ -2129,7 +2294,8 @@ def apply_answers(book) -> dict:
         r = apply_known(book, later)
         out["known"] = r["mended"] + r["translated"] + r["kept"]
         add(r)
-    yes = {i for i, v in whole_answers(book).items() if v}
+    said = whole_answers(book)
+    yes = {i for i, v in said.items() if v}
     for w in find_whole(book.work) if yes else []:
         add(_apply_whole(book, [f for f in w["forms"] if f["id"] in yes], w["head"]))
     yes = {i for i, v in double_answers(book).items() if v}
@@ -2137,7 +2303,10 @@ def apply_answers(book) -> dict:
     if w:
         add(_apply_double(book, [f for f in w["forms"] if f["id"] in yes]))
     yes = {i for i, v in sign_answers(book).items() if v}
-    w = find_signs(book.work) if yes else None
+    # a whole head misread as one sign that is not answered yet is asked about as a head, not dropped
+    skip = {(pl[0], x) for w in (find_whole(book.work) if yes else []) for f in w["forms"]
+            if f["how"] == "sign" and f["id"] not in said for pl in f["places"] for x in pl[1]}
+    w = find_signs(book.work, skip=skip) if yes else None
     if w:
         add(_apply_signs(book, [f for f in w["forms"] if f["id"] in yes]))
     if has_answers(book) and not twins(book):

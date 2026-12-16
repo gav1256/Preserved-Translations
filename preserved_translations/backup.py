@@ -233,7 +233,9 @@ def restore(lib: Library, zp: Path, on_existing: str = "ask") -> dict:
     puts the backup in its place (a small copy of the book as it was is kept
     first), "copy" adds the backup as another book. Returns {"book": Book,
     "replaced", "pictures", "files", "kept": the copy kept before replacing,
-    "notes": [sentences for the person]}."""
+    "notes": [sentences for the person], "photos_near": [a folder of photos
+    beside a backup without pictures (pictures.photos_near; also kept in
+    book.json as "photos_folder"), how many] or None}."""
     zp = Path(zp)
     if on_existing not in ("ask", "replace", "copy"):
         raise ValueError(on_existing)
@@ -248,7 +250,7 @@ def restore(lib: Library, zp: Path, on_existing: str = "ask") -> dict:
     staging = lib.root / f".restoring-{os.getpid()}-{int(time.time() * 1000)}"
     staging.mkdir()
     notes: list[str] = []
-    kept = None
+    kept = near = None
     try:
         m, staged = _checked(zp, staging)
         pictures = bool(m.get("pictures"))
@@ -310,10 +312,16 @@ def restore(lib: Library, zp: Path, on_existing: str = "ask") -> dict:
                 notes.append("This backup has no page pictures. The text and translations are here; "
                              "to show the pages again, Book → Find the page pictures… finds them in a folder "
                              "of the book's photos.")
+                from . import pictures as pics
+                near = pics.photos_near(zp.parent, lib.root) if pics.missing(book) else None
+                if near:
+                    book.save_info(photos_folder=str(near[0]))
+                    notes.append(f"{near[1]} photos sit beside the backup ({near[0]}): the search can look there.")
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     return {"book": book, "replaced": bool(there and on_existing == "replace"), "pictures": pictures,
-            "files": len(m["files"]), "kept": kept, "notes": notes}
+            "files": len(m["files"]), "kept": kept, "notes": notes,
+            "photos_near": [str(near[0]), near[1]] if near else None}
 
 
 _COPY = re.compile(r"-(\d{8}-\d{6})(?:-(\d+))?(-[a-z\-]+)?\.daflingo\.zip$")

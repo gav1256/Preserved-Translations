@@ -1836,7 +1836,8 @@ def row_cells(entry: dict) -> tuple[str, str, str]:
                     f"Two heads in one box (“{t['forms'][0]['read']}”\u200e): split it in two? One answer for all")
         if t.get("kind") == "whole":             # a head in pieces (heads.find_whole)
             return (f"{t['pages']} page{'' if t['pages'] == 1 else 's'}", "running head",
-                    f"In pieces or cut short: is “{t['head']}”\u200e printed whole there? One answer mends them")
+                    f"In pieces or cut short{' (or read as one sign)' if any(f.get('how') == 'sign' for f in t['forms']) else ''}: "
+                    f"is “{t['head']}”\u200e printed whole there? One answer mends them")
         like = t.get("like") or []
         reads = lambda ws: ", ".join(f"“{w}”\u200e ({t['pages'][w]})" for w in ws)  # noqa: E731
         if len(t["words"]) == 1:                 # a head word with readings like it and no twin

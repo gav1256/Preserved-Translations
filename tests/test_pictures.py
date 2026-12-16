@@ -140,3 +140,158 @@ def test_a_photo_taken_sideways_is_turned(tmp_path):
         a = np.array(im.convert("L"))
     x0, y0, x1, y1 = _lines(7)[3]
     assert (a[y0 + 8:y1 - 8, x0:x1] < 128).mean() > 0.4
+
+
+# --- round 15: the last look, by size --------------------------------------------------------------------------
+def _sized_book(tmp_path, n=14):
+    """N pages, each of a size of its own (as a flattening app makes them); p006 a title page with no line read,
+    p008 a contents page (a title and a page number on each line)."""
+    lib = Library(tmp_path / "lib")
+    root = lib.root / "b"
+    (root / "work" / "layout").mkdir(parents=True)
+    (root / "book.json").write_text(json.dumps({"title": "B", "language": "he"}), encoding="utf-8")
+    contents = [b for y in range(160, 900, 50) for b in ([80, y, 300, y + 30], [650, y, 720, y + 30])]
+    for i in range(1, n + 1):
+        lines = [] if i == 6 else contents if i == 8 else _lines(i)
+        segs = [{"id": f"s{j}", "role": "", "bbox": ln, "text": "x", "lines": [{"bbox": ln, "text": "מילים"}]}
+                for j, ln in enumerate(lines)]
+        lay = {"image": f"p{i:03d}.png", "size": [W + 7 * i, H + 5 * i], "segments": segs}
+        (root / "work" / "layout" / f"p{i:03d}.json").write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    return lib.get("b"), contents
+
+
+def test_a_title_page_and_a_contents_page_are_found_by_their_size(tmp_path):
+    b, contents = _sized_book(tmp_path)
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    for i in range(1, 15):
+        size = (W + 7 * i, H + 5 * i)
+        if i == 6:                                                            # a title, no line read
+            im = _draw([[200, 300, 600, 420]], size)
+        elif i == 8:                                                          # dot leaders between the boxes
+            a = np.array(_draw(contents, size))
+            for y in range(160, 900, 50):
+                a[y + 14:y + 18, 310:640:6] = 20
+            im = Image.fromarray(a)
+        elif i == 11:
+            continue                                                          # p011 was not photographed
+        else:
+            im = _draw(_lines(i), size)
+        im.save(photos / f"{i:02d}.png")
+    _draw([[200, 300, 600, 420]], (W + 3, H + 3)).save(photos / "06b.png")    # a photo of no page here
+    r = pictures.find_in_folder(b, photos)
+    found = json.loads(pictures.found_path(b.work).read_text(encoding="utf-8"))
+    assert found["p006"]["how"] == "by size" and found["p006"]["photo"].endswith("06.png")
+    assert found["p008"]["photo"].endswith("08.png") and r["not_found"] == ["p011"] and r["found"] == 13
+    # p011's lines fit p014's photo scaled a little, but a photo of the very size of another page is that page's
+    assert found["p014"]["photo"].endswith("14.png") and found["p014"]["how"] == "as it is"
+    with Image.open(b.work / "pages" / "p006.png") as im:
+        assert im.size == (W + 42, H + 30)
+
+
+def test_by_size_waits_for_a_folder_of_the_very_photos_and_a_size_of_its_own(tmp_path, monkeypatch):
+    b, _ = _sized_book(tmp_path, 6)
+    for i in range(1, 6):
+        (b.work / "layout" / f"p{i:03d}.json").unlink()                       # the title page alone
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    _draw([[200, 300, 600, 420]], (W + 42, H + 30)).save(photos / "06.png")
+    assert pictures.find_in_folder(b, photos)["found"] == 0                   # no page found as it is: size tells nothing
+    monkeypatch.setattr(pictures, "SIZE_MIN", 0)
+    assert pictures.find_in_folder(b, photos)["found"] == 1
+    (b.work / "pages" / "p006.png").unlink()
+    pictures.found_path(b.work).unlink()
+    _draw([[100, 300, 600, 420]], (W + 42, H + 30)).save(photos / "07.png")   # two photos of that size: neither
+    assert pictures.find_in_folder(b, photos)["found"] == 0
+
+
+# --- round 15: from the chat, and offered when a backup without pictures comes in ------------------------------
+def test_photos_beside_a_file_are_found(tmp_path):
+    (tmp_path / "few").mkdir()
+    for i in range(3):
+        Image.new("L", (10, 10)).save(tmp_path / "few" / f"{i}.png")
+    assert pictures.photos_near(tmp_path) is None
+    (tmp_path / "book photos").mkdir()
+    for i in range(6):
+        Image.new("L", (10, 10)).save(tmp_path / "book photos" / f"{i}.jpg")
+    (tmp_path / "book photos" / "notes.txt").write_text("x", encoding="utf-8")
+    assert pictures.photos_near(tmp_path) == (tmp_path / "book photos", 6)
+    assert pictures.photos_near(tmp_path, skip=tmp_path / "book photos") is None
+    assert pictures.photos_near(tmp_path / "nowhere") is None
+
+
+def test_chat_finds_the_page_pictures_a_few_pages_a_call(tmp_path):
+    pytest.importorskip("mcp")
+    from preserved_translations import mcp_server
+    from .test_mcp_tools import caller
+    b = _book(tmp_path, [1, 2])
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    _draw(_lines(1)).save(photos / "1.png")
+    _draw(_lines(2)).save(photos / "2.png")
+    call = caller(mcp_server.build(Library(b.root.parent)))
+    assert call("find_page_pictures", book_id="b") == "Give the folder with the book's photos (folder)."
+    got = call("find_page_pictures", book_id="b", folder=str(photos), at_once=1)
+    assert got.startswith("Pictures found for 1 of the 1 pages") and got.endswith('call again with start="p002".')
+    b.save_info(photos_folder=str(photos))                       # the folder found beside the backup
+    assert call("find_page_pictures", book_id="b", start="p002").startswith("Pictures found for 1 of the 1 pages")
+    assert pictures.missing(b) == []
+    assert call("find_page_pictures", book_id="b") == "Every page of this book has its picture."
+    remote = {t.name for t in asyncio_tools(mcp_server.build(Library(b.root.parent), remote=True))}
+    assert "find_page_pictures" not in remote                   # it reads a folder on this computer
+
+
+def asyncio_tools(server):
+    import asyncio
+    return asyncio.run(server.list_tools())
+
+
+def _backup_without_pictures(tmp_path):
+    from preserved_translations import backup
+    b = _book(tmp_path, [1, 2])
+    zp = backup.export_book(b, tmp_path / "out" / "b.daflingo.zip", pictures=False)
+    photos = tmp_path / "out" / "photos"
+    photos.mkdir()
+    for i, seed in enumerate([1, 2, 30, 31, 32], 1):
+        _draw(_lines(seed)).save(photos / f"{i}.png")
+    return b, zp, photos
+
+
+def test_a_backup_without_pictures_notes_the_photos_beside_it(tmp_path):
+    from preserved_translations import backup
+    b, zp, photos = _backup_without_pictures(tmp_path)
+    res = backup.restore(Library(tmp_path / "lib2"), zp)
+    assert res["photos_near"] == [str(photos), 5]
+    assert any("5 photos sit beside the backup" in n for n in res["notes"])
+    assert res["book"].info["photos_folder"] == str(photos)
+    for f in photos.iterdir():
+        f.unlink()
+    res = backup.restore(Library(tmp_path / "lib3"), zp)
+    assert res["photos_near"] is None and "photos_folder" not in res["book"].info
+
+
+def test_window_offers_the_search_when_a_backup_comes_in(tmp_path, monkeypatch):
+    pytest.importorskip("PySide6")
+    from .test_heads import _window
+    b, zp, photos = _backup_without_pictures(tmp_path)
+    lib = Library(tmp_path / "lib2")
+    lib.root.mkdir(parents=True, exist_ok=True)
+    w, qapp = _window(tmp_path, monkeypatch, lib)
+    asked = []
+    monkeypatch.setattr(type(w), "ask_photos_near", lambda self, folder, n: asked.append((folder, n)) or True)
+    try:
+        while w.thread is not None:
+            qapp.processEvents()
+        w.restore_from(zp)
+        import time
+        end = time.monotonic() + 60
+        while (w.thread is not None or not asked) and time.monotonic() < end:
+            qapp.processEvents()
+        while w.thread is not None and time.monotonic() < end:
+            qapp.processEvents()
+        assert asked == [(str(photos), 5)]
+        assert "Pictures found for 2 of the 2 pages without one, among 5 photos." in w.log.toPlainText()
+        assert pictures.missing(w.book()) == []
+    finally:
+        w.close()
+        qapp.processEvents()
