@@ -35,6 +35,13 @@
     return e;
   }
   function script(src, onerror) {
+    if (window.PT_JSON) { // hosted (Daflingo Learning): the data is JSON, fetched and never run as a script
+      var call = /^pages\//.test(src) ? window.PT.page : window.PT.search;
+      fetch(src.replace(/\.js$/, ".json"), { credentials: "same-origin" })
+        .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+        .then(call, function () { if (onerror) onerror(); });
+      return;
+    }
     var s = document.createElement("script");
     s.src = src;
     s.onerror = onerror || null;
@@ -533,7 +540,9 @@
       body.appendChild(el("h2", "", "Source"));
       body.appendChild(sourceLinks(para.refs));
     }
-    if (!gloss && para && para.tr) {
+    if (window.PT.onLearn) { // hosted: Daflingo Learning adds its word tool and teacher here
+      window.PT.onLearn({ book: B, stem: p.stem, text: text, para: para, paraIndex: ws[0][5], gloss: gloss, panel: body, el: el });
+    } else if (!gloss && para && para.tr) {
       body.appendChild(el("p", "small", "No saved explanation for this word yet: tap it in the desktop app's Learn window to look it up, then make the website again."));
     }
     openPanel();
