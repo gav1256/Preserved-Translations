@@ -14,6 +14,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogBut
 from .. import backup, jobs, terms, update
 from ..library import PackageError
 
+SPLIT_BACK = "\0split"     # the person said a joined line is wrong: split it back (heads.unjoin)
+
 
 class _UpdateSignal(QObject):
     done = Signal(str, object)
@@ -408,11 +410,20 @@ class ReadersDialog(QDialog):
             pm.loadFromData(buf.getvalue())
             box.setIconPixmap(pm.scaledToWidth(min(760, max(pm.width(), 300)), Qt.SmoothTransformation))
         yes = box.addButton("Right", QMessageBox.YesRole)
+        from .. import heads
+        joined = spot and heads.join_note(self.book, e["where"]["key"], e["seg"]) is not None
+        split = box.addButton("Wrong: split it back", QMessageBox.NoRole) if joined else None
+        if split is not None:
+            split.setToolTip("These were separate boxes before they were joined into one line. Put them back as "
+                             "they were; they are not joined again.")
         typ = box.addButton("Type the text…" if spot else "Type the word…", QMessageBox.NoRole)
         box.addButton("Stop", QMessageBox.RejectRole)
+        self.last_box = box
         box.exec()
         if box.clickedButton() is yes:
             return ""
+        if split is not None and box.clickedButton() is split:
+            return SPLIT_BACK
         if box.clickedButton() is typ:
             text, ok = QInputDialog.getText(self, title, "Type it as printed." if spot else
                                             "Type the boxed word as printed.", text=e["ocr"])
@@ -425,6 +436,12 @@ class ReadersDialog(QDialog):
             said = self.ask(e)
             if said is None:
                 break
+            if said == SPLIT_BACK:
+                from .. import heads
+                if heads.unjoin(self.book, e["where"]["key"], e["seg"]) == "split":
+                    done += 1
+                    self.split_back = getattr(self, "split_back", 0) + 1
+                continue
             if self.gold.check_settled(self.book, e, said or None):
                 done += 1
                 wrong += bool(said) and said != e["ocr"]
@@ -698,9 +715,12 @@ class BookMenu:
         dlg = ReadersDialog(b, self)
         dlg.exec()
         done, wrong = getattr(dlg, "checked", (0, 0))
+        split = getattr(dlg, "split_back", 0)
         if done:
-            self.say(f"Checked {done} settled: {done - wrong} right"
-                     + (f", {wrong} corrected (those pages will be translated again)." if wrong else "."))
+            self.say(f"Checked {done} settled: {done - wrong - split} right"
+                     + (f", {wrong} corrected (those pages will be translated again)" if wrong else "")
+                     + (f", {split} joined line{'' if split == 1 else 's'} split back into {'its' if split == 1 else 'their'}"
+                        " boxes" if split else "") + ".")
             self.show_rescan(b)
         elif getattr(dlg, "brought", None):
             self.show_rescan(b)

@@ -31,7 +31,7 @@ import json
 import re
 from pathlib import Path
 
-PERSON = ("typed", "right as read", "picked", "photo", "checked")
+PERSON = ("typed", "right as read", "picked", "photo", "checked", "split back")
 ON_MIN = 20         # a rule is turned on after this many of the person's answers it would have settled,
 ON_PER = 20         # with at most one wrong answer in this many
 OFF_WRONG = 2       # a rule is turned off after this many wrong answers,
@@ -176,6 +176,7 @@ def entries(work: Path) -> list[dict]:
                 continue
             src = auto or first
             e = {"kind": kind, "key": first["key"], "ocr": src.get("old", ""), "truth": person.get("new", ""),
+                 "wrong": bool(person.get("wrong")),            # the person said a join was wrong (heads.unjoin)
                  "readings": list((auto or person).get("readings") or first.get("readings") or []), "auto": None}
             if auto is not None:
                 e["auto"] = {"text": auto.get("new", ""), "by": str(auto.get("how", ""))[6:],
@@ -212,7 +213,8 @@ def scores(work: Path, lex: dict | None = None, seen: dict | None = None, gold: 
                     done.add(r[0])                      # a reader's first reading
                     _tally(out["spot_readers"], r[0], [_letters(t) for t in str(r[1]).split() if _letters(t)] == want)
             if e["auto"]:       # a spot settled without asking that the person then checked
-                _tally(out["rules"], e["auto"]["rule"], _norm(e["auto"]["text"]) == _norm(truth))
+                _tally(out["rules"], e["auto"]["rule"],
+                       not e.get("wrong") and _norm(e["auto"]["text"]) == _norm(truth))
             continue
         out["words"] += 1
         _tally(out, "ocr", _letters(e["ocr"]) == _letters(truth))

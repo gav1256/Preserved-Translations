@@ -346,31 +346,39 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         spot, line and word (-1 for a whole spot), the text as settled, what
         OCR read, the line around it). Ask the person about each and call
         check_settled_word."""
-        from . import gold
+        from . import gold, heads
         b = lib.get(book_id)
         rep = gold.report(b)
         left = gold.settled(b)
         smp = [{"page_key": e["where"]["key"], "spot": e["seg"], "line": e.get("line", -1), "word": e.get("word", -1),
                 "settled_as": e["ocr"], "ocr_read": e["was"],
-                "in_line": jobs.word_context(b, e) if e["action"] == "settled" else e["ocr"]}
+                "in_line": jobs.word_context(b, e) if e["action"] == "settled" else e["ocr"],
+                **({"joined": True} if e["action"] == "settled-spot" and heads.join_note(b, e["where"]["key"], e["seg"])
+                   else {})}
                for e in gold.sample(b, 10)]
         return json.dumps({"lines": rep["lines"] or ["No record yet. It starts with the person's first answers."],
                            "changed": rep["policy"], "to_check": len(left), "sample": smp},
                           ensure_ascii=False, indent=1)
 
     @server.tool()
-    def check_settled_word(book_id: str, page_key: str, spot: str, line: int, word: int, text: str = "") -> str:
+    def check_settled_word(book_id: str, page_key: str, spot: str, line: int, word: int, text: str = "",
+                           split_back: bool = False) -> str:
         """The person looked at a word or spot that was settled without
         asking (from readers_record "sample"; a whole spot has line and word
         -1): text empty = it is right; otherwise what the person says is
         printed (never your own guess). It counts in the record of the rule
-        that settled it."""
-        from . import gold
+        that settled it. A sample row with "joined": true is a line joined
+        from boxes: split_back true when the person says the join is wrong."""
+        from . import gold, heads
         b = lib.get(book_id)
         e = next((e for e in gold.settled(b) if e["where"]["key"] == page_key and e["seg"] == spot
                   and e.get("line", -1) == line and e.get("word", -1) == word), None)
         if e is None:
             return "No such settled word or spot: see readers_record."
+        if split_back:
+            if e["action"] != "settled-spot" or quiet(heads.unjoin, b, page_key, spot) != "split":
+                return "Not split: this is not a joined line that can be split back. Give the text instead."
+            return "Split back into the boxes it was joined from; it is not joined again."
         text = " ".join(text.split())
         if len(text) > (60 if e["action"] == "settled" else 400):
             return "Not saved: give only what is printed there."
