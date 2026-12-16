@@ -476,6 +476,11 @@ class BookMenu:
         self.a_readers.setToolTip("How often each reader was right in this book, by your own answers; check a few "
                                   "of the words that were settled without asking you.")
         self.a_readers.triggered.connect(lambda: self.open_readers())
+        self.a_pictures = m.addAction("Find the page pictures…")
+        self.a_pictures.setToolTip("Pages read before whose pictures are not here (a backup without pictures): "
+                                   "choose a folder of the book's photos. Each page gets the photo whose ink "
+                                   "lies where the page's lines are, cut and scaled to fit.")
+        self.a_pictures.triggered.connect(lambda: self.find_pictures())
         self.a_update = m.addAction("Update this book…")
         self.a_update.setToolTip("A book read by an older version of DafLingo gets the newer repairs (quote marks "
                                  "of abbreviations, notes and their numbers). No page is read again. You see what "
@@ -499,6 +504,7 @@ class BookMenu:
         self.a_words.setEnabled(bool(b) and idle)
         self.a_readers.setEnabled(bool(b) and idle and b.status()["extracted"] > 0)
         self.a_update.setEnabled(bool(b) and idle and b.status()["extracted"] > 0)
+        self.a_pictures.setEnabled(bool(b) and idle and b.status()["extracted"] > 0)
         self.a_facing.setEnabled(bool(b) and idle and b.status()["translated"] > 0)
 
     def make_facing(self):
@@ -710,6 +716,27 @@ class BookMenu:
         box.addButton("Not now", QMessageBox.NoRole)
         box.exec()
         return box.clickedButton() is yes
+
+    # --- page pictures found again -------------------------------------------------
+    def find_pictures(self, folder: str | None = None):
+        from .. import pictures
+        b = self.book()
+        if not b:
+            return
+        if not pictures.missing(b):
+            self.say("Every page of this book has its picture.")
+            return
+        if folder is None:
+            folder = QFileDialog.getExistingDirectory(self, "The folder with the book's photos")
+        if not folder:
+            return
+
+        def after(r):
+            if r:
+                self.say(pictures.said(r))
+            self.show_book()
+        self.start("Find the page pictures", pictures.find_in_folder, b, Path(folder), then=after,
+                   progress="Finding pictures")
 
     # --- readers' record ----------------------------------------------------------
     def open_readers(self):

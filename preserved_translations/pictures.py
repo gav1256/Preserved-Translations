@@ -1,0 +1,360 @@
+"""Page pictures found again in a folder of photos, by the pages' own text lines.
+
+A book whose layouts are here without their page pictures (a backup made
+without pictures, a book moved without its photos) can be shown, checked
+and read again once its pictures are back. The photos in a folder are
+matched to the pages by the text lines each page's layout has: a photo is
+the page's when ink stands in the photo where the layout has its lines, and
+not just above, below or beside them (a neighbouring page of the same book
+has lines in the same places, but not the same short lines and headings).
+
+* A photo of the very size of the page is tried as it is first (one of a
+  size no other photo has, when most of its ink lies on the page's lines).
+* Else the photo is fitted: its rows and columns of ink against the
+  layout's lines give the scale and shift (each side on its own: a photo
+  cropped or flattened another way), and the fit is checked line by line.
+* Photos are tried near the place in the folder where the page is expected
+  (the folder is taken in name order; the expected place follows the
+  pages already found).
+
+A page's picture is the photo cut and scaled to the layout's frame, so the
+layout's boxes stand on it (work/pages/<image>). What was found is noted in
+work/pages_found.json. Pages that have a picture are left alone.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+D = 2                 # photos are compared at half size
+MIN_FIT = 0.05        # a photo is the page's when its lines fit at least this well ...
+MARGIN = 0.05         # ... and this much better than the next photo tried
+WINDOW = 12           # photos tried on each side of the place where the page is expected
+SAME_EXPLAINED = 0.6  # a photo of a size of its own: taken as it is when this share of its ink lies on the page's lines
+REFINE = 3            # photos fitted line by line (the best by rows and columns of ink)
+EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp"}
+
+
+def _natural(name: str):
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
+
+
+def photos_in(folder: Path) -> list[Path]:
+    """The photos of a folder in name order (page 2 before page 10)."""
+    return sorted((p for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() in EXTS),
+                  key=lambda p: _natural(p.name))
+
+
+def _ink(gray):
+    """Dark strokes (1) on the paper (0), whatever the light across the photo."""
+    import cv2
+    return cv2.adaptiveThreshold(gray, 1, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 31, 15)
+
+
+def text_lines(lay: dict) -> list[list[float]]:
+    """The layout's lines of text, as boxes."""
+    out = []
+    for sg in lay.get("segments") or []:
+        for ln in sg.get("lines") or []:
+            if (ln.get("text") or "").strip() and len(ln.get("bbox") or []) == 4:
+                out.append(list(ln["bbox"]))
+    return out
+
+
+def line_fit(ink, lines: list, tf=(1.0, 1.0, 0.0, 0.0), q: float = 20) -> float:
+    """How well the boxes LINES (layout pixels, at half size), placed by TF
+    (sx, sy, tx, ty: photo = s * layout + t), stand on lines of ink in INK:
+    per line, the ink inside against the ink just above or below it (the
+    lesser) and just beside its ends (the greater), from -1 to 1; the
+    places that other lines cover are left out of those bands (lines set
+    close, a second column). The Q-th percentile of the lines: one page's
+    photo fits nearly every line; a neighbouring page's misses its short
+    lines and headings."""
+    import numpy as np
+    H, W = ink.shape
+    sx, sy, tx, ty = tf
+    boxes = [(int(x0 * sx + tx), int(y0 * sy + ty), int(x1 * sx + tx), int(y1 * sy + ty)) for x0, y0, x1, y1 in lines]
+    free = np.ones((H, W), bool)
+    for X0, Y0, X1, Y1 in boxes:
+        free[max(0, Y0):max(0, Y1), max(0, X0):max(0, X1)] = False
+
+    def band(y0, y1, x0, x1):
+        y0, y1, x0, x1 = max(0, y0), min(H, y1), max(0, x0), min(W, x1)
+        if y1 <= y0 or x1 <= x0:
+            return 0.0
+        f = free[y0:y1, x0:x1]
+        n = int(f.sum())
+        return float(ink[y0:y1, x0:x1][f].sum()) / n if n >= 4 else 0.0
+    sc = []
+    for X0, Y0, X1, Y1 in boxes:
+        h = max(2, Y1 - Y0)
+        if X0 < 0 or Y0 < 0 or X1 > W or Y1 > H or X1 - X0 < 4 or Y1 - Y0 < 1:
+            sc.append(-1.0)
+            continue
+        inside = float(ink[Y0:Y1, X0:X1].mean())
+        above, below = band(Y0 - h // 2, Y0, X0, X1), band(Y1, Y1 + h // 2, X0, X1)
+        left, right = band(Y0, Y1, X0 - 2 * h, X0 - h // 4), band(Y0, Y1, X1 + h // 4, X1 + 2 * h)
+        out = max(min(above, below), left, right)
+        sc.append((inside - out) / (inside + out + 1e-6))
+    return float(np.percentile(sc, q)) if sc else -1.0
+
+
+class Photo:
+    """A photo at half size: its ink, and its rows and columns of ink (made once)."""
+
+    def __init__(self, path: Path):
+        import cv2
+        import numpy as np
+        from PIL import Image
+        self.path = Path(path)
+        with Image.open(self.path) as im:
+            self.size = im.size
+            g = np.array(im.convert("L"))
+        g = cv2.resize(g, (max(1, g.shape[1] // D), max(1, g.shape[0] // D)), interpolation=cv2.INTER_AREA)
+        self.ink = _ink(g)
+        blob = cv2.morphologyEx(self.ink, cv2.MORPH_CLOSE, np.ones((1, 9), np.uint8))
+        self.rows = blob.sum(1).astype(np.float32)
+        self.cols = blob.sum(0).astype(np.float32)
+        self.csum = np.concatenate([np.zeros((self.ink.shape[0], 1), np.int32),
+                                    np.cumsum(self.ink, 1, dtype=np.int32)], 1)    # ink of any stretch of a row
+
+
+def explained(ph: "Photo", lines: list, tf) -> float:
+    """The share of the photo's ink, across the stretch the page's lines
+    span and down the page's frame, that lies on the rows of those lines
+    (LINES at half size, placed by TF). A page fitted a few lines off
+    leaves lines of ink unexplained."""
+    import numpy as np
+    H, W = ph.ink.shape
+    sx, sy, tx, ty = tf
+    if not lines:
+        return 0.0
+    X0 = int(max(0, min(b[0] for b in lines) * sx + tx))
+    X1 = int(min(W, max(b[2] for b in lines) * sx + tx))
+    Y0 = int(max(0, min(b[1] for b in lines) * sy + ty - 4))
+    Y1 = int(min(H, max(b[3] for b in lines) * sy + ty + 4))
+    if X1 - X0 < 4 or Y1 - Y0 < 4:
+        return 0.0
+    rows = (ph.csum[Y0:Y1, X1] - ph.csum[Y0:Y1, X0]).astype(np.float64)
+    on = np.zeros(Y1 - Y0, bool)
+    for x0, y0, x1, y1 in lines:
+        a, b = int(y0 * sy + ty) - Y0 - 2, int(y1 * sy + ty) - Y0 + 2
+        on[max(0, a):max(0, b)] = True
+    total = rows.sum()
+    return float(rows[on].sum() / total) if total > 0 else 0.0
+
+
+def score(ph: "Photo", lines: list, tf) -> float:
+    """line_fit, less half the share of the ink left unexplained (explained)."""
+    return line_fit(ph.ink, lines, tf) - 0.5 * (1 - explained(ph, lines, tf))
+
+
+def _profiles(lay: dict, lines: list):
+    import numpy as np
+    W, H = lay.get("size") or [0, 0]
+    r, c = np.zeros(int(H) // D + 1, np.float32), np.zeros(int(W) // D + 1, np.float32)
+    for x0, y0, x1, y1 in lines:
+        r[int(y0) // D:int(y1) // D] += (x1 - x0) / D
+        c[int(x0) // D:int(x1) // D] += (y1 - y0) / D
+    return r, c
+
+
+def _best_1d(lp, pp, scales) -> tuple[float, float, int]:
+    """The scale and shift that lay the layout's profile LP best on the
+    photo's PP: (correlation, scale, shift)."""
+    import cv2
+    import numpy as np
+    pz = (pp - pp.mean()) / (pp.std() + 1e-6)
+    out = (-9.0, 1.0, 0)
+    for s in scales:
+        n = max(8, int(len(lp) * s))
+        t = cv2.resize(lp.reshape(1, -1), (n, 1), interpolation=cv2.INTER_AREA).ravel()
+        t = (t - t.mean()) / (t.std() + 1e-6)
+        cc = np.correlate(np.concatenate([np.zeros(n, np.float32), pz, np.zeros(n, np.float32)]), t, "valid") / n
+        i = int(cc.argmax())
+        if cc[i] > out[0]:
+            out = (float(cc[i]), float(s), i - n)
+    return out
+
+
+def rough(lay: dict, lines: list, ph: Photo) -> tuple[float, tuple]:
+    """Scale and shift of each side by rows and columns of ink, coarse then
+    fine (LINES in full-size pixels): (score, (sx, sy, tx, ty), the shifts at half size)."""
+    import numpy as np
+    lr, lc = _profiles(lay, lines)
+    ry = _best_1d(lr, ph.rows, np.arange(0.7, 1.301, 0.02))
+    ry = _best_1d(lr, ph.rows, np.arange(ry[1] - 0.02, ry[1] + 0.021, 0.005))
+    rx = _best_1d(lc, ph.cols, np.arange(0.7, 1.301, 0.02))
+    rx = _best_1d(lc, ph.cols, np.arange(rx[1] - 0.02, rx[1] + 0.021, 0.005))
+    return ry[0] + rx[0], (rx[1], ry[1], rx[2], ry[2])
+
+
+def fit(lay: dict, ph: Photo, lines: list | None = None, as_is: bool = True) -> tuple[float, tuple]:
+    """How well photo PH is the page of layout LAY, and where: (fit,
+    (sx, sy, tx, ty) in full-size pixels: photo = s * layout + t). A photo
+    of the page's very size is tried as it is first."""
+    lines = text_lines(lay) if lines is None else lines
+    half = [[v / D for v in b] for b in lines]
+    if as_is and list(ph.size) == list(lay.get("size") or []):
+        f = score(ph, half, (1.0, 1.0, 0.0, 0.0))
+        if f >= MIN_FIT:
+            return f, (1.0, 1.0, 0.0, 0.0)
+    _, tf = rough(lay, lines, ph)
+    best = (score(ph, half, tf), tf)
+    for _ in range(2):              # each side in turn, about the place the ink's rows and columns gave
+        sx, sy, tx, ty = best[1]
+        for tf in [(sx + a, sy, tx + b, ty) for a in (-0.02, -0.01, -0.005, 0, 0.005, 0.01, 0.02)
+                   for b in (-12, -8, -4, 0, 4, 8, 12)] + \
+                  [(sx, sy + a, tx, ty + b) for a in (-0.01, -0.005, 0, 0.005, 0.01) for b in (-6, -4, -2, 0, 2, 4, 6)]:
+            f = score(ph, half, tf)
+            if f > best[0]:
+                best = (f, tf)
+    f, (sx, sy, tx, ty) = best
+    return f, (sx, sy, tx * D, ty * D)
+
+
+def found_path(work: Path) -> Path:
+    return Path(work) / "pages_found.json"
+
+
+def missing(book) -> list[str]:
+    """The pages whose layout has no picture (work/pages/<image>)."""
+    out = []
+    for lp in sorted((book.work / "layout").glob("*.json")):
+        try:
+            lay = json.loads(lp.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not (book.work / "pages" / lay.get("image", lp.stem + ".png")).exists():
+            out.append(lp.stem)
+    return out
+
+
+def put_picture(book, key: str, photo: Path, tf: tuple) -> Path:
+    """The photo cut and scaled to the frame of page KEY's layout, saved as its picture."""
+    import cv2
+    import numpy as np
+    from PIL import Image
+    lay = json.loads((book.work / "layout" / f"{key}.json").read_text(encoding="utf-8"))
+    W, H = (int(v) for v in lay["size"])
+    out = book.work / "pages" / lay.get("image", key + ".png")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with Image.open(photo) as im:
+        im = im.convert("RGB") if im.mode not in ("RGB", "L") else im.copy()
+    if tuple(tf) == (1.0, 1.0, 0.0, 0.0) and im.size == (W, H):
+        pic = im
+    else:
+        sx, sy, tx, ty = tf
+        a = np.array(im)
+        m = np.array([[sx, 0, tx], [0, sy, ty]], np.float32)
+        a = cv2.warpAffine(a, m, (W, H), flags=cv2.INTER_AREA | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
+        pic = Image.fromarray(a)
+    pic.save(out, compress_level=1) if out.suffix.lower() == ".png" else pic.save(out)
+    return out
+
+
+def find_in_folder(book, folder, progress=None, keys: list[str] | None = None, as_is: bool = True) -> dict:
+    """Find the pictures of the pages that have none (KEYS: these pages)
+    among the photos of FOLDER and put them in place, page by page with
+    progress (Stop keeps what was found). Returns {"found": n, "pages":
+    pages looked for, "photos": photos in the folder, "by_size": found as
+    they are, "not_found": [page keys]}. AS_IS False: every photo is
+    fitted, also one of the page's very size (to measure the fitting)."""
+    photos = photos_in(Path(folder))
+    want = missing(book) if keys is None else list(keys)
+    order = [lp.stem for lp in sorted((book.work / "layout").glob("*.json"))]
+    pos = {k: i for i, k in enumerate(order)}
+    fp = found_path(book.work)
+    try:
+        found = json.loads(fp.read_text(encoding="utf-8"))
+        found = found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        found = {}
+    used = {v.get("photo") for v in found.values() if isinstance(v, dict)}
+    ratio = len(photos) / max(1, len(order))
+    from collections import Counter
+    from PIL import Image
+    sizes = []
+    for p in photos:
+        try:
+            with Image.open(p) as im:
+                sizes.append(tuple(im.size))
+        except OSError:
+            sizes.append(None)
+    by_size = Counter(sizes)
+    drift: list[float] = []                  # photo place minus expected place, of the pages found so far
+    cache: dict[int, Photo] = {}
+    out = {"found": 0, "pages": len(want), "photos": len(photos), "by_size": 0, "not_found": []}
+    if progress:
+        progress(0, len(want), "")
+    try:
+        for n, key in enumerate(want):
+            try:
+                lay = json.loads((book.work / "layout" / f"{key}.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                out["not_found"].append(key)
+                continue
+            lines = text_lines(lay)
+            at = pos.get(key, 0) * ratio + (sorted(drift[-5:])[len(drift[-5:]) // 2] if drift else 0)
+            near = [i for i in range(max(0, int(at) - WINDOW), min(len(photos), int(at) + WINDOW + 1))
+                    if str(photos[i]) not in used]
+            for i in list(cache):
+                if i < int(at) - 2 * WINDOW:
+                    del cache[i]
+            got = None
+            if len(lines) >= 3:
+                for i in near:
+                    if i not in cache:
+                        try:
+                            cache[i] = Photo(photos[i])
+                        except (OSError, ValueError):
+                            continue
+                half = [[v / D for v in b] for b in lines]
+                same = [i for i in near if as_is and i in cache and list(cache[i].size) == list(lay.get("size") or [])]
+                one = (1.0, 1.0, 0.0, 0.0)
+                tried = [(score(cache[i], half, one), i, one) for i in same]
+                # a photo of a size no other photo has, where the lines lie on its ink: a page of dot
+                # leaders or of words set apart fits its lines less well, and its size alone tells
+                tried = [t for t in tried if t[0] >= MIN_FIT or (
+                    by_size[tuple(cache[t[1]].size)] == 1 and explained(cache[t[1]], half, one) >= SAME_EXPLAINED)]
+                if not tried:
+                    ranked = sorted(((rough(lay, lines, cache[i])[0], i) for i in near if i in cache), reverse=True)
+                    tried = []
+                    for _, i in ranked[:REFINE]:
+                        f, tf = fit(lay, cache[i], lines, as_is=as_is)
+                        tried.append((f, i, tf))
+                tried.sort(key=lambda t: -t[0])
+                if tried and tried[0][0] >= MIN_FIT and (len(tried) < 2 or tried[0][0] - tried[1][0] >= MARGIN):
+                    got = tried[0]
+            if got is None:
+                out["not_found"].append(key)
+            else:
+                f, i, tf = got
+                put_picture(book, key, photos[i], tf)
+                used.add(str(photos[i]))
+                same_size = tuple(tf) == (1.0, 1.0, 0.0, 0.0)
+                found[key] = {"photo": str(photos[i]), "fit": round(f, 3), "how": "as it is" if same_size else "fitted",
+                              "tf": [round(float(v), 4) for v in tf]}
+                out["found"] += 1
+                out["by_size"] += same_size
+                drift.append(i - pos.get(key, 0) * ratio)
+            if progress:
+                progress(n + 1, len(want), "")
+    finally:
+        if found:
+            fp.write_text(json.dumps(found, ensure_ascii=False, indent=1), encoding="utf-8")
+    return out
+
+
+def said(r: dict) -> str:
+    """What find_in_folder did, as a sentence for the window."""
+    if not r["pages"]:
+        return "Every page has its picture."
+    s = (f"Pictures found for {r['found']} of the {r['pages']} pages without one, among {r['photos']} photos"
+         + (f" ({r['found'] - r['by_size']} cut and scaled to fit the page)" if r["found"] - r["by_size"] else "")
+         + ".")
+    if r["not_found"]:
+        nf = r["not_found"]
+        s += f" Not found: {', '.join(nf[:8])}{'…' if len(nf) > 8 else ''}."
+    return s

@@ -142,7 +142,9 @@ is no longer at hand; only the pages changed are read again. The printed page
 number of each photo is read first, page by page with a progress line and
 Stop (a book of 600 pages: a minute or two the first time); the numbers are
 kept by the photo, so the next check, also after fixes on the pages, takes
-seconds. Photos read
+seconds: each page's measures (sharpness, glare, cut edges) are kept by its
+photo and lines too, and only the pages that changed are measured again
+(600 pages: about 3 seconds). Photos read
 sideways or upside down are turned and read again by themselves. An
 **unclear spot** on a page that otherwise reads well is shown as a crop, to
 type out or replace with a clear close-up photo. Optional, off by default
@@ -290,13 +292,24 @@ own, so no page number is lost. A dash standing between two pieces of a head
 or heading is not offered: it is printed, and is joined with them. Both
 answers are kept for pages read later. *Book → Readers' record* lists the
 dropped boxes (*Look at them…*): each is shown cut from its page, and a ticked
-one is put back where it stood and not dropped again.
+one is put back where it stood and not dropped again. A tick per sign, *Never
+drop this sign*, keeps that sign on the pages read later. Right after *Drop
+these boxes?* a line above the messages offers **Undo**: every page the answer
+changed is put back as it was, and the question is asked again.
 
 **After the last question.** When no question on the heads is left, a head
 that is a letter or two from a head the book has all through, standing in its
 place, is mended without asking on every page, and a dash between two pieces
 of a head is joined with them into one line. Each is listed under *Book →
-Readers' record → Check 10 of them*.
+Readers' record → Check 10 of them*; a joined line has *Wrong: split it
+back*, which puts the boxes back as they were and never joins them there
+again (chat: `check_settled_word` with `split_back`).
+
+**Find the page pictures (Book menu).** A book whose pages were read but whose
+pictures are not here (a backup made without pictures) gets them back from a
+folder of its photos: each page takes the photo whose ink lies where the
+page's lines are (a photo of another crop or size is cut and scaled to fit).
+On Pninei Simcha all but the pages without a photo were found.
 
 **Pages read after your answers.** Once you have answered for a book's heads,
 a head on a page read later that is a letter or two from a head the book has
