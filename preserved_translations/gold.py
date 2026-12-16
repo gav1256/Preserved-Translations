@@ -55,6 +55,7 @@ RULES = {  # each rule of spots.judge_word, as the person reads it
     "spots": "an unclear spot the readers agreed on",
     "heads": "a running head, by the words the book's heads share",
     "head-known": "a running head a letter or two from a head the book has all through",
+    "head-dash": "a dash between two pieces of a running head, joined with them into one line",
 }
 
 
@@ -524,9 +525,12 @@ def spot_picture(book, entry: dict, pad: float = 0.6):
     image), or None when the page's picture cannot be had."""
     from PIL import Image
     try:
+        x0, y0, x1, y1 = entry["bbox"]
+        if y1 - y0 < 12:        # a sign a few dots high (a dash joined into a heading): shown boxed, with its line
+            from .heads import place_picture
+            return place_picture(book, [entry["where"]["key"], [entry.get("seg")], entry["bbox"]], 6.0, least=24)
         lay = json.loads((book.work / "layout" / f"{entry['where']['key']}.json").read_text(encoding="utf-8"))
         with Image.open(book.work / "pages" / lay.get("image", "")) as im:
-            x0, y0, x1, y1 = entry["bbox"]
             m = int(pad * max(8, y1 - y0))
             return im.convert("RGB").crop((max(0, x0 - m), max(0, y0 - m), min(im.width, x1 + m),
                                            min(im.height, y1 + m)))

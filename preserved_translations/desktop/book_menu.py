@@ -315,6 +315,15 @@ class ReadersDialog(QDialog):
         prow.addWidget(self.plain, 1)
         prow.addWidget(self.b_plain)
         v.addLayout(prow)
+        drow = QHBoxLayout()
+        self.dropped = QLabel()
+        self.dropped.setWordWrap(True)
+        self.b_dropped = QPushButton("Look at them…")
+        self.b_dropped.setToolTip("Each dropped box cut from its page, with a tick to bring it back.")
+        self.b_dropped.clicked.connect(self.bring_back)
+        drow.addWidget(self.dropped, 1)
+        drow.addWidget(self.b_dropped)
+        v.addLayout(drow)
         bb = QDialogButtonBox(QDialogButtonBox.Close)
         bb.rejected.connect(self.reject)
         bb.accepted.connect(self.accept)
@@ -345,6 +354,32 @@ class ReadersDialog(QDialog):
                            + ", ".join(plain[:12]) + ("…" if len(plain) > 12 else "") + ".")
         self.plain.setVisible(bool(plain))
         self.b_plain.setVisible(bool(plain))
+        from .. import heads
+        boxes = heads.dropped_boxes(self.book)
+        signs: dict[str, int] = {}
+        for e in boxes:
+            signs[e["sign"]] = signs.get(e["sign"], 0) + 1
+        top = sorted(signs.items(), key=lambda kv: -kv[1])
+        self.dropped.setText(
+            f"{len(boxes)} box{'' if len(boxes) == 1 else 'es'} of one sign dropped from the running heads "
+            f"of {len({e['key'] for e in boxes})} page{'' if len({e['key'] for e in boxes}) == 1 else 's'}: "
+            + ", ".join(f"“{s}”\u200e" + (f" {n}" if n > 1 else "") for s, n in top[:8])   # each sign kept in its place
+            + ("…" if len(top) > 8 else "."))
+        self.dropped.setVisible(bool(boxes))
+        self.b_dropped.setVisible(bool(boxes))
+
+    def bring_back(self):
+        from .. import heads
+        from .ask_dialogs import DroppedHeadsDialog
+        dlg = DroppedHeadsDialog(self.book, heads.dropped_boxes(self.book), self)
+        if dlg.exec() == QDialog.Accepted and dlg.picked:
+            r = heads.bring_back(self.book, dlg.picked)
+            self.brought = r
+            parent = self.parent()
+            if parent is not None and hasattr(parent, "say"):
+                parent.say(f"{r['back']} box{'' if r['back'] == 1 else 'es'} put back in the running heads of "
+                           f"{len(r['pages'])} page{'' if len(r['pages']) == 1 else 's'}.")
+        self.fill()
 
     def offer_again(self):
         from .. import spots
@@ -666,6 +701,8 @@ class BookMenu:
         if done:
             self.say(f"Checked {done} settled: {done - wrong} right"
                      + (f", {wrong} corrected (those pages will be translated again)." if wrong else "."))
+            self.show_rescan(b)
+        elif getattr(dlg, "brought", None):
             self.show_rescan(b)
         return dlg
 

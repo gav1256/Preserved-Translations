@@ -354,12 +354,191 @@ def _extract(book: Book, dpi: int | None, langs: str, english_ocr: str | None, p
     return out
 
 
-def check_pages(book: Book, quiet: bool = False) -> dict:
+NUMBERS_BY_PICTURE = "numbers_pictures.json"
+
+
+def _number_reader_tag() -> str:
+    """A short mark of the engine's page-number reader: page numbers kept by
+    the picture are read again when the reader itself has changed."""
+    import hashlib
+    import inspect
+    from sefer_ocr import rescan
+    src = ""
+    for name in ("printed_number", "_read_digits", "_digit_groups", "_tess_words"):
+        f = getattr(rescan, name, None)
+        try:
+            src += inspect.getsource(f) if f else name
+        except (OSError, TypeError):
+            src += name
+    return hashlib.sha1(src.encode("utf-8")).hexdigest()[:12]
+
+
+def _number_slots(book: Book, typed: dict) -> list[tuple]:
+    """Each printed page of a picture whose page number the check reads from
+    the picture: (key, part, layout path, layout stamp, picture, picture
+    stamp, page box, size). Parts as the engine's check makes them (two for
+    a spread, right first in a right-to-left book); pages whose number the
+    person typed are left out (the check does not read them)."""
+    out = []
+    for lp in sorted((book.work / "layout").glob("*.json")):
+        try:
+            lay = json.loads(lp.read_text(encoding="utf-8"))
+            lstamp = lp.stat().st_mtime
+        except (OSError, ValueError):
+            continue
+        img = book.work / "pages" / lay.get("image", lp.stem + ".png")
+        try:
+            st = img.stat()
+        except OSError:
+            continue
+        W, H = lay.get("size", [0, 0])
+        g = lay.get("gutter")
+        parts = [(0, g), (g, W)] if g else [(0, W)]
+        if lay.get("direction") == "rtl":
+            parts = parts[::-1]
+        pstamp = f"{st.st_size}:{st.st_mtime_ns}"
+        for pi, (a, b) in enumerate(parts):
+            t = typed.get(f"{lp.stem}:{pi}", typed.get(lp.stem) if pi == 0 else None)
+            if isinstance(t, (int, float)) and t > 0:
+                continue
+            out.append((lp.stem, pi, lp, lstamp, img, pstamp, [a, 0, b, H], [W, H]))
+    return out
+
+
+def _number_state(e, p, lstamp, pstamp, box) -> str:
+    """Whether a page's number is read already: "picture" (kept for this
+    picture), "engine" (the engine's store has it for this layout, and no
+    other picture of the page was read since), "" (to read)."""
+    if isinstance(p, dict) and p.get("box") == box:
+        return "picture" if p.get("picture") == pstamp else ""
+    return "engine" if isinstance(e, dict) and e.get("stamp") == lstamp else ""
+
+
+def read_page_numbers(book: Book, progress=None, threads: int | None = None) -> dict:
+    """Read the printed page number of each page picture that the check has
+    not read yet, page by page with progress, and keep the readings: in the
+    engine's store (work/rescan/numbers.json, by the layout's stamp) and in
+    work/rescan/numbers_pictures.json by the picture's stamp, so a page whose
+    layout changed (a head mended, a word fixed) is not read again while its
+    picture is the same. The check (rescan.check) then finds every number
+    read. Readings run on up to `threads` pages at once.
+    Returns {"read": pages read now, "kept": taken from the picture store, "pages": pages with a picture}."""
+    from concurrent.futures import ThreadPoolExecutor
+    from sefer_ocr import rescan
+    d = book.work / "rescan"
+    eng_p, pic_p = d / "numbers.json", d / NUMBERS_BY_PICTURE
+
+    def load(p):
+        try:
+            v = json.loads(p.read_text(encoding="utf-8"))
+            return v if isinstance(v, dict) else {}
+        except (OSError, ValueError):
+            return {}
+    try:
+        typed = json.loads((book.work / "page_numbers.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        typed = {}
+    eng, pic = load(eng_p), load(pic_p)
+    tag = _number_reader_tag()
+    if pic.get("reader") != tag:
+        pic = {"reader": tag, "pages": {}}
+    kept_pages = pic.setdefault("pages", {})
+    slots = _number_slots(book, typed if isinstance(typed, dict) else {})
+    todo: dict = {}
+    kept = 0
+    for key, pi, lp, lstamp, img, pstamp, box, size in slots:
+        ck = f"{key}:{pi}"
+        e, p = eng.get(ck), kept_pages.get(ck)
+        state = _number_state(e, p, lstamp, pstamp, box)
+        if state == "engine":
+            kept_pages[ck] = {"picture": pstamp, "box": box, "cands": e.get("cands", [])}
+        elif state == "picture":
+            if not (isinstance(e, dict) and e.get("stamp") == lstamp):
+                eng[ck] = {"stamp": lstamp, "cands": p["cands"]}
+                kept += 1
+        else:
+            todo.setdefault((key, str(img)), []).append((ck, lstamp, pstamp, box, size))
+    total = sum(len(v) for v in todo.values())
+
+    def read(item):
+        (key, img), parts = item
+        import cv2
+        import numpy as np
+        from PIL import Image
+        with Image.open(img) as im:
+            gray = np.array(im.convert("L"))
+        W, H = parts[0][4]
+        if W and gray.shape[1] != W:
+            gray = cv2.resize(gray, (W, H), interpolation=cv2.INTER_AREA)
+        return [(ck, lstamp, pstamp, box, [list(x) for x in rescan.printed_number(gray, box)])
+                for ck, lstamp, pstamp, box, _ in parts]
+
+    done = 0
+    n = threads or max(1, min(4, (os.cpu_count() or 2) - 1))
+    pool = ThreadPoolExecutor(max_workers=n) if total else None
+    try:
+        if pool:
+            if progress:
+                progress(0, total, "")
+            from concurrent.futures import as_completed
+            futs = [pool.submit(read, it) for it in todo.items()]
+            for f in as_completed(futs):
+                try:
+                    got = f.result()
+                except (OSError, ValueError):
+                    continue
+                for ck, lstamp, pstamp, box, cands in got:
+                    eng[ck] = {"stamp": lstamp, "cands": cands}
+                    kept_pages[ck] = {"picture": pstamp, "box": box, "cands": cands}
+                    done += 1
+                if progress:
+                    progress(done, total, "")
+    finally:
+        if pool:
+            pool.shutdown(wait=True, cancel_futures=True)
+        live = {f"{s[0]}:{s[1]}" for s in slots}
+        pic["pages"] = {k: v for k, v in kept_pages.items() if k in live}
+        if done or kept or not pic_p.exists() or len(pic["pages"]) != len(kept_pages):
+            d.mkdir(parents=True, exist_ok=True)
+            pic_p.write_text(json.dumps(pic), encoding="utf-8")
+        if done or kept:
+            eng_p.write_text(json.dumps(eng), encoding="utf-8")
+    return {"read": done, "kept": kept, "pages": len(slots)}
+
+
+def numbers_to_read(book: Book) -> int:
+    """How many page pictures the next check would read the number of (not
+    yet read, by the layout's or the picture's stamp)."""
+    d = book.work / "rescan"
+    try:
+        eng = json.loads((d / "numbers.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        eng = {}
+    try:
+        pic = json.loads((d / NUMBERS_BY_PICTURE).read_text(encoding="utf-8")).get("pages", {})
+    except (OSError, ValueError, AttributeError):
+        pic = {}
+    try:
+        typed = json.loads((book.work / "page_numbers.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        typed = {}
+    n = 0
+    for key, pi, _, lstamp, _, pstamp, box, _ in _number_slots(book, typed if isinstance(typed, dict) else {}):
+        if not _number_state(eng.get(f"{key}:{pi}"), pic.get(f"{key}:{pi}"), lstamp, pstamp, box):
+            n += 1
+    return n
+
+
+def check_pages(book: Book, quiet: bool = False, progress=None) -> dict:
     """Which photos to take again (missing pages by the printed page
     numbers, blurred, glare, cut off, badly read): work/rescan.json, and
-    its summary printed. Items the person chose to skip are left out."""
+    its summary printed. Items the person chose to skip are left out.
+    The page numbers are read first (read_page_numbers: progress per page,
+    kept by the picture's stamp)."""
     from sefer_ocr import rescan
     restore_fixes(book)
+    if (book.work / "layout").is_dir():
+        read_page_numbers(book, progress=progress)
     report = rescan.check(book.work, upload_names=book.upload_names())
     skip = set(book.info.get("rescan_skipped") or [])
     report["rescan"] = [e for e in report["rescan"] if item_id(e) not in skip]

@@ -138,7 +138,11 @@ pages missing by the printed page numbers (with where they go), pages out of
 place or sent twice, and photos that read badly (blurred, glare, shadow, text
 cut off at the edge). Buttons replace a photo, add the missing pages (photos
 or a vFlat PDF), move or remove an image, or skip the request when the book
-is no longer at hand; only the pages changed are read again. Photos read
+is no longer at hand; only the pages changed are read again. The printed page
+number of each photo is read first, page by page with a progress line and
+Stop (a book of 600 pages: a minute or two the first time); the numbers are
+kept by the photo, so the next check, also after fixes on the pages, takes
+seconds. Photos read
 sideways or upside down are turned and read again by themselves. An
 **unclear spot** on a page that otherwise reads well is shown as a crop, to
 type out or replace with a clear close-up photo. Optional, off by default
@@ -282,8 +286,17 @@ that have a whole head: ornaments and specks read as print, which would be
 drawn and translated like a head. Each sign has a tick and pictures of its
 places; take the tick off where the sign is printed (a dash in a heading). A
 digit or letter is offered only on a page whose page number has a box of its
-own, so no page number is lost. Both answers are kept for pages read later;
-the dropped boxes are kept in `work/rescan/head_dropped.jsonl`.
+own, so no page number is lost. A dash standing between two pieces of a head
+or heading is not offered: it is printed, and is joined with them. Both
+answers are kept for pages read later. *Book → Readers' record* lists the
+dropped boxes (*Look at them…*): each is shown cut from its page, and a ticked
+one is put back where it stood and not dropped again.
+
+**After the last question.** When no question on the heads is left, a head
+that is a letter or two from a head the book has all through, standing in its
+place, is mended without asking on every page, and a dash between two pieces
+of a head is joined with them into one line. Each is listed under *Book →
+Readers' record → Check 10 of them*.
 
 **Pages read after your answers.** Once you have answered for a book's heads,
 a head on a page read later that is a letter or two from a head the book has

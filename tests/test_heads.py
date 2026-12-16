@@ -172,7 +172,8 @@ def test_a_family_of_readings_is_one_question(tmp_path):
     assert t["words"] == ["שמחה", "שטחה", "שמהה"] and t["suggest"] in t["words"]
     r = heads.answer(b, t, "שמחה")
     assert r["mended"] == 6 and [_head(b, f"p{n:03d}") for n in range(1, 12)] == ["פניני שמחה"] * 11
-    assert _head(b, "p012") == "פניני שכוחה"                # not one letter apart: left to the second reader
+    # not one letter apart: not in the question; once no question is left, mended as a known head misread (round 13)
+    assert _head(b, "p012") == "פניני שמחה" and r["rest"]["known"] == 1
 
 
 def test_translated_pages_keep_their_translation(tmp_path):
@@ -983,3 +984,160 @@ def test_learn_page_opens_the_group_window_for_a_boxed_word(tmp_path, package, m
     finally:
         w.close()
         qapp.processEvents()
+
+
+# --- round 13: dropped boxes brought back ------------------------------------------------------------------
+def test_dropped_boxes_are_brought_back_as_they_were(tmp_path):
+    b = _signs_book(tmp_path, translated=(5,))
+    _add_pageno(b, "p005")
+    _boxes(b, "p009", [(PN, 300, 500), ("-", 600, 610)])
+    before = {k: _lay(b, k) for k in ("p003", "p005", "p009")}
+    (q,) = heads.twins(b)
+    heads.answer_forms(b, q)                             # all dropped: "-" on p003 and p009, "₪" and "א" on p005
+    boxes = heads.dropped_boxes(b)
+    assert sorted((e["key"], e["text"]) for e in boxes) == [("p003", "-"), ("p005", "א"), ("p005", "₪"), ("p009", "-")]
+    # one "-" back: put back where it stood, marked as the person's; the other "-" stays dropped, so "-" is still dropped
+    r = heads.bring_back(b, [("p003", "h2")])
+    assert r == {"back": 1, "pages": ["p003"]}
+    lay = _lay(b, "p003")
+    assert lay["segments"][-1]["fixed_by"] == heads.BACK_HOW
+    lay["segments"][-1].pop("fixed_by")
+    assert lay == before["p003"]
+    assert [e["key"] for e in heads.dropped_boxes(b)].count("p003") == 0
+    b = Library(b.root.parent).get("heads")
+    assert heads.sign_answers(b)["-"] is True
+    assert heads.apply_answers(b)["pages"] == [] and heads.twins(b) == [] and _heads_of(b, "p003") == [PN, "-"]
+    # both boxes of the translated page back: the page's order as before, each translated as it reads, picture made again
+    (b.work / "out" / "p005.jpg").write_bytes(b"picture")
+    r = heads.bring_back(b, [e["n"] for e in heads.dropped_boxes(b) if e["key"] == "p005"])
+    lay = _lay(b, "p005")
+    for sg in lay["segments"]:
+        sg.pop("fixed_by", None)
+    assert r["back"] == 2 and lay == before["p005"]
+    assert _tr(b, "p005")["h2"] == "₪" and _tr(b, "p005", paras=True)["qh2"] == "₪"
+    assert not (b.work / "out" / "p005.jpg").exists()
+    b = Library(b.root.parent).get("heads")
+    assert heads.sign_answers(b) == {"-": True, "₪": False, "א": False}      # none of them is dropped now
+    assert [e["key"] for e in heads.dropped_boxes(b)] == ["p009"]
+
+
+def test_a_box_dropped_before_round_13_comes_back_beside_its_neighbour(tmp_path):
+    b = _signs_book(tmp_path)
+    (q,) = heads.twins(b)
+    heads.answer_forms(b, q, ["-"], ["₪"])
+    p = heads.dropped_path(b.work)
+    e = json.loads(p.read_text(encoding="utf-8").splitlines()[0])
+    p.write_text(json.dumps({"when": e["when"], "key": e["key"], "box": e["box"]}, ensure_ascii=False) + "\n",
+                 encoding="utf-8")                        # as round 12 kept it: the box alone
+    lay = _lay(b, "p003")
+    lay["segments"].append({"id": "h2", "kind": "text", "role": "head", "bbox": [0, 300, 10, 310], "text": "x"})
+    (b.work / "layout" / "p003.json").write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    assert heads.bring_back(b, [0])["back"] == 1
+    lay = _lay(b, "p003")
+    back = next(sg for sg in lay["segments"] if sg.get("fixed_by") == heads.BACK_HOW)
+    assert back["id"] != "h2" and back["text"] == "-"                       # its id was taken since
+    para = next(x for x in lay["paragraphs"] if x["segs"] == [back["id"]])
+    assert para["stream"] == "0:h" and para["id"] in lay["streams"][1]["paragraphs"]
+    assert [sg["id"] for sg in lay["segments"]].index(back["id"]) == [sg["id"] for sg in lay["segments"]].index("h1") + 1
+    assert heads.dropped_boxes(b) == []
+
+
+def test_readers_record_brings_dropped_boxes_back(tmp_path, monkeypatch):
+    b = _signs_book(tmp_path, pictures=(3, 5))
+    (q,) = heads.twins(b)
+    heads.answer_forms(b, q)
+    lib = Library(b.root.parent)
+    monkeypatch.setattr(jobs, "rescan_report", lambda book: {"rescan": [], "unclear_words": []})
+    w, qapp = _window(tmp_path, monkeypatch, lib)
+    try:
+        from preserved_translations.desktop import book_menu as M
+        from preserved_translations.desktop.ask_dialogs import DroppedHeadsDialog
+        dlg = M.ReadersDialog(w.book(), w)
+        assert not dlg.b_dropped.isHidden()
+        assert dlg.dropped.text() == "2 boxes of one sign dropped from the running heads of 2 pages: “-”\u200e, “₪”\u200e."
+        pick = DroppedHeadsDialog(w.book(), heads.dropped_boxes(w.book()), dlg)
+        assert pick.pictures == 2 and not pick.b_back.isEnabled()
+        pick.ticks[1].setChecked(True)
+        assert pick.b_back.text() == "Bring back the ticked box"
+        pick.b_back.click()
+        assert pick.picked == [1]
+        monkeypatch.setattr(DroppedHeadsDialog, "exec", lambda self: (self.ticks[1].setChecked(True), self.back(),
+                                                                      self.result())[-1])
+        dlg.bring_back()
+        assert _heads_of(b, "p005") == [PN, "₪", "א"] and "1 box put back in the running heads of 1 page" in w.log.toPlainText()
+        assert dlg.dropped.text() == "1 box of one sign dropped from the running heads of 1 page: “-”\u200e."
+    finally:
+        w.close()
+        qapp.processEvents()
+
+
+def test_chat_tool_brings_dropped_boxes_back(tmp_path):
+    pytest.importorskip("mcp")
+    from preserved_translations import mcp_server
+    from .test_mcp_tools import caller
+    b = _signs_book(tmp_path)
+    call = caller(mcp_server.build(Library(b.root.parent)))
+    assert call("dropped_head_boxes", book_id="heads") == "No head box was dropped."
+    heads.answer_forms(b, heads.twins(b)[0])
+    got = json.loads(call("dropped_head_boxes", book_id="heads"))
+    assert sorted(x["place"] for x in got) == ["p003:h2", "p005:h2"] and {x["read"] for x in got} == {"-", "₪"}
+    assert call("dropped_head_boxes", book_id="heads", bring_back=["p004:h9"]).startswith("Not brought back")
+    assert call("dropped_head_boxes", book_id="heads", bring_back=["p005:h2"]) == \
+        "1 box put back in the running heads of 1 page."
+    assert _heads_of(b, "p005") == [PN, "₪", "א"]
+    assert [x["place"] for x in json.loads(call("dropped_head_boxes", book_id="heads"))] == ["p003:h2"]
+
+
+# --- round 13: a dash inside a head or heading is joined; near-readings left after the last answer -------------
+def test_a_dash_between_two_heads_is_joined_after_the_last_answer_not_dropped(tmp_path):
+    b = _signs_book(tmp_path, translated=(3,))
+    _boxes(b, "p003", [(PN, 300, 500), ("חודש השמחה", 620, 760), ("-", 600, 612), ("משנכנס אדר", 520, 590),
+                       ("₪", 900, 910)], translated=True)
+    assert heads.find_dashes(b.work) == [["p003", ["h2", "h3", "h4"], "חודש השמחה - משנכנס אדר", "head"]]
+    (q,) = heads.twins(b)
+    assert [f["read"] for f in q["forms"]] == ["₪"]          # the dash is not offered for dropping
+    r = heads.answer_forms(b, q)
+    assert r["rest"]["dashes"] == 1 and r["rest"]["pages"] == ["p003"]
+    assert _heads_of(b, "p003") == [PN, "חודש השמחה - משנכנס אדר"]
+    assert _tr(b, "p003")["h2"] == "EN[חודש השמחה] EN[-] EN[משנכנס אדר]"     # a translated page keeps its words
+    assert "1 dash between two pieces of a head joined with them into one line" in heads.said_forms(q, r, ["₪"])
+    (e,) = [x for x in gold.settled(b) if x["rule"] == "head-dash"]
+    assert e["ocr"] == "חודש השמחה - משנכנס אדר" and e["by"] == "dash in a head"
+
+
+def test_a_dash_inside_a_heading_joins_the_heading(tmp_path):
+    b = _signs_book(tmp_path)
+    lay = _lay(b, "p003")
+    for i, (t, x0, x1) in enumerate((("כעת", 620, 700), ("פרשיות", 480, 590)), 1):
+        lay["segments"].append({"id": f"g{i}", "kind": "text", "role": "heading", "bbox": [x0, 190, x1, 230],
+                                "text": t, "lines": [{"bbox": [x0, 190, x1, 230], "text": t}]})
+        lay["paragraphs"].append({"id": f"qg{i}", "stream": "0:0", "segs": [f"g{i}"], "role": "heading"})
+        lay["streams"][0]["paragraphs"].append(f"qg{i}")
+    h2 = next(sg for sg in lay["segments"] if sg["id"] == "h2")      # the "-" of the book, inside the heading
+    h2.update(bbox=[600, 205, 612, 210], lines=[{"bbox": [600, 205, 612, 210], "text": "-"}])
+    (b.work / "layout" / "p003.json").write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    assert heads.find_dashes(b.work) == [["p003", ["g1", "h2", "g2"], "כעת - פרשיות", "heading"]]
+    r = heads.answer_forms(b, heads.twins(b)[0])
+    assert r["rest"]["dashes"] == 1
+    lay = _lay(b, "p003")
+    assert next(p for p in lay["paragraphs"] if p["id"] == "qg1")["segs"] == ["g1", "h2"]
+    assert "qh2" not in [p["id"] for p in lay["paragraphs"]] and "qh2" not in lay["streams"][1]["paragraphs"]
+    assert next(sg for sg in lay["segments"] if sg["id"] == "h2")["role"] == "heading"
+    assert [x["seg"] for x in gold.settled(b) if x["rule"] == "head-dash"] == ["h2"]
+    assert heads.find_dashes(b.work) == [] and heads.twins(b) == []
+
+
+def test_near_readings_left_after_the_last_answer_are_mended_and_listed(tmp_path, monkeypatch):
+    _word_list(monkeypatch, {"שער": 1358, "יסודות": 300, "השמחה": 500})
+    b = _book(tmp_path, KNOWN_BOOK + [GOOD, "שעו יסורות השמחה", GOOD, GOOD, "שער יסורות"])
+    (t,) = heads.twins(b)
+    r = heads.answer(b, t, "שער")
+    assert r["rest"] == {"mended": 1, "translated": 0, "kept": 0, "pages": ["p016"], "dashes": 0, "known": 1}
+    assert _head(b, "p016") == GOOD and _head(b, "p019") == "שער יסורות"     # not the same number of words: left
+    assert "1 head a letter or two from a head of the book mended" in heads.said(r, "שער")
+    assert [x["where"]["key"] for x in gold.settled(b) if x["rule"] == "head-known"] == ["p016"]
+    # the rule turned off by the book's record: nothing more is mended after an answer
+    b2 = _book(tmp_path / "b2", KNOWN_BOOK + [GOOD, "שעו יסורות השמחה", GOOD])
+    monkeypatch.setattr(gold, "book_policy", lambda book: {"off": ["head-known"], "on": [], "trust": []})
+    r = heads.answer(b2, heads.twins(b2)[0], "שער")
+    assert r["rest"]["known"] == 0 and _head(b2, "p016") == "שעו יסורות השמחה"

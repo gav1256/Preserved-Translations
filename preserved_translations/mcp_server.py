@@ -70,6 +70,32 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         with contextlib.redirect_stdout(buf):
             return fn(*a, **kw)
 
+    def first_check(b, at_once: int = 40) -> str:
+        """A book not checked yet with many page numbers to read from its
+        pictures: read them `at_once` at a time (about a second each), so a
+        chat call does not run for minutes. "" when the check can be made now."""
+        from .errors import Stopped
+        if (b.work / "rescan.json").exists() or not (b.work / "layout").is_dir():
+            return ""
+        left = jobs.numbers_to_read(b)
+        if left <= at_once:
+            return ""
+        seen: list[int] = []
+
+        def progress(done, total, note=""):
+            seen.append(int(done))
+            if done >= at_once and done < total:
+                raise Stopped()
+        try:
+            jobs.read_page_numbers(b, progress=progress)
+        except Stopped:
+            pass
+        left = jobs.numbers_to_read(b)
+        if not left:
+            return ""
+        return (f"Checking the pages: the printed page numbers are read from the photos, {left} photos "
+                "left (about a second each). Call this tool again to go on.")
+
     @server.tool()
     def list_books() -> str:
         """Books in the Preserved Translations library with their progress
@@ -156,6 +182,9 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         translation for it."""
         from sefer_ocr import rescan
         b = lib.get(book_id)
+        wait = first_check(b)
+        if wait:
+            return wait
         rep = jobs.rescan_report(b)
         if not rep.get("images"):
             return "This book has not been read yet: call read_pages first."
@@ -444,6 +473,9 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         fix_unclear_word (for a group: with "places", one answer for all)."""
         from . import spots
         b = lib.get(book_id)
+        wait = first_check(b)
+        if wait:
+            return wait
         rep = jobs.rescan_report(b)
         found = [e for e in rep.get("rescan", []) if e.get("action") == "unclear"]
         rows = jobs.word_rows(b, rep, limit=60)
@@ -585,6 +617,27 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         return json.dumps(got, ensure_ascii=False, indent=1) if got else "No running head is read two ways."
 
     @server.tool()
+    def dropped_head_boxes(book_id: str, bring_back: list[str] | None = None) -> str:
+        """Head boxes of one sign dropped by an answer to "boxes_of_one_sign"
+        (each: "place" = page key and box id, "read" = the sign). If the
+        person says one held a letter, number or sign of the page, call
+        again with bring_back = its places: the box is put back as read and
+        is not dropped again."""
+        from . import heads
+        b = lib.get(book_id)
+        if bring_back:
+            want = [tuple(str(x).split(":", 1)) for x in bring_back if ":" in str(x)]
+            have = {(e["key"], e["id"]) for e in heads.dropped_boxes(b)}
+            bad = [":".join(w) for w in want if w not in have]
+            if bad or not want:
+                return "Not brought back: no such dropped box: " + ", ".join(bad or map(str, bring_back)) + "."
+            r = heads.bring_back(b, [list(w) for w in want])
+            return (f"{r['back']} box{'' if r['back'] == 1 else 'es'} put back in the running heads of "
+                    f"{len(r['pages'])} page{'' if len(r['pages']) == 1 else 's'}.")
+        got = [{"place": f"{e['key']}:{e['id']}", "read": e["text"]} for e in heads.dropped_boxes(b)]
+        return json.dumps(got, ensure_ascii=False, indent=1) if got else "No head box was dropped."
+
+    @server.tool()
     def answer_head_twin(book_id: str, twin: str, printed: str = "", same_word: list[str] | None = None,
                          other_heads: list[str] | None = None) -> str:
         """The person's answer for one head_twins entry (never your own
@@ -623,7 +676,7 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
             return "Not saved: say which of read_like_it are the same word (same_word) and which are other heads."
         r = quiet(heads.answer, b, t, printed, same, other)
         if not printed and len(t["words"]) == 1:
-            return "Noted: they are other heads. Not asked again."
+            return "Noted: they are other heads. Not asked again." + heads.said_rest(r)
         return heads.said(r, printed)
 
     @server.tool()
