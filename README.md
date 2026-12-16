@@ -308,8 +308,10 @@ again (chat: `check_settled_word` with `split_back`).
 **Find the page pictures (Book menu).** A book whose pages were read but whose
 pictures are not here (a backup made without pictures) gets them back from a
 folder of its photos: each page takes the photo whose ink lies where the
-page's lines are (a photo of another crop or size is cut and scaled to fit).
-On Pninei Simcha all but the pages without a photo were found.
+page's lines are (a photo of another crop or size is cut and scaled to fit,
+one taken sideways is turned). On Pninei Simcha 576 of the 591 pages that
+have a photo got the right one and none a wrong one; the rest (title pages
+with no lines read, contents pages of dot leaders) are listed.
 
 **Pages read after your answers.** Once you have answered for a book's heads,
 a head on a page read later that is a letter or two from a head the book has

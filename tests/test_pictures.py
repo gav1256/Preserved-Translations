@@ -122,3 +122,21 @@ def test_window_finds_pictures(tmp_path, monkeypatch):
     finally:
         w.close()
         qapp.processEvents()
+
+
+def test_a_photo_taken_sideways_is_turned(tmp_path):
+    b = _book(tmp_path, [7, 8])
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    _draw(_lines(7)).rotate(90, expand=True).save(photos / "1.png")         # on its side
+    _draw(_lines(8)).rotate(270, expand=True).save(photos / "2.png")
+    r = pictures.find_in_folder(b, photos)
+    assert r["found"] == 2
+    found = json.loads(pictures.found_path(b.work).read_text(encoding="utf-8"))
+    assert (found["p001"]["how"], found["p001"]["turned"]) == ("turned", 270)
+    assert found["p002"]["turned"] == 90
+    with Image.open(b.work / "pages" / "p001.png") as im:
+        assert im.size == (W, H)
+        a = np.array(im.convert("L"))
+    x0, y0, x1, y1 = _lines(7)[3]
+    assert (a[y0 + 8:y1 - 8, x0:x1] < 128).mean() > 0.4

@@ -9,7 +9,8 @@ not just above, below or beside them (a neighbouring page of the same book
 has lines in the same places, but not the same short lines and headings).
 
 * A photo of the very size of the page is tried as it is first (one of a
-  size no other photo has, when most of its ink lies on the page's lines).
+  size no other photo has, when most of its ink lies on the page's lines),
+  and one of that size turned on its side, turned either way.
 * Else the photo is fitted: its rows and columns of ink against the
   layout's lines give the scale and shift (each side on its own: a photo
   cropped or flattened another way), and the fit is checked line by line.
@@ -32,6 +33,7 @@ MIN_FIT = 0.05        # a photo is the page's when its lines fit at least this w
 MARGIN = 0.05         # ... and this much better than the next photo tried
 WINDOW = 12           # photos tried on each side of the place where the page is expected
 SAME_EXPLAINED = 0.6  # a photo of a size of its own: taken as it is when this share of its ink lies on the page's lines
+MAX_STRETCH = 0.1     # a photo fitted with one side scaled more than this share beyond the other is not the page
 REFINE = 3            # photos fitted line by line (the best by rows and columns of ink)
 EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp"}
 
@@ -103,14 +105,17 @@ def line_fit(ink, lines: list, tf=(1.0, 1.0, 0.0, 0.0), q: float = 20) -> float:
 class Photo:
     """A photo at half size: its ink, and its rows and columns of ink (made once)."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, turn: int = 0):
         import cv2
         import numpy as np
         from PIL import Image
-        self.path = Path(path)
+        self.path, self.turn = Path(path), turn
         with Image.open(self.path) as im:
-            self.size = im.size
-            g = np.array(im.convert("L"))
+            g = im.convert("L")
+            if turn:
+                g = g.rotate(turn, expand=True)      # degrees, counter-clockwise
+            self.size = g.size
+            g = np.array(g)
         g = cv2.resize(g, (max(1, g.shape[1] // D), max(1, g.shape[0] // D)), interpolation=cv2.INTER_AREA)
         self.ink = _ink(g)
         blob = cv2.morphologyEx(self.ink, cv2.MORPH_CLOSE, np.ones((1, 9), np.uint8))
@@ -211,6 +216,8 @@ def fit(lay: dict, ph: Photo, lines: list | None = None, as_is: bool = True) -> 
             if f > best[0]:
                 best = (f, tf)
     f, (sx, sy, tx, ty) = best
+    if abs(sx / sy - 1) > MAX_STRETCH:
+        f = -1.0                    # one side scaled far more than the other: lines that fit by chance
     return f, (sx, sy, tx * D, ty * D)
 
 
@@ -231,8 +238,10 @@ def missing(book) -> list[str]:
     return out
 
 
-def put_picture(book, key: str, photo: Path, tf: tuple) -> Path:
-    """The photo cut and scaled to the frame of page KEY's layout, saved as its picture."""
+def put_picture(book, key: str, photo: Path, tf: tuple, turn: int = 0) -> Path:
+    """The photo (turned TURN degrees counter-clockwise: one taken
+    sideways) cut and scaled to the frame of page KEY's layout, saved as
+    its picture."""
     import cv2
     import numpy as np
     from PIL import Image
@@ -242,6 +251,8 @@ def put_picture(book, key: str, photo: Path, tf: tuple) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     with Image.open(photo) as im:
         im = im.convert("RGB") if im.mode not in ("RGB", "L") else im.copy()
+    if turn:
+        im = im.rotate(turn, expand=True)
     if tuple(tf) == (1.0, 1.0, 0.0, 0.0) and im.size == (W, H):
         pic = im
     else:
@@ -285,6 +296,7 @@ def find_in_folder(book, folder, progress=None, keys: list[str] | None = None, a
     by_size = Counter(sizes)
     drift: list[float] = []                  # photo place minus expected place, of the pages found so far
     cache: dict[int, Photo] = {}
+    turned: dict[tuple, Photo] = {}
     out = {"found": 0, "pages": len(want), "photos": len(photos), "by_size": 0, "not_found": []}
     if progress:
         progress(0, len(want), "")
@@ -302,6 +314,8 @@ def find_in_folder(book, folder, progress=None, keys: list[str] | None = None, a
             for i in list(cache):
                 if i < int(at) - 2 * WINDOW:
                     del cache[i]
+            for k in [k for k in turned if k[0] < int(at) - 2 * WINDOW]:
+                del turned[k]
             got = None
             if len(lines) >= 3:
                 for i in near:
@@ -311,31 +325,44 @@ def find_in_folder(book, folder, progress=None, keys: list[str] | None = None, a
                         except (OSError, ValueError):
                             continue
                 half = [[v / D for v in b] for b in lines]
-                same = [i for i in near if as_is and i in cache and list(cache[i].size) == list(lay.get("size") or [])]
+                size = tuple(lay.get("size") or [])
                 one = (1.0, 1.0, 0.0, 0.0)
-                tried = [(score(cache[i], half, one), i, one) for i in same]
-                # a photo of a size no other photo has, where the lines lie on its ink: a page of dot
-                # leaders or of words set apart fits its lines less well, and its size alone tells
-                tried = [t for t in tried if t[0] >= MIN_FIT or (
-                    by_size[tuple(cache[t[1]].size)] == 1 and explained(cache[t[1]], half, one) >= SAME_EXPLAINED)]
+                tried = []
+                for i in near if as_is else []:
+                    if i not in cache:
+                        continue
+                    if tuple(cache[i].size) == size:
+                        ph = cache[i]
+                    elif tuple(cache[i].size) == size[::-1]:      # taken sideways: turned either way
+                        for turn in (90, 270):
+                            if (i, turn) not in turned:
+                                turned[(i, turn)] = Photo(photos[i], turn)
+                        ph = max((turned[(i, t)] for t in (90, 270)), key=lambda p: score(p, half, one))
+                    else:
+                        continue
+                    f = score(ph, half, one)
+                    # a photo of a size no other photo has, where the lines lie on its ink: a page of dot
+                    # leaders or of words set apart fits its lines less well, and its size alone tells
+                    if f >= MIN_FIT or (by_size[tuple(cache[i].size)] == 1 and
+                                        explained(ph, half, one) >= SAME_EXPLAINED):
+                        tried.append((f, i, one, ph.turn))
                 if not tried:
                     ranked = sorted(((rough(lay, lines, cache[i])[0], i) for i in near if i in cache), reverse=True)
-                    tried = []
                     for _, i in ranked[:REFINE]:
                         f, tf = fit(lay, cache[i], lines, as_is=as_is)
-                        tried.append((f, i, tf))
+                        tried.append((f, i, tf, 0))
                 tried.sort(key=lambda t: -t[0])
                 if tried and tried[0][0] >= MIN_FIT and (len(tried) < 2 or tried[0][0] - tried[1][0] >= MARGIN):
                     got = tried[0]
             if got is None:
                 out["not_found"].append(key)
             else:
-                f, i, tf = got
-                put_picture(book, key, photos[i], tf)
+                f, i, tf, turn = got
+                put_picture(book, key, photos[i], tf, turn)
                 used.add(str(photos[i]))
                 same_size = tuple(tf) == (1.0, 1.0, 0.0, 0.0)
-                found[key] = {"photo": str(photos[i]), "fit": round(f, 3), "how": "as it is" if same_size else "fitted",
-                              "tf": [round(float(v), 4) for v in tf]}
+                found[key] = {"photo": str(photos[i]), "fit": round(f, 3), "how": ("turned" if turn else "as it is") if same_size else "fitted",
+                              "tf": [round(float(v), 4) for v in tf], **({"turned": turn} if turn else {})}
                 out["found"] += 1
                 out["by_size"] += same_size
                 drift.append(i - pos.get(key, 0) * ratio)
