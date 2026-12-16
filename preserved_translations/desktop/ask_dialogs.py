@@ -387,16 +387,17 @@ class DroppedHeadsDialog(QDialog):
         counts: dict[str, int] = {}
         for e in boxes:
             counts[e["sign"]] = counts.get(e["sign"], 0) + 1
-        srow = QHBoxLayout()
-        srow.addWidget(QLabel("Never drop this sign on pages read later:"))
-        for sign, n in sorted(counts.items(), key=lambda kv: -kv[1]):
+        v.addWidget(QLabel("Never drop this sign on the pages read later:"))
+        srow = QGridLayout()
+        per_row = 8
+        for k, (sign, n) in enumerate(sorted(counts.items(), key=lambda kv: -kv[1])):
             t = QCheckBox(f"“{sign}”\u200e ({n})")
             t.setToolTip("Boxes of this sign stay in the running heads of the pages read from now on. "
                          "The boxes dropped already stay dropped unless you tick them below.")
             t.toggled.connect(self._count)
             self.sign_ticks[sign] = t
-            srow.addWidget(t)
-        srow.addStretch(1)
+            srow.addWidget(t, k // per_row, k % per_row)
+        srow.setColumnStretch(per_row, 1)
         v.addLayout(srow)
         inner = QWidget()
         g = QGridLayout(inner)
