@@ -1,0 +1,25 @@
+Daflingo for Mac: translate scanned books, page by page
+=======================================================
+
+Needs macOS 15 (Sequoia) or newer. Use the download that matches your Mac:
+mac-arm64 for Apple silicon (M1 and later), mac-intel for Intel Macs.
+
+1. Drag Daflingo.app into your Applications folder.
+2. The first time, open it from Applications with a right-click (or
+   Control-click) and choose "Open", then "Open" again. If macOS still
+   refuses, go to System Settings > Privacy & Security, scroll down and
+   click "Open Anyway". (The app is open source and not yet signed by
+   Apple, so macOS asks once.)
+3. The OCR reader (Tesseract) with Hebrew: install Homebrew from
+   https://brew.sh, then in Terminal run:
+       brew install tesseract tesseract-lang
+4. In Daflingo open Settings > API keys and paste your Claude and/or
+   OpenAI key. Keys are kept in your Mac's Keychain.
+5. Import a book: a PDF, page photos, a vFlat scan folder or a Sefer
+   Scanner package. Press "Read pages", then "Translate".
+
+You pay your AI provider directly for what you translate. Only the text is
+sent to the AI model, never your page images.
+
+https://daflingo.com  ·  Daflingo is operated by Kav LLC, a Wyoming limited liability company.
+Open source: https://github.com/gav1256/Preserved-Translations

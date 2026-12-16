@@ -95,20 +95,35 @@ jobs:
           python packaging/smoke_mcp.py "$app" mcp
           lipo -archs "$app"
           ditto -c -k --keepParent "dist/Preserved Translations.app" PreservedTranslations-${{ matrix.name }}.zip
+          # the Daflingo download: the app plus how to open it the first time
+          mkdir -p Daflingo
+          cp -R "dist/Preserved Translations.app" "Daflingo/Daflingo.app"
+          cp packaging/mac/START_HERE.txt Daflingo/
+          ditto -c -k --keepParent Daflingo Daflingo-${{ matrix.name }}.zip
       - name: Check the built app (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
           "dist/Preserved Translations/pt-mcp.exe" selftest
           python packaging/smoke_mcp.py "dist/Preserved Translations/pt-mcp.exe"
+          rc=0; echo | "dist/Preserved Translations/pt-mcp.exe" set-key no-such-backend || rc=$?; test $rc -eq 2
           7z a PreservedTranslations-${{ matrix.name }}.zip "./dist/Preserved Translations"
+          # the Daflingo download: the app plus INSTALL.bat (shortcuts, Tesseract, API keys)
+          mkdir -p Daflingo
+          cp -r "dist/Preserved Translations" Daflingo/app
+          cp packaging/windows/INSTALL.bat packaging/windows/install.ps1 packaging/windows/START_HERE.txt Daflingo/
+          7z a Daflingo-${{ matrix.name }}.zip ./Daflingo
 
       - uses: actions/upload-artifact@v4
         with:
           name: PreservedTranslations-${{ matrix.name }}
-          path: PreservedTranslations-*.zip
+          path: |
+            PreservedTranslations-*.zip
+            Daflingo-*.zip
       - name: Attach to the release (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: PreservedTranslations-*.zip
+          files: |
+            PreservedTranslations-*.zip
+            Daflingo-*.zip

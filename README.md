@@ -385,6 +385,21 @@ website`). See [docs/WEBSITE.md](docs/WEBSITE.md).
 
 ## Setup
 
+**The Daflingo download** (from [daflingo.com](https://daflingo.com) or the
+newest release here) comes in four builds: `Daflingo-windows-x64.zip`,
+`Daflingo-windows-arm64.zip`, `Daflingo-mac-arm64.zip` (Apple silicon) and
+`Daflingo-mac-intel.zip` (Mac builds need macOS 15+ and are not signed yet;
+`packaging/mac/START_HERE.txt` says how to open them the first time).
+
+**Windows:** unzip and double-click `INSTALL.bat` (`packaging/windows/`). It copies the app to
+`%LOCALAPPDATA%\Daflingo\app`, adds Desktop and Start-menu icons, installs
+Tesseract with Hebrew if missing (winget), and asks for a Claude and/or OpenAI
+key, stored in the Windows Credential Manager through `pt-mcp.exe set-key
+<backend>` (key read from stdin). Releases are built by the "Desktop app"
+workflow when a `v*` tag is pushed.
+
+**From source:**
+
 ```
 sudo apt install tesseract-ocr tesseract-ocr-heb culmus   # OCR + Hebrew fonts
 pip install -r requirements.txt

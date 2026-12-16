@@ -90,6 +90,13 @@ def test_site_makes_no_outside_requests():
         text = website._asset(name)
         urls = re.findall(r"https?://[^\s\"\')]+", text)
         assert urls == (["https://www.sefaria.org/"] if name == "reader.js" else []), name
+        if name == "reader.js":
+            # the one fetch is the hosted mode's (window.PT_JSON, Daflingo Learning): the book's
+            # own data files, by the same relative path the exported site loads as scripts
+            assert text.count("fetch(") == 1
+            hosted = text[text.index("if (window.PT_JSON)"):text.index("var s = document.createElement")]
+            assert 'fetch(src.replace(/\\.js$/, ".json"), { credentials: "same-origin" })' in hosted
+            text = text.replace(hosted, "")
         assert "fetch(" not in text and "XMLHttpRequest" not in text and "sendBeacon" not in text
     js = website._asset("reader.js")
     assert 'rel = "noopener noreferrer"' in js and js.count("sefaria.org") == 1

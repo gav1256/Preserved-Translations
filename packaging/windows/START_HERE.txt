@@ -1,0 +1,19 @@
+Daflingo: translate scanned books, page by page
+===============================================
+
+1. Double-click INSTALL.bat once. It puts Daflingo in your user folder,
+   adds a Desktop icon, installs the OCR reader (Tesseract) with Hebrew if
+   it is missing, and asks for your Claude and/or OpenAI API key.
+2. Open Daflingo and import a book: a PDF, page photos, a vFlat scan folder
+   or a Sefer Scanner package. Press "Read pages", then "Translate".
+3. Make the edition you want: the translated pages, a facing-page edition,
+   a clean PDF or Word file, or a reading website.
+
+You pay your AI provider directly for what you translate. Only the text is
+sent to the AI model, never your page images.
+
+To update, download the new zip and run INSTALL.bat again: your books and
+settings are kept.
+
+https://daflingo.com  ·  Daflingo is operated by Kav LLC, a Wyoming limited liability company.
+Open source: https://github.com/gav1256/Preserved-Translations
