@@ -1659,7 +1659,7 @@ class Main(BookMenu, QMainWindow):
                 return
             r = heads.answer_forms(b, t, got[0], got[1])
             said = heads.said_forms(t, r, got[0])
-            self.say(said)
+            self.say("\u200e" + said)                   # a sentence that starts with a Hebrew head stays left to right
             self.show_rescan(self.book())
             undo = r.get("undo") or {}
             if undo.get("places"):
@@ -1685,7 +1685,7 @@ class Main(BookMenu, QMainWindow):
         b = self.book()                              # the answer is in book.json now
         said = (heads.said(r, printed) if printed or len(t["words"]) > 1 else
                 "Noted: they are other heads. Not asked again." + heads.said_rest(r))
-        self.say(said)
+        self.say("\u200e" + said)
         self.show_rescan(b)
         if (r.get("undo") or {}).get("token"):
             self._offer_head_undo(said, r["undo"]["token"])
@@ -1693,7 +1693,7 @@ class Main(BookMenu, QMainWindow):
     def _offer_head_undo(self, said: str, token: str):
         """After an answer on the running heads: what it did, with Undo (heads.undo_answer)."""
         from .. import heads
-        self.offer_undo(said.split(" No question on the running heads is left.")[0],
+        self.offer_undo("Last answer: " + said.split(" No question on the running heads is left.")[0],
                         lambda book: heads.said_undo(heads.undo_answer(book, token)))
 
     def head_undo(self):

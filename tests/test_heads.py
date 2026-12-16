@@ -1517,7 +1517,7 @@ def test_window_and_chat_take_back_a_head_answer(tmp_path, monkeypatch):
         w.rescan_table.selectRow(twin_row())
         assert w.b_head_undo.isHidden()                              # nothing answered yet
         w.twin_ask(ask=lambda t: "שער")
-        assert not w.undo_row.isHidden() and w.undo_lbl.text().startswith("“שער” put into the running head of 7 pages")
+        assert not w.undo_row.isHidden() and w.undo_lbl.text().startswith("Last answer: “שער” put into the running head of 7 pages")
         w.b_undo.click()                                             # the line above the messages
         assert _files(b) == start and "Undone: the answer is taken back" in w.log.toPlainText()
         assert w.undo_row.isHidden()
