@@ -688,6 +688,32 @@ def _half_of(m, it) -> int:
     return 0
 
 
+def _pdf_text_string(text: str) -> str:
+    """A PDF text string: plain ASCII as it is, anything else as UTF-16BE
+    with its byte-order mark (what the PDF standard reads as Unicode)."""
+    if text.isascii() and text.isprintable():
+        return "(" + text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)") + ")"
+    return "<" + ("\ufeff" + text).encode("utf-16-be").hex().upper() + ">"
+
+
+def _set_page_labels(doc, labels: list) -> None:
+    """The catalog's /PageLabels written here rather than by PyMuPDF's
+    set_page_labels, which before 2.0 stored a Hebrew prefix as UTF-8 bytes
+    (a viewer shows them as junk). The Intel-Mac and Windows-ARM64 builds
+    use PyMuPDF 1.28.2, the last with wheels for those machines."""
+    nums = []
+    for r in sorted(labels, key=lambda r: r["startpage"]):
+        rule = ""
+        if r.get("style"):
+            rule += "/S/" + r["style"]
+        if r.get("prefix"):
+            rule += "/P" + _pdf_text_string(r["prefix"])
+        if r.get("firstpagenum", 1) != 1:
+            rule += "/St " + str(int(r["firstpagenum"]))
+        nums.append(f"{int(r['startpage'])}<<{rule}>>")
+    doc.xref_set_key(doc.pdf_catalog(), "PageLabels", "<</Nums[" + " ".join(nums) + "]>>")
+
+
 def _pdf_housekeeping(doc, numbers: list, rtl: bool, title: str | None, hebrew: bool) -> None:
     """What a reader's viewer wants to know: the title, the printed page
     numbers as page labels (so "go to page 17" is the book's 17), and for
@@ -719,7 +745,7 @@ def _pdf_housekeeping(doc, numbers: list, rtl: bool, title: str | None, hebrew: 
                 labels[0] = {"startpage": 0, "prefix": "", "style": "D", "firstpagenum": labels[0]["firstpagenum"] - j}
             elif j:
                 labels.insert(0, {"startpage": 0, "prefix": "", "style": "D", "firstpagenum": 1})
-            doc.set_page_labels(labels)
+            _set_page_labels(doc, labels)
         cat = doc.pdf_catalog()
         if rtl:
             doc.xref_set_key(cat, "ViewerPreferences", "<</Direction/R2L>>")

@@ -1489,8 +1489,23 @@ def set_page_aside(book: Book, stem: str) -> Path | None:
     dest = book.work / "audit" / "earlier"
     dest.mkdir(parents=True, exist_ok=True)
     for f in files:
-        os.replace(f, dest / f.name)
+        _replace_patiently(f, dest / f.name)
     return dest
+
+
+def _replace_patiently(src: Path, dst: Path, tries: int = 20) -> None:
+    """os.replace, waiting a moment while Windows reports the file in use:
+    a virus scanner or the search indexer often holds a just-written file
+    for a fraction of a second. A file kept open (a viewer) still fails."""
+    import time
+    for i in range(tries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(0.1)
 
 
 def retranslate_page(book: Book, stem: str, provider: str, **kw) -> list[str]:

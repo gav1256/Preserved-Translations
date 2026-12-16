@@ -13,15 +13,32 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        include:
+          - {os: macos-latest, name: mac-arm64}         # Apple Silicon (M1 and later)
+          - {os: macos-15-intel, name: mac-intel}       # Intel Macs
+          - {os: windows-latest, name: windows-x64}
+          - {os: windows-11-arm, name: windows-arm64}   # Snapdragon / ARM Windows laptops
     runs-on: ${{ matrix.os }}
+    name: build (${{ matrix.name }})
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Python packages
-        run: pip install -r requirements-desktop.txt pyinstaller pytest
+        shell: bash
+        run: |
+          # PyMuPDF 2.x ships no Intel-Mac or Windows-ARM64 wheels; 1.28.2 is the last with both
+          : > constraints.txt
+          if [ "${{ matrix.name }}" = mac-intel ] || [ "${{ matrix.name }}" = windows-arm64 ]; then
+            echo "pymupdf==1.28.2" >> constraints.txt
+          fi
+          # cryptography 49+ has no Intel-Mac wheel; a source build links an OpenSSL the app can't load
+          if [ "${{ matrix.name }}" = mac-intel ]; then
+            echo "cryptography==48.0.1" >> constraints.txt
+          fi
+          pip install -c constraints.txt -r requirements-desktop.txt pyinstaller pytest
+          python -c "import platform, pymupdf; print(platform.machine(), 'PyMuPDF', pymupdf.VersionBind)"
 
       - name: Hebrew fonts (Noto Serif Hebrew, SIL Open Font License)
         shell: bash
@@ -29,7 +46,7 @@ jobs:
           mkdir -p preserved_translations/fonts
           base=https://github.com/notofonts/notofonts.github.io/raw/main/fonts/NotoSerifHebrew/hinted/ttf
           for f in NotoSerifHebrew-Regular.ttf NotoSerifHebrew-Bold.ttf; do
-            curl -fsSL -o preserved_translations/fonts/$f $base/$f
+            curl -fsSL --retry 5 --retry-all-errors -o preserved_translations/fonts/$f $base/$f
             python -c "from PIL import ImageFont; ImageFont.truetype('preserved_translations/fonts/$f', 20)"
           done
 
@@ -40,13 +57,25 @@ jobs:
           mkdir -p packaging/native
           # Pillow dlopens "libfribidi.dylib" by that exact name (native.py)
           cp -L "$(brew --prefix fribidi)/lib/libfribidi.0.dylib" packaging/native/libfribidi.dylib
-      - name: FriBiDi for right-to-left text (Windows)
-        if: runner.os == 'Windows'
+      - name: FriBiDi for right-to-left text (Windows x64)
+        if: matrix.name == 'windows-x64'
         shell: bash
         run: |
           C:/msys64/usr/bin/bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-fribidi"
           mkdir -p packaging/native
           cp C:/msys64/ucrt64/bin/libfribidi-0.dll packaging/native/fribidi.dll
+      - name: FriBiDi for right-to-left text (Windows ARM64, built from source with MSVC)
+        if: matrix.name == 'windows-arm64'
+        shell: bash
+        run: |
+          pip install meson ninja
+          v=1.0.16
+          curl -fsSL --retry 5 --retry-all-errors -o fribidi.tar.xz https://github.com/fribidi/fribidi/releases/download/v$v/fribidi-$v.tar.xz
+          mkdir -p ../fribidi-src && tar -xf fribidi.tar.xz -C ../fribidi-src --strip-components=1 && rm fribidi.tar.xz
+          meson setup ../fribidi-build ../fribidi-src --vsenv --buildtype=release -Ddocs=false -Dbin=false -Dtests=false
+          meson compile -C ../fribidi-build
+          mkdir -p packaging/native
+          cp "$(find ../fribidi-build -name 'fribidi-0.dll' | head -1)" packaging/native/fribidi.dll
 
       - name: Tests (no OCR on the build machines)
         shell: bash
@@ -64,18 +93,19 @@ jobs:
           app="dist/Preserved Translations.app/Contents/MacOS/Preserved Translations"
           "$app" selftest
           python packaging/smoke_mcp.py "$app" mcp
-          ditto -c -k --keepParent "dist/Preserved Translations.app" PreservedTranslations-mac.zip
+          lipo -archs "$app"
+          ditto -c -k --keepParent "dist/Preserved Translations.app" PreservedTranslations-${{ matrix.name }}.zip
       - name: Check the built app (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
           "dist/Preserved Translations/pt-mcp.exe" selftest
           python packaging/smoke_mcp.py "dist/Preserved Translations/pt-mcp.exe"
-          7z a PreservedTranslations-windows.zip "./dist/Preserved Translations"
+          7z a PreservedTranslations-${{ matrix.name }}.zip "./dist/Preserved Translations"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: PreservedTranslations-${{ runner.os }}
+          name: PreservedTranslations-${{ matrix.name }}
           path: PreservedTranslations-*.zip
       - name: Attach to the release (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
