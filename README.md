@@ -385,6 +385,17 @@ website`). See [docs/WEBSITE.md](docs/WEBSITE.md).
 
 ## Setup
 
+**Windows (the Daflingo download):** get `Daflingo-Windows.zip` from
+[daflingo.com](https://daflingo.com) or the newest release here, unzip it and
+double-click `INSTALL.bat` (`packaging/windows/`). It copies the app to
+`%LOCALAPPDATA%\Daflingo\app`, adds Desktop and Start-menu icons, installs
+Tesseract with Hebrew if missing (winget), and asks for a Claude and/or OpenAI
+key, stored in the Windows Credential Manager through `pt-mcp.exe set-key
+<backend>` (key read from stdin). Releases are built by the "Desktop app"
+workflow when a `v*` tag is pushed.
+
+**From source:**
+
 ```
 sudo apt install tesseract-ocr tesseract-ocr-heb culmus   # OCR + Hebrew fonts
 pip install -r requirements.txt
