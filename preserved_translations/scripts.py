@@ -10,8 +10,11 @@ where the person can change it. It decides:
   the book's typeface;
 * the language the translator is told the book is in.
 
-Hebrew-letter books only for now (the person's focus); the OCR reads them all
-as right-to-left Hebrew script.
+Hebrew-letter books are all read as right-to-left Hebrew script, with the
+models above. Books in other alphabets (French, German, Spanish, Italian,
+Latin, Russian, Ukrainian, Greek, Arabic) are read with that language's
+tesseract model (sefer_ocr.alphabets: Google's free tessdata models,
+downloaded once); an engine older than that reads them as before.
 """
 from __future__ import annotations
 
@@ -28,6 +31,16 @@ class Script:
     hebrew_model: str    # sefer_ocr --hebrew-model
     rashi: str           # sefer_ocr --rashi
     adapt: str = "auto"  # sefer_ocr --adapt (tune the Rashi reader to the typeface)
+    ocr: str = ""        # other alphabets: sefer_ocr --source (the language's own model); "" = Hebrew letters
+
+    @property
+    def hebrew_letters(self) -> bool:
+        return not self.ocr
+
+
+def _other(sid: str, label: str, language: str, ocr: str = "") -> Script:
+    """A book in another alphabet: no Hebrew models, the language's own reader."""
+    return Script(sid, label, language, "rivok", "off", "off", ocr or language)
 
 
 SCRIPTS: dict[str, Script] = {s.id: s for s in [
@@ -37,13 +50,27 @@ SCRIPTS: dict[str, Script] = {s.id: s for s in [
     Script("biblical", "Biblical Hebrew (with vowels and te'amim)", "Biblical Hebrew", "rivok", "auto", "off"),
     Script("modern", "Modern Hebrew", "Modern Hebrew", "rivok", "off", "off"),
     Script("yiddish", "Yiddish", "Yiddish", "yiddish", "off", "off"),
+    # other alphabets (sefer_ocr.alphabets); measured on real scans: French,
+    # German, Spanish, Italian, Latin, Ancient Greek, Arabic, Russian before 1918
+    _other("french", "French", "French"),
+    _other("german", "German", "German"),
+    _other("spanish", "Spanish", "Spanish"),
+    _other("italian", "Italian", "Italian"),
+    _other("latin", "Latin", "Latin"),
+    _other("russian", "Russian", "Russian"),
+    _other("russian_old", "Russian, before 1918 (old spelling: ѣ, і, ъ)", "Russian", "Russian (pre-1918)"),
+    _other("ukrainian", "Ukrainian", "Ukrainian"),
+    _other("greek", "Greek (modern)", "Greek"),
+    _other("ancient_greek", "Ancient Greek (with breathings and accents)", "Ancient Greek"),
+    _other("arabic", "Arabic", "Arabic"),
 ]}
 DEFAULT = "hebrew"
 
 
 def chosen(info: dict) -> Script | None:
     """The book's script: the person's choice, else what was detected; None
-    for a book that is not in Hebrew letters (or not looked at yet)."""
+    for a book in English, or not looked at yet. A book in another alphabet
+    (French, Russian ...) has one whose hebrew_letters is False."""
     sid = info.get("script") or "auto"
     if sid == "auto":
         sid = info.get("script_detected") or ""
@@ -147,4 +174,22 @@ def detect(inputs: list[Path], tessdata: str | None = None) -> dict:
                 for ln in sg.get("lines") or []:
                     if ln.get("text"):
                         lines.append((ln["text"], ln.get("ocr", "")))
-    return classify(lines)
+        res = classify(lines)
+        if not res["script"]:
+            res = other_alphabet(pages, tessdata) or res
+    return res
+
+
+def other_alphabet(pages: list[Path], tessdata: str | None = None) -> dict | None:
+    """A book not in Hebrew letters: its alphabet and language from the same
+    sample pages (sefer_ocr.alphabets.detect_book), as one of SCRIPTS; None
+    for English, or an engine without it."""
+    try:
+        from sefer_ocr import alphabets
+    except ImportError:
+        return None
+    found = alphabets.detect_book(pages, tessdata)
+    for sc in SCRIPTS.values():
+        if sc.ocr and sc.ocr == found.get("language"):
+            return {"script": sc.id, "why": f"{found['language']} ({found.get('why', '')})"}
+    return None

@@ -46,6 +46,38 @@ def test_script_choice_sets_ocr_models_and_language(tmp_path, monkeypatch):
     jobs.detect_script(b)
 
 
+def test_a_book_in_another_alphabet_is_read_as_its_language(tmp_path, monkeypatch):
+    from PIL import Image
+    img = tmp_path / "p.png"
+    Image.new("RGB", (100, 100), "white").save(img)
+    lib = Library(tmp_path / "lib")
+    b = lib.import_files([img], "Les Misérables")
+    b.save_info(script="french")
+    assert not jobs.is_hebrew_letters(b)
+    assert jobs.languages(b) == ("French", "English")
+    assert jobs.ocr_options(b) == {"hebrew_model": "rivok", "rashi_mode": "off", "adapt": "off", "source": "French"}
+    b.save_info(script="russian_old")   # the translator is told Russian; the engine reads old spelling
+    assert jobs.languages(b)[0] == "Russian" and jobs.ocr_options(b)["source"] == "Russian (pre-1918)"
+    # a change of alphabet is a change of OCR models: the app offers to read the pages again
+    before = jobs.ocr_options(b)
+    b.save_info(script="hebrew")
+    assert jobs.ocr_options(b) != before and jobs.is_hebrew_letters(b)
+    # every other alphabet names a language the engine knows
+    alphabets = pytest.importorskip("sefer_ocr.alphabets")
+    for sc in scripts.SCRIPTS.values():
+        assert sc.hebrew_letters or alphabets.handles(sc.ocr), sc.id
+
+
+def test_detection_falls_back_to_other_alphabets(monkeypatch):
+    alphabets = pytest.importorskip("sefer_ocr.alphabets")
+    monkeypatch.setattr(alphabets, "detect_book",
+                        lambda pages, tessdata=None: {"language": "Ancient Greek", "script": "Greek", "why": "p1: Greek"})
+    assert scripts.other_alphabet([Path("p1.png")])["script"] == "ancient_greek"
+    monkeypatch.setattr(alphabets, "detect_book",
+                        lambda pages, tessdata=None: {"language": "English", "script": "Latin", "why": ""})
+    assert scripts.other_alphabet([Path("p1.png")]) is None
+
+
 def test_set_aside_reading_moves_not_deletes(tmp_path):
     from PIL import Image
     img = tmp_path / "p.png"
