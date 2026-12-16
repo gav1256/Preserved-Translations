@@ -46,7 +46,7 @@ jobs:
           mkdir -p preserved_translations/fonts
           base=https://github.com/notofonts/notofonts.github.io/raw/main/fonts/NotoSerifHebrew/hinted/ttf
           for f in NotoSerifHebrew-Regular.ttf NotoSerifHebrew-Bold.ttf; do
-            curl -fsSL -o preserved_translations/fonts/$f $base/$f
+            curl -fsSL --retry 5 --retry-all-errors -o preserved_translations/fonts/$f $base/$f
             python -c "from PIL import ImageFont; ImageFont.truetype('preserved_translations/fonts/$f', 20)"
           done
 
@@ -70,7 +70,7 @@ jobs:
         run: |
           pip install meson ninja
           v=1.0.16
-          curl -fsSL -o fribidi.tar.xz https://github.com/fribidi/fribidi/releases/download/v$v/fribidi-$v.tar.xz
+          curl -fsSL --retry 5 --retry-all-errors -o fribidi.tar.xz https://github.com/fribidi/fribidi/releases/download/v$v/fribidi-$v.tar.xz
           mkdir -p ../fribidi-src && tar -xf fribidi.tar.xz -C ../fribidi-src --strip-components=1 && rm fribidi.tar.xz
           meson setup ../fribidi-build ../fribidi-src --vsenv --buildtype=release -Ddocs=false -Dbin=false -Dtests=false
           meson compile -C ../fribidi-build
