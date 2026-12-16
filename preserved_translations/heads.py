@@ -36,6 +36,10 @@ cut from its page and asks which is printed, and answer() mends every page.
   or one box with a part of it where the whole head stands on the pages
   around ("שמחה" alone). One question per head ("kind": "whole"): the boxes
   are joined into one with the whole head, or the part gets the whole text.
+  A box of one sign that spans much of the place where the head stands on
+  the pages around, on a page without that head (round 15: "שׁ" under
+  "פניני שמחה"), is the head misread: asked about here ("how": "sign"),
+  not offered for dropping with the boxes of one sign.
 
 * Boxes of one sign (find_signs, round 12): a head box that reads "-", "₪"
   or one letter on a page that has a whole head is an ornament or a speck
@@ -85,6 +89,8 @@ SPLIT_LONG = 8        # ... one letter in a shorter head
 PART_MIN = 3          # one box with a part of the head: at least this many letters of it
 SIGN_LEN = 3          # a box of one sign: at most this many signs, one letter or digit among them at most
 SIGN_PICS = 3         # places of one sign shown in the window
+SIGN_WIDE = 0.3       # a box of one sign as wide as this share of a head that stands there nearby is that head misread ...
+SIGN_IN = 0.02        # ... when it lies within the head's span (this share of the page's width either side)
 DOUBLE_RULE = "head-double"
 KNOWN_RULE = "head-known"
 KNOWN_HOW = "auto: known head"
@@ -350,7 +356,8 @@ def find_whole(work: Path, scan: list | None = None, doubt: set | None = None) -
 
     Returns [{"kind": "whole", "id", "head": the whole head as most pages
     write it, "pages": n, "forms": [{"id", "read": the pieces as read
-    (" | " between boxes), "how": "split" or "part", "places": [[page key,
+    (" | " between boxes), "how": "split", "part" or "sign" (_wide_sign:
+    a box of one sign that spans the head's place), "places": [[page key,
     [box ids in reading order], the box round them all], ...]}]}], the
     head with most pieces first; a form's places in page order."""
     scan = scan if scan is not None else _scan(work)
@@ -359,6 +366,7 @@ def find_whole(work: Path, scan: list | None = None, doubt: set | None = None) -
     one = Counter()                              # what one box reads (its words) -> pages
     raw: dict[tuple, Counter] = {}
     where: dict[tuple, list] = {}                # whole head -> [(page index, x0, x1 as shares of the width)]
+    tall: dict[tuple, dict] = {}                 # whole head -> {page index: (y0, y1 as shares of the width)}
     for key, w, rtl, sg in scan:
         if not sg.get("bbox"):
             continue
@@ -372,6 +380,7 @@ def find_whole(work: Path, scan: list | None = None, doubt: set | None = None) -
             raw.setdefault(ws, Counter())[_norm(sg["text"])] += 1
             if width[key]:
                 where.setdefault(ws, []).append((order[key], sg["bbox"][0] / width[key], sg["bbox"][2] / width[key]))
+                tall.setdefault(ws, {})[order[key]] = (sg["bbox"][1] / width[key], sg["bbox"][3] / width[key])
     least = max(HEAD_PAGES, -(-len(by_page) * HEAD_SHARE // 1))
     wholes = [t for t, n in one.most_common() if n >= least and len(t) >= 2 and not set(t) & (doubt or set())]
     letters = {t: "".join(t) for t in wholes}
@@ -382,11 +391,14 @@ def find_whole(work: Path, scan: list | None = None, doubt: set | None = None) -
 
     apart = kept_apart(work)
 
+    taken: set = set()
+
     def put(t, read, how, key, sgs):
         bb = [min(s["bbox"][0] for s in sgs), min(s["bbox"][1] for s in sgs),
               max(s["bbox"][2] for s in sgs), max(s["bbox"][3] for s in sgs)]
         if len(sgs) > 1 and _is_apart(apart, key, bb):
             return                               # the person split these pieces back (unjoin)
+        taken.update((key, s["id"]) for s in sgs)
         found.setdefault(t, {}).setdefault((read, how), []).append([key, [s["id"] for s in sgs], bb])
     for key, sgs in by_page.items():
         i = order[key]
@@ -432,6 +444,10 @@ def find_whole(work: Path, scan: list | None = None, doubt: set | None = None) -
                                 best = (abs(j - i), t)
                 if best:
                     put(best[1], _norm(sg["text"]), "part", key, [sg])
+        for sg in sgs:
+            t = None if (key, sg["id"]) in taken else _wide_sign(sg, key, i, sgs, width, wholes, letters, where, tall)
+            if t:
+                put(t, _norm(sg["text"]), "sign", key, [sg])
     out = []
     for t, forms in found.items():
         head = raw[t].most_common(1)[0][0]
@@ -440,6 +456,39 @@ def find_whole(work: Path, scan: list | None = None, doubt: set | None = None) -
         out.append({"kind": "whole", "id": whole_id(head), "head": head,
                     "pages": len({pl[0] for f in fs for pl in f["places"]}), "forms": fs})
     return sorted(out, key=lambda w: (-w["pages"], w["head"]))
+
+
+def _wide_sign(sg: dict, key: str, i: int, sgs: list, width: dict, wholes: list, letters: dict,
+               where: dict, tall: dict) -> tuple | None:
+    """A box of one sign (_sign) that is a whole head misread (round 15:
+    "שׁ" for "פניני שמחה"): on a page within NEAR the head stands where the
+    box stands: the box lies within the head's span (SIGN_IN of the page's
+    width either side), is SIGN_WIDE of its width or more, and its middle
+    is on the head's line; and no box of this page reads that head (but
+    for a letter or two). Returns the head (its words), or None. Not a
+    dash (find_dashes joins those) and not a box the person typed."""
+    w = width.get(key)
+    if not w or not _sign(sg.get("text")) or _is_dash(sg.get("text")) or not _ours(sg):
+        return None
+    x0, y0, x1, y1 = (v / w for v in sg["bbox"])
+    mid = (y0 + y1) / 2
+    have = ["".join(_words(s["text"])) for s in sgs if s is not sg]
+    best = None
+    for t in wholes:
+        if any(_apart(h, letters[t], 2) <= 2 for h in have):
+            continue                              # the page has this head already
+        near = [(j, a, b) for j, a, b in where.get(t, ()) if j != i and abs(j - i) <= NEAR]
+        if not near:
+            continue
+        wide = sorted(b - a for _, a, b in near)[len(near) // 2]        # the head's width there (a box cut short is no measure)
+        for j, a, b in near:
+            if best and abs(j - i) >= best[0]:
+                continue
+            ta, tb = tall[t].get(j, (0.0, 0.0))
+            if (x0 >= a - SIGN_IN and x1 <= b + SIGN_IN and x1 - x0 >= SIGN_WIDE * wide
+                    and ta - (tb - ta) / 2 <= mid <= tb + (tb - ta) / 2):
+                best = (abs(j - i), t)
+    return best[1] if best else None
 
 
 # --- boxes of one sign, two heads in one box, known heads (round 12) -------------------
@@ -605,7 +654,7 @@ def into_heading(book, key: str, ids: list[str]) -> str:
 
 
 def find_signs(work: Path, scan: list | None = None, numbered: set | None = None,
-               doubt: set | None = None) -> dict | None:
+               doubt: set | None = None, skip: set | None = None) -> dict | None:
     """The head boxes of one sign, by the layouts alone: a box among the
     running heads that reads one sign or letter (_sign), on a page that
     has a whole head of the book in another box. Such a box is an
@@ -617,7 +666,9 @@ def find_signs(work: Path, scan: list | None = None, numbered: set | None = None
     Boxes the person typed are left. Returns one question for them all:
     {"kind": "signs", "id": "signs", "pages": n, "forms": [{"id", "read":
     the sign, "how": "sign", "places": [[page key, [box id], bbox], ...]}]}
-    (the sign in most places first), or None."""
+    (the sign in most places first), or None. SKIP: (page key, box id)
+    of boxes not to offer (a whole head misread as one sign, still asked
+    about as such: find_whole, "sign")."""
     if scan is None:
         numbered = set()
         scan = _scan(work, numbered)
@@ -629,7 +680,7 @@ def find_signs(work: Path, scan: list | None = None, numbered: set | None = None
             continue
         for sg in sgs:
             sign = _sign(sg["text"])
-            if (key, sg["id"]) in dashes:
+            if (key, sg["id"]) in dashes or (key, sg["id"]) in (skip or ()):
                 continue
             if not sign or not _ours(sg) or (_may_be_number(sign) and key not in (numbered or ())):
                 continue
@@ -874,7 +925,7 @@ def twins(book) -> list[dict]:
     info = book.info
     stamp = _stamp(book.work) + [sorted(done.items()), sorted((info.get("head_likes") or {}).items()),
                                  sorted(apart_words(book)), sorted(whole.items()), sorted(signs.items()),
-                                 sorted(double.items()), 12]
+                                 sorted(double.items()), 15]
     p = cache_path(book.work)
     try:
         kept = json.loads(p.read_text(encoding="utf-8"))
@@ -926,7 +977,8 @@ def row_text(t: dict) -> str:
         return (f"On {_n(t['pages'])} two running heads were read as one box "
                 f"(“{t['forms'][0]['read']}”{LRM}). Split it in two? One answer for all.")
     if t.get("kind") == "whole":
-        return (f"The running head “{t['head']}”{LRM} stands in pieces or cut short on {_n(t['pages'])}. "
+        sign = " (or misread as one sign)" if any(f.get("how") == "sign" for f in t["forms"]) else ""
+        return (f"The running head “{t['head']}”{LRM} stands in pieces or cut short{sign} on {_n(t['pages'])}. "
                 "Is it printed whole there? One answer mends them.")
     n = t["pages"]
     reads = ", ".join(f"“{w}”{LRM} on {_n(n[w])}" for w in t["words"])
@@ -2129,7 +2181,8 @@ def apply_answers(book) -> dict:
         r = apply_known(book, later)
         out["known"] = r["mended"] + r["translated"] + r["kept"]
         add(r)
-    yes = {i for i, v in whole_answers(book).items() if v}
+    said = whole_answers(book)
+    yes = {i for i, v in said.items() if v}
     for w in find_whole(book.work) if yes else []:
         add(_apply_whole(book, [f for f in w["forms"] if f["id"] in yes], w["head"]))
     yes = {i for i, v in double_answers(book).items() if v}
@@ -2137,7 +2190,10 @@ def apply_answers(book) -> dict:
     if w:
         add(_apply_double(book, [f for f in w["forms"] if f["id"] in yes]))
     yes = {i for i, v in sign_answers(book).items() if v}
-    w = find_signs(book.work) if yes else None
+    # a whole head misread as one sign that is not answered yet is asked about as a head, not dropped
+    skip = {(pl[0], x) for w in (find_whole(book.work) if yes else []) for f in w["forms"]
+            if f["how"] == "sign" and f["id"] not in said for pl in f["places"] for x in pl[1]}
+    w = find_signs(book.work, skip=skip) if yes else None
     if w:
         add(_apply_signs(book, [f for f in w["forms"] if f["id"] in yes]))
     if has_answers(book) and not twins(book):

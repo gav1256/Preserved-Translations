@@ -178,10 +178,13 @@ class HeadWholeDialog(QDialog):
                     "shown below. Leave the tick where the box holds two heads (it is split in two, each head "
                     "in its own box); take it off where it is one head.")
         else:
-            text = (f"On most pages the head reads <b>{whole['head']}</b>. On {pp} it was read in pieces (two "
-                    "boxes side by side) or only a part of it was read. Each way it was read is shown below, boxed "
-                    "on a page. Leave the tick where the whole head is printed; take it off where something else "
-                    "stands.")
+            hows = {f["how"] for f in whole["forms"]}
+            ways = [w for h, w in (("split", "in pieces (two boxes side by side)"), ("part", "only in part"),
+                                   ("sign", "as one sign in a box as wide as the head")) if h in hows]
+            text = (f"On most pages the head reads <b>{whole['head']}</b>. On {pp} it was read "
+                    + (", ".join(ways[:-1]) + " or " + ways[-1] if len(ways) > 1 else ways[0] if ways else "in pieces")
+                    + ". Each way it was read is shown below, boxed on a page. Leave the tick where the whole head is "
+                    "printed; take it off where something else stands.")
         intro = QLabel(text)
         intro.setTextFormat(Qt.RichText)
         intro.setWordWrap(True)
@@ -192,7 +195,8 @@ class HeadWholeDialog(QDialog):
         self.pictures = 0
         for r, f in enumerate(whole["forms"]):
             n = len(f["places"])
-            what = {"split": "in pieces", "part": "a part", "sign": "one sign"}.get(f["how"], f["how"])
+            what = {"split": "in pieces", "part": "a part",
+                    "sign": "one sign" if kind == "signs" else "read as one sign"}.get(f["how"], f["how"])
             count = f"{n} {'place' if kind == 'signs' else 'page'}{'' if n == 1 else 's'}"
             # two heads: the count first, so that the line of Hebrew after it keeps its order
             tick = QCheckBox(f"{f['read']}\n{count}: {' + '.join(f.get('heads') or [])}" if kind == "double" else

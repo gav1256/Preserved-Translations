@@ -1379,3 +1379,63 @@ def test_chat_tool_keeps_a_sign(tmp_path):
         "Not dropped on the pages read from now on: ₪."
     assert heads.sign_answers(Library(b.root.parent).get("heads"))["₪"] is False
     assert call("dropped_head_boxes", book_id="heads", never_drop=["₪"]) == "Those signs were not dropped already."
+
+
+# --- round 15: a sign that spans a head's place is the head misread ---------------------------------------------
+def _wide_book(tmp_path, translated=()):
+    """14 pages with two heads: the book's name at 300..500 and the part's at 550..900."""
+    b = _book(tmp_path, [PN] * 14, translated=translated)
+    for n in range(1, 15):
+        _boxes(b, f"p{n:03d}", [(PN, 300, 500), (SH, 550, 900)], translated=n in translated)
+    return b
+
+
+def test_a_sign_as_wide_as_the_head_is_asked_about_as_the_head(tmp_path):
+    b = _wide_book(tmp_path, translated=(5, 9))
+    _boxes(b, "p009", [("שׁ", 330, 420), (SH, 550, 900)], translated=True)   # "פניני שמחה" read as one letter (p569)
+    _boxes(b, "p011", [("₪", 330, 345), (SH, 550, 900)])               # a narrow sign where the head stands: a sign
+    (q,) = heads.twins(b)
+    assert q["kind"] == "whole" and q["head"] == PN
+    assert [(f["read"], f["how"], [p[0] for p in f["places"]]) for f in q["forms"]] == [("שׁ", "sign", ["p009"])]
+    r = heads.answer_forms(b, q)
+    assert r["translated"] == 1 and _heads_of(b, "p009") == [PN, SH]
+    assert _tr(b, "p009")["h1"] == f"EN[{PN}]"                         # the head's translation from the pages around
+    b = Library(b.root.parent).get("heads")
+    (q,) = heads.twins(b)                                              # then the signs: p011's narrow one
+    assert q["kind"] == "signs" and [p[0] for f in q["forms"] for p in f["places"]] == ["p011"]
+
+
+def test_a_wide_sign_left_as_it_is_may_be_dropped_and_waits_on_later_pages(tmp_path):
+    b = _wide_book(tmp_path)
+    _boxes(b, "p009", [("₪", 330, 420), (SH, 550, 900)])
+    (q,) = heads.twins(b)
+    heads.answer_forms(b, q, [], [q["forms"][0]["id"]])               # "something else stands there"
+    b = Library(b.root.parent).get("heads")
+    (q,) = heads.twins(b)
+    assert q["kind"] == "signs" and [p[0] for f in q["forms"] for p in f["places"]] == ["p009"]
+    heads.answer_forms(b, q)
+    assert _heads_of(b, "p009") == [SH]
+    # a page read later with a wide sign not asked about yet: the sign's "drop" waits; it is asked about as the head
+    b = Library(b.root.parent).get("heads")
+    _boxes(b, "p012", [("-.", 320, 440), (SH, 550, 900)])
+    b.save_info(head_signs={**heads.sign_answers(b), "-.": True})
+    heads.apply_answers(Library(b.root.parent).get("heads"))
+    assert _heads_of(b, "p012") == ["-.", SH]
+    (q,) = heads.twins(Library(b.root.parent).get("heads"))
+    assert q["kind"] == "whole" and q["forms"][0]["places"][0][0] == "p012"
+    assert heads.find_signs(b.work, skip={("p012", "h1")}) is None
+    _boxes(b, "p013", [("-.", 320, 330), (SH, 550, 900)])            # a narrow one is dropped without asking
+    heads.apply_answers(Library(b.root.parent).get("heads"))
+    assert _heads_of(b, "p013") == [SH] and _heads_of(b, "p012") == ["-.", SH]
+
+
+def test_a_sign_below_the_head_line_or_on_a_page_with_the_head_stays_a_sign(tmp_path):
+    b = _wide_book(tmp_path)
+    _boxes(b, "p009", [(PN, 300, 500), ("₪", 330, 420), (SH, 550, 900)])     # the page has its head
+    _boxes(b, "p011", [("₪", 330, 420), (SH, 550, 900)])
+    lay = _lay(b, "p011")
+    lay["segments"][-2]["bbox"] = [330, 90, 420, 110]                  # under the head's line
+    (b.work / "layout" / "p011.json").write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    assert [w for w in heads.find_whole(b.work) if any(f["how"] == "sign" for f in w["forms"])] == []
+    (q,) = heads.twins(b)
+    assert q["kind"] == "signs" and sorted(p[0] for f in q["forms"] for p in f["places"]) == ["p009", "p011"]
