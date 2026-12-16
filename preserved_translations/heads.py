@@ -380,9 +380,13 @@ def find_whole(work: Path, scan: list | None = None, doubt: set | None = None) -
         return any(abs(j - i) <= NEAR for j, _, _ in where.get(t, ()))
     found: dict[tuple, dict] = {}
 
+    apart = kept_apart(work)
+
     def put(t, read, how, key, sgs):
         bb = [min(s["bbox"][0] for s in sgs), min(s["bbox"][1] for s in sgs),
               max(s["bbox"][2] for s in sgs), max(s["bbox"][3] for s in sgs)]
+        if len(sgs) > 1 and _is_apart(apart, key, bb):
+            return                               # the person split these pieces back (unjoin)
         found.setdefault(t, {}).setdefault((read, how), []).append([key, [s["id"] for s in sgs], bb])
     for key, sgs in by_page.items():
         i = order[key]
@@ -507,6 +511,7 @@ def find_dashes(work: Path, scan: list | None = None) -> list[list]:
     bk = _book(scan if scan is not None else _scan(work))
     out = []
     lays: dict = {}
+    apart = kept_apart(work)
 
     def headings(key):
         """The page's heading boxes (a dash among the heads may stand in a heading read in pieces)."""
@@ -542,6 +547,10 @@ def find_dashes(work: Path, scan: list | None = None) -> list[list]:
             a, b = side[1][1], side[-1][1]
             if not bk["rtl"][key]:
                 a, b = b, a
+            bb = [min(x["bbox"][0] for x in (a, d, b)), min(x["bbox"][1] for x in (a, d, b)),
+                  max(x["bbox"][2] for x in (a, d, b)), max(x["bbox"][3] for x in (a, d, b))]
+            if _is_apart(apart, key, bb) or _is_apart(apart, key, d["bbox"]):
+                continue                              # the person split this one back (unjoin)
             if words(a) and words(b) and all(map(_ours, (a, d, b))) and a.get("role") == b.get("role"):
                 out.append([key, [a["id"], d["id"], b["id"]], f"{_norm(a['text'])} - {_norm(b['text'])}",
                             a.get("role")])
@@ -565,6 +574,8 @@ def into_heading(book, key: str, ids: list[str]) -> str:
     lay = json.loads(lp.read_text(encoding="utf-8"))
     by = {sg.get("id"): sg for sg in lay["segments"]}
     a, d = by[ids[0]], by[ids[1]]
+    import copy
+    was = {"box": copy.deepcopy(d), **_place_of(lay, d["id"], {d["id"]})}
     para = next(p for p in lay.get("paragraphs") or [] if a["id"] in (p.get("segs") or []))
     gone = {p.get("id") for p in lay.get("paragraphs") or [] if p.get("segs") == [d["id"]]}
     lay["paragraphs"] = [p for p in lay["paragraphs"] if p.get("id") not in gone]
@@ -587,8 +598,8 @@ def into_heading(book, key: str, ids: list[str]) -> str:
     with hp.open("a", encoding="utf-8") as f:
         f.write(json.dumps({"when": time.strftime("%Y-%m-%dT%H:%M:%S"), "key": key, "seg": d["id"],
                             "bbox": list(d["bbox"]), "old": d.get("text", ""), "new": d.get("text", ""),
-                            "how": DASH_HOW, "page": jobs._page_stamp(book, key), "rule": DASH_RULE},
-                           ensure_ascii=False) + "\n")
+                            "how": DASH_HOW, "page": jobs._page_stamp(book, key), "rule": DASH_RULE,
+                            "was": was}, ensure_ascii=False) + "\n")
     (work / "out" / f"{key}.jpg").unlink(missing_ok=True)
     return "mended"
 
@@ -1099,6 +1110,10 @@ def _place_of(lay: dict, seg: str, gone: set) -> dict:
     out: dict = {"after_box": ids[i - 1] if i else None}
     paras = lay.get("paragraphs") or []
     for n, para in enumerate(paras):
+        if seg in (para.get("segs") or []) and not set(para["segs"]) <= gone:
+            j = para["segs"].index(seg)
+            out["in_para"] = [para.get("id"), para["segs"][j - 1] if j else None]
+            break
         if seg in (para.get("segs") or []) and set(para["segs"]) <= gone:
             out["para"] = copy.deepcopy(para)
             out["after_para"] = paras[n - 1].get("id") if n else None
@@ -1112,7 +1127,23 @@ def _place_of(lay: dict, seg: str, gone: set) -> dict:
              if isinstance(el, dict) and seg in (el.get("holds") or [])]
     if holds:
         out["holds"] = holds
+        els = lay["elements"]
+        out["holds_after"] = [els[n]["holds"][els[n]["holds"].index(seg) - 1] if els[n]["holds"].index(seg) else None
+                              for n in holds]
     return out
+
+
+def _hold(lay: dict, e: dict, sid: str) -> None:
+    """Put box SID back into the elements that held it (E: _place_of), where it stood among their boxes."""
+    els = lay.get("elements") or []
+    after = e.get("holds_after") or []
+    for j, n in enumerate(e.get("holds") or []):
+        if n < len(els) and isinstance(els[n], dict) and isinstance(els[n].get("holds"), list):
+            h = els[n]["holds"]
+            if j < len(after):
+                h.insert(h.index(after[j]) + 1 if after[j] in h else 0 if after[j] is None else len(h), sid)
+            else:
+                h.append(sid)
 
 
 def drop(book, key: str, segs: list[str]) -> str:
@@ -1132,6 +1163,15 @@ def drop(book, key: str, segs: list[str]) -> str:
         raise KeyError(f"no such box on {key}: {segs!r}")
     gone = {sg["id"] for sg in out}
     where = {sg["id"]: _place_of(lay, sg["id"], gone) for sg in out}
+    tp, pp = work / "translations" / f"{key}.json", work / "translations" / f"{key}.paras.json"
+    tr = read_json(tp, None) if tp.exists() else None
+    paras0 = read_json(pp, None) if isinstance(tr, dict) and pp.exists() else None
+    for i, w in where.items():         # their translations, for an undo
+        if isinstance(tr, dict) and isinstance(tr.get(i), str):
+            w["tr"] = tr[i]
+        pid = (w.get("para") or {}).get("id")
+        if isinstance(paras0, dict) and isinstance(paras0.get(pid), str):
+            w["para_tr"] = paras0[pid]
     left = _take_out(lay, gone)
     write_json(lp, lay)
     dp = dropped_path(work)
@@ -1140,8 +1180,6 @@ def drop(book, key: str, segs: list[str]) -> str:
         for sg in out:
             f.write(json.dumps({"when": time.strftime("%Y-%m-%dT%H:%M:%S"), "key": key, "box": sg, **where[sg["id"]]},
                                ensure_ascii=False) + "\n")
-    tp, pp = work / "translations" / f"{key}.json", work / "translations" / f"{key}.paras.json"
-    tr = read_json(tp, None) if tp.exists() else None
     if not isinstance(tr, dict):
         return "mended"
     (work / "out" / f"{key}.jpg").unlink(missing_ok=True)
@@ -1184,10 +1222,11 @@ def dropped_picture(book, e: dict):
     return place_picture(book, [e["key"], [e["id"]], e["bbox"]])
 
 
-def _put_back(lay: dict, e: dict) -> str:
-    """Put the dropped box of line E (head_dropped.jsonl) back into LAY,
-    with a paragraph of its own. Returns the box's id (a new one when its
-    old id was taken since)."""
+def _put_back(lay: dict, e: dict, how: str = BACK_HOW) -> str:
+    """Put the dropped box of line E (head_dropped.jsonl, or a box a join
+    took out) back into LAY, with a paragraph of its own (or into the
+    paragraph it shared with boxes still there, "in_para"). Returns the
+    box's id (a new one when its old id was taken since)."""
     import copy
     box = copy.deepcopy(e["box"])
     segs = lay.setdefault("segments", [])
@@ -1195,7 +1234,19 @@ def _put_back(lay: dict, e: dict) -> str:
     if box.get("id") in ids:
         box["id"] = _new_id(ids, str(box.get("id"))[:1] or "s")
     sid = box["id"]
-    box["fixed_by"] = BACK_HOW
+    if how:
+        box["fixed_by"] = how
+    shared = next((x for x in lay.get("paragraphs") or [] if isinstance(e.get("in_para"), list)
+                   and x.get("id") == e["in_para"][0] and isinstance(x.get("segs"), list)), None)
+    if shared is not None:
+        at = ids.index(e["after_box"]) + 1 if e.get("after_box") in ids else len(segs)
+        prev = e["in_para"][1]
+        shared["segs"].insert(shared["segs"].index(prev) + 1 if prev in shared["segs"] else 0, sid)
+        if "para" in box:
+            box["para"] = shared.get("id")
+        segs.insert(at, box)
+        _hold(lay, e, sid)
+        return sid
     at = (ids.index(e["after_box"]) + 1 if e.get("after_box") in ids else
           0 if "after_box" in e and e["after_box"] is None else None)
     heads = [i for i, sg in enumerate(segs) if sg.get("role") == "head" and sg.get("bbox")]
@@ -1226,21 +1277,33 @@ def _put_back(lay: dict, e: dict) -> str:
         sp = st.get("paragraphs")
         if stream and st.get("id") == stream[0] and isinstance(sp, list):
             sp.insert(sp.index(stream[1]) + 1 if stream[1] in sp else 0 if stream[1] is None else len(sp), para["id"])
-    els = lay.get("elements") or []
-    for n in e.get("holds") or []:
-        if n < len(els) and isinstance(els[n], dict) and isinstance(els[n].get("holds"), list):
-            els[n]["holds"].append(sid)
+    _hold(lay, e, sid)
     return sid
 
 
-def bring_back(book, which: list) -> dict:
+def _put_all(lay: dict, es: list, how: str = BACK_HOW) -> list:
+    """Put the boxes of ES back into LAY (_put_back), the last taken out
+    first (undone in turn); a box whose neighbour was taken out with it,
+    after it. Returns [(entry, its id now)]."""
+    put, es = [], list(es)
+    while es:
+        have = {sg.get("id") for sg in lay.get("segments") or []}
+        e = next((e for e in es if e.get("after_box") in have or e.get("after_box") is None), es[0])
+        es.remove(e)
+        put.append((e, _put_back(lay, e, how)))
+    return put
+
+
+def bring_back(book, which: list, how: str | None = BACK_HOW) -> dict:
     """Put dropped head boxes back on their pages (WHICH: their "n" in
     dropped_boxes, or [page key, box id] pairs), each with a paragraph of
     its own and marked as the person's ("brought back"), so no
     answer drops it again. On a translated page the box is translated as
     it reads (a sign is the same in any language) and the page's picture
     is made again. When no box of a sign is left dropped, the sign is no
-    longer dropped on pages read later either. Returns {"back": n, "pages": [...]}."""
+    longer dropped on pages read later either. HOW None (undo_drop): the
+    boxes come back exactly as they were, unmarked, and no answer is
+    changed. Returns {"back": n, "pages": [...]}."""
     from .files import read_json, write_json
     work = book.work
     dp = dropped_path(work)
@@ -1271,12 +1334,7 @@ def bring_back(book, which: list) -> dict:
         except (OSError, ValueError):
             keep += [lines[n] for n, _ in es]
             continue
-        put, es = [], [e for _, e in es][::-1]
-        while es:      # the last dropped first (undone in turn); a box whose neighbour was dropped with it, after it
-            have = {sg.get("id") for sg in lay.get("segments") or []}
-            e = next((e for e in es if e.get("after_box") in have or e.get("after_box") is None), es[0])
-            es.remove(e)
-            put.append((e, _put_back(lay, e)))
+        put = _put_all(lay, [e for _, e in es][::-1], how)
         write_json(lp, lay)
         done.update(n for n, _ in picked[key])
         out["back"] += len(put)
@@ -1287,16 +1345,18 @@ def bring_back(book, which: list) -> dict:
             (work / "out" / f"{key}.jpg").unlink(missing_ok=True)
             pid = {x["segs"][0]: x.get("id") for x in lay.get("paragraphs") or [] if len(x.get("segs") or []) == 1}
             for e, sid in put:
-                tr[sid] = str(e["box"].get("text", ""))
+                tr[sid] = e["tr"] if how is None and isinstance(e.get("tr"), str) else str(e["box"].get("text", ""))
             write_json(tp, tr)
             paras = read_json(pp, None)
             if isinstance(paras, dict):
                 for e, sid in put:
                     if pid.get(sid):
-                        paras[pid[sid]] = str(e["box"].get("text", ""))
+                        paras[pid[sid]] = (e["para_tr"] if how is None and isinstance(e.get("para_tr"), str)
+                                           else str(e["box"].get("text", "")))
                 write_json(pp, paras)
     if done:
         dp.write_text("".join(x + "\n" for x in keep), encoding="utf-8")
+    if done and how:
         signs = {_sign(e["box"].get("text", "")) for es in picked.values() for _, e in es}
         still = {b["sign"] for b in dropped_boxes(book)}
         said = sign_answers(book)
@@ -1304,6 +1364,146 @@ def bring_back(book, which: list) -> dict:
         if back:
             book.save_info(head_signs={**said, **back})
     return out
+
+
+def _undo_dir(work: Path) -> Path:
+    return Path(work) / "rescan" / "undo"
+
+
+def _stamp_of(f: Path):
+    try:
+        st = f.stat()
+        return [st.st_size, st.st_mtime_ns]
+    except OSError:
+        return None
+
+
+class _Snap:
+    """The files of the pages an answer changes, kept as they were before
+    it (work/rescan/undo/, the last answer only), with the lengths of the
+    notes kept in the history and of the dropped boxes, the list of pages
+    to rescan and the answers given before. undo_drop puts them all back
+    when nothing has changed them since."""
+    NAMES = ("layout/{k}.json", "translations/{k}.json", "translations/{k}.paras.json", "out/{k}.jpg")
+
+    def __init__(self, book):
+        import shutil
+        import uuid
+        self.book, self.work = book, Path(book.work)
+        self.d = _undo_dir(self.work)
+        shutil.rmtree(self.d, ignore_errors=True)
+        (self.d / "files").mkdir(parents=True, exist_ok=True)
+        self.token = uuid.uuid4().hex[:12]
+        hp, dp, rp = self.work / "rescan" / "history.jsonl", dropped_path(self.work), self.work / "rescan.json"
+        self.m = {"token": self.token, "signs": book.info.get("head_signs"), "pages": {},
+                  "history": hp.stat().st_size if hp.exists() else 0,
+                  "dropped": dp.stat().st_size if dp.exists() else 0, "rescan": rp.exists()}
+        if rp.exists():
+            shutil.copy2(rp, self.d / "rescan.json")
+
+    def page(self, key: str) -> None:
+        import shutil
+        if key in self.m["pages"]:
+            return
+        had = []
+        for n, name in enumerate(self.NAMES):
+            f = self.work / name.format(k=key)
+            if f.exists():
+                shutil.copy2(f, self.d / "files" / f"{key}.{n}")
+                had.append(n)
+        self.m["pages"][key] = had
+
+    def done(self) -> str:
+        """Note how the answer left the files (an undo only when they are still so); returns the undo's token."""
+        w = self.work
+        self.m["after"] = {name.format(k=k): _stamp_of(w / name.format(k=k)) for k in self.m["pages"] for name in self.NAMES}
+        for name in ("rescan/history.jsonl", "rescan/head_dropped.jsonl", "rescan.json"):
+            self.m["after"][name] = _stamp_of(w / name)
+        (self.d / "manifest.json").write_text(json.dumps(self.m, ensure_ascii=False), encoding="utf-8")
+        return self.token
+
+
+def _undo_exact(book, token: str) -> dict | None:
+    """Put back the files kept before the answer of TOKEN (_Snap), when no
+    file has changed since the answer. Returns {"back", "pages"} or None."""
+    import shutil
+    w = Path(book.work)
+    d = _undo_dir(w)
+    try:
+        m = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if m.get("token") != token or any(_stamp_of(w / n) != st for n, st in (m.get("after") or {}).items()):
+        return None
+    back = 0
+    try:
+        dp = dropped_path(w)
+        back = max(0, len(dp.read_text(encoding="utf-8").splitlines()) - len(
+            dp.read_bytes()[:m["dropped"]].decode("utf-8").splitlines())) if dp.exists() else 0
+    except (OSError, UnicodeDecodeError):
+        pass
+    for key, had in m["pages"].items():
+        for n, name in enumerate(_Snap.NAMES):
+            f = w / name.format(k=key)
+            if n in had:
+                f.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(d / "files" / f"{key}.{n}", f)
+            else:
+                f.unlink(missing_ok=True)
+    for f, size in ((w / "rescan" / "history.jsonl", m["history"]), (dropped_path(w), m["dropped"])):
+        if f.exists():
+            with f.open("r+b") as fh:
+                fh.truncate(size)
+    if m.get("rescan"):
+        shutil.copy2(d / "rescan.json", w / "rescan.json")
+    sig = m.get("signs")
+    info = {k: v for k, v in book.info.items() if k != "head_signs"}
+    from .files import write_json
+    write_json(book.root / "book.json", {**info, **({"head_signs": sig} if isinstance(sig, dict) else {})})
+    shutil.rmtree(d, ignore_errors=True)
+    return {"back": back, "pages": sorted(m["pages"]), "exact": True}
+
+
+def undo_drop(book, undo: dict) -> dict:
+    """Undo the answer to "Drop these boxes?" (UNDO: what answer_forms
+    returned under "undo": the boxes it dropped, the signs answered and a
+    token of the files kept before it). When nothing has changed those
+    pages since, every page the answer changed (the boxes dropped, and what
+    was settled after the last question) is put back as it was, with the
+    notes and answers ("exact"). Else the boxes come back as they were
+    (bring_back, unmarked) and the answers for those signs are forgotten.
+    Either way the question is asked again. Returns as bring_back."""
+    if undo.get("token"):
+        got = _undo_exact(book, undo["token"])
+        if got is not None:
+            return got
+    places = [list(p) for p in undo.get("places") or []]
+    r = bring_back(book, places, how=None) if places else {"back": 0, "pages": []}
+    said = sign_answers(book)
+    gone = [x for x in undo.get("signs") or [] if x in said]
+    if gone:
+        book.save_info(head_signs={k: v for k, v in said.items() if k not in gone})
+    return r
+
+
+def said_undo(r: dict) -> str:
+    """What undo_drop did, as a sentence for the window."""
+    n, p = r.get("back", 0), len(r.get("pages") or [])
+    return (f"Undone: {n} box{'' if n == 1 else 'es'} put back in the running heads as they were read"
+            + (f"; {p} page{'' if p == 1 else 's'} as before the answer" if r.get("exact") else
+               f" on {p} page{'' if p == 1 else 's'}") + ". The question on them is asked again.")
+
+
+def never_drop(book, signs: list[str]) -> list[str]:
+    """Boxes of these signs are not dropped from the running heads of the
+    pages read later (the person's tick in the dropped-box window); boxes
+    dropped already stay dropped until brought back. Returns the signs
+    whose answer changed."""
+    said = sign_answers(book)
+    new = [x for x in signs if x and said.get(x) is not False]
+    if new:
+        book.save_info(head_signs={**said, **{x: False for x in new}})
+    return new
 
 
 def _new_id(have, letter: str) -> str:
@@ -1426,6 +1626,17 @@ def join(book, key: str, segs: list[str], text: str, how: str, donors: dict[str,
     if not gone:
         raise KeyError(f"one box is not pieces: {segs!r}")
     text = " ".join(text.split())
+    import copy
+    order = [sg.get("id") for sg in lay["segments"]]
+    was = {"boxes": [copy.deepcopy(sg) for sg in parts],
+           "where": {i: _place_of(lay, i, gone) for i in sorted(gone, key=order.index)}}
+    tp, pp = work / "translations" / f"{key}.json", work / "translations" / f"{key}.paras.json"
+    tr0, paras0 = read_json(tp, None) if tp.exists() else None, read_json(pp, None) if pp.exists() else None
+    if isinstance(tr0, dict):
+        was["tr"] = {i: tr0[i] for i in segs if isinstance(tr0.get(i), str)}
+    if isinstance(paras0, dict):
+        pids = {x.get("id") for x in lay.get("paragraphs") or [] if set(x.get("segs") or []) & set(segs)}
+        was["paras"] = {i: paras0[i] for i in pids if isinstance(paras0.get(i), str)}
     bb = [min(sg["bbox"][0] for sg in parts), min(sg["bbox"][1] for sg in parts),
           max(sg["bbox"][2] for sg in parts), max(sg["bbox"][3] for sg in parts)]
     old = " ".join(str(sg.get("ocr_text", sg.get("text", ""))) for sg in parts)
@@ -1439,8 +1650,7 @@ def join(book, key: str, segs: list[str], text: str, how: str, donors: dict[str,
     with hp.open("a", encoding="utf-8") as f:
         f.write(json.dumps({"when": time.strftime("%Y-%m-%dT%H:%M:%S"), "key": key, "seg": first["id"], "bbox": bb,
                             "old": old, "new": text, "how": how, "page": jobs._page_stamp(book, key),
-                            "rule": rule, "joined": sorted(gone)}, ensure_ascii=False) + "\n")
-    tp, pp = work / "translations" / f"{key}.json", work / "translations" / f"{key}.paras.json"
+                            "rule": rule, "joined": sorted(gone), "was": was}, ensure_ascii=False) + "\n")
     (work / "out" / f"{key}.jpg").unlink(missing_ok=True)
     tr = read_json(tp, None) if tp.exists() else None
     if not isinstance(tr, dict):
@@ -1464,6 +1674,132 @@ def join(book, key: str, segs: list[str], text: str, how: str, donors: dict[str,
                 paras[para["id"]] = new
         write_json(pp, paras)
     return what
+
+
+SPLIT_HOW = "split back"
+JOIN_RULES = (DASH_RULE, WHOLE_RULE)
+
+
+def apart_path(work: Path) -> Path:
+    return Path(work) / "rescan" / "head_apart.json"
+
+
+def kept_apart(work: Path) -> dict[str, list]:
+    """Places the person split back after a join (unjoin): {page key:
+    [box of the joined line, ...]}. No join is made there again, also
+    after the page is read again."""
+    try:
+        d = json.loads(apart_path(work).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _is_apart(apart: dict, key: str, bb) -> bool:
+    from .gold import _iou
+    return any(_iou(bb, x) >= 0.5 for x in apart.get(key) or [])
+
+
+def join_note(book, key: str, seg: str) -> dict | None:
+    """The last note of a join that box SEG of page KEY stands for (join
+    or into_heading, rules head-dash and head-whole) when it can be undone
+    (the boxes were kept: made by this version or later) and the box still
+    reads what the join made; else None."""
+    from . import gold
+    stack: list = []                 # a box joined twice (the second join took in one more piece): undone in turn
+    for h in gold.notes(book.work):
+        if h.get("key") != key or h.get("seg") != seg:
+            continue
+        if h.get("how") == SPLIT_HOW:
+            if stack:
+                stack.pop()
+        elif h.get("rule") in JOIN_RULES and isinstance(h.get("was"), dict):
+            stack.append(h)
+        elif h.get("joined") or h.get("rule") in JOIN_RULES:
+            stack.append(None)       # a join made before its boxes were kept
+    last = stack[-1] if stack else None
+    if last is None:
+        return None
+    try:
+        lay = json.loads((book.work / "layout" / f"{key}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    sg = next((x for x in lay.get("segments") or [] if x.get("id") == seg), None)
+    if sg is None or _norm(sg.get("text", "")) != _norm(last.get("new", "")):
+        return None
+    return last
+
+
+def unjoin(book, key: str, seg: str) -> str:
+    """The person says a join was wrong (Readers' record, Check 10): the
+    line is split back into the boxes it was made of, as they read before
+    (a dash taken into a heading goes back to a box of its own among the
+    heads), marked "split back" so no answer joins them again, and the
+    place is kept apart (head_apart.json) also after a re-read. A
+    translated page gets the pieces' translations back. The person's
+    "wrong" counts in the rule's record. Returns "split" (or "changed":
+    the box no longer reads what the join made)."""
+    import copy
+    import time
+    from . import jobs
+    from .files import read_json, write_json
+    h = join_note(book, key, seg)
+    if h is None:
+        return "changed"
+    work, was = book.work, h["was"]
+    lp = work / "layout" / f"{key}.json"
+    lay = json.loads(lp.read_text(encoding="utf-8"))
+    if "boxes" in was:                       # join: the first box as it was, the others put back
+        first = copy.deepcopy(was["boxes"][0])
+        first["fixed_by"] = SPLIT_HOW
+        lay["segments"] = [first if sg.get("id") == seg else sg for sg in lay["segments"]]
+        by = {b.get("id"): b for b in was["boxes"][1:]}
+        es = [{"box": by[i], **place} for i, place in (was.get("where") or {}).items() if i in by]
+        put = _put_all(lay, es[::-1], SPLIT_HOW)
+        ids = [seg] + [sid for _, sid in sorted(put, key=lambda p: [b.get("id") for b in was["boxes"]]
+                                                .index(p[0]["box"].get("id")))]
+        texts = [str(b.get("text", "")) for b in was["boxes"]]
+    else:                                    # into_heading: the dash back in a box of its own
+        _take_out(lay, {seg})
+        sid = _put_back(lay, {**was, "box": was["box"]}, SPLIT_HOW)
+        ids, texts = [sid], [str(was["box"].get("text", ""))]
+    write_json(lp, lay)
+    tp, pp = work / "translations" / f"{key}.json", work / "translations" / f"{key}.paras.json"
+    tr = read_json(tp, None) if tp.exists() else None
+    if isinstance(tr, dict) and "boxes" in was:
+        for b, sid in zip(was["boxes"], ids):
+            t = (was.get("tr") or {}).get(b.get("id"))
+            tr[sid] = t if isinstance(t, str) else str(b.get("text", ""))
+        write_json(tp, tr)
+        paras = read_json(pp, None)
+        if isinstance(paras, dict):
+            for para in lay.get("paragraphs") or []:
+                if para.get("id") in (was.get("paras") or {}) and set(para.get("segs") or []) & set(ids):
+                    paras[para["id"]] = was["paras"][para["id"]]
+                elif len(para.get("segs") or []) == 1 and para["segs"][0] in ids[1:]:
+                    paras[para.get("id")] = tr.get(para["segs"][0], "")
+            write_json(pp, paras)
+    elif isinstance(tr, dict):              # a dash is the same in any language
+        tr[ids[0]] = texts[0]
+        write_json(tp, tr)
+        paras = read_json(pp, None)
+        pid = next((x.get("id") for x in lay.get("paragraphs") or [] if x.get("segs") == ids), None)
+        if isinstance(paras, dict) and pid:
+            paras[pid] = texts[0]
+            write_json(pp, paras)
+    (work / "out" / f"{key}.jpg").unlink(missing_ok=True)
+    ap = apart_path(work)
+    apart = kept_apart(work)
+    apart.setdefault(key, []).append(list(h["bbox"]))
+    ap.parent.mkdir(parents=True, exist_ok=True)
+    ap.write_text(json.dumps(apart, ensure_ascii=False), encoding="utf-8")
+    hp = jobs.history_path(work)
+    with hp.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"when": time.strftime("%Y-%m-%dT%H:%M:%S"), "key": key, "seg": seg,
+                            "bbox": list(h["bbox"]), "old": h.get("old", ""), "new": " | ".join(texts),
+                            "how": SPLIT_HOW, "page": jobs._page_stamp(book, key), "rule": h.get("rule"),
+                            "split": ids, "wrong": True}, ensure_ascii=False) + "\n")
+    return "split"
 
 
 def _apply_whole(book, forms: list[dict], head: str) -> dict:
@@ -1510,12 +1846,15 @@ def _off_list(book, left: set) -> None:
             write_json(rp, rep)
 
 
-def _apply_signs(book, forms: list[dict]) -> dict:
-    """Drop the boxes at the places of FORMS (find_signs)."""
+def _apply_signs(book, forms: list[dict], snap: "_Snap | None" = None) -> dict:
+    """Drop the boxes at the places of FORMS (find_signs). SNAP: the pages
+    are kept as they were first (undo_drop)."""
     out = {"mended": 0, "translated": 0, "kept": 0, "pages": []}
     left = set()
     for f in forms:
         for key, segs, _ in f["places"]:
+            if snap is not None:
+                snap.page(key)
             try:
                 what = drop(book, key, segs)
             except (KeyError, OSError, ValueError):
@@ -1525,6 +1864,7 @@ def _apply_signs(book, forms: list[dict]) -> dict:
             if key not in out["pages"]:
                 out["pages"].append(key)
     _off_list(book, left)
+    out["dropped"] = sorted([k, x] for k, x in left)
     return out
 
 
@@ -1563,11 +1903,15 @@ def answer_forms(book, q: dict, yes: list[str] | None = None, no: list[str] | No
     no = [i for i in (no or []) if i in ids]
     yes = [i for i in (ids if yes is None else yes) if i in ids and i not in no]
     name, kept = ("head_signs", sign_answers(book)) if kind == "signs" else ("head_double", double_answers(book))
+    snap = _Snap(book) if kind == "signs" else None
     book.save_info(**{name: {**kept, **{i: True for i in yes}, **{i: False for i in no}}})
     forms = [f for f in q["forms"] if f["id"] in yes]
-    r = _apply_signs(book, forms) if kind == "signs" else _apply_double(book, forms)
+    r = _apply_signs(book, forms, snap) if kind == "signs" else _apply_double(book, forms)
     note_seen(book)
-    return _rest_after(book, r)
+    r = _rest_after(book, r, snap)
+    if snap is not None:
+        r["undo"] = {"places": r.pop("dropped", []), "signs": yes + no, "token": snap.done()}     # undo_drop
+    return r
 
 
 def known_likes(book, later: set, scan: list | None = None) -> dict[str, str]:
@@ -1691,7 +2035,7 @@ def answer(book, twin: dict, printed: str | None, like: list[str] | None = None,
     return _rest_after(book, _apply(book, to, shown))
 
 
-def settle_rest(book) -> dict:
+def settle_rest(book, snap: "_Snap | None" = None) -> dict:
     """Once the person has answered the last question on the heads, what
     is left is settled without asking, on every page: a dash between two
     pieces of a head (find_dashes) is joined with them into one box ("auto:
@@ -1713,6 +2057,8 @@ def settle_rest(book) -> dict:
     for key, ids, text, role in todo:
         donors = translated_heads(book.work) if donors is None else donors
         try:
+            if snap is not None:
+                snap.page(key)
             what = (join(book, key, ids, text, DASH_HOW, donors, DASH_RULE) if role == "head" else
                     into_heading(book, key, ids))
         except (KeyError, OSError, ValueError, StopIteration):
@@ -1729,6 +2075,8 @@ def settle_rest(book) -> dict:
         for key, seg, head, _ in find_known(book.work, allp, known_from=allp, keep=kept_words(book)):
             donors = translated_heads(book.work) if donors is None else donors
             try:
+                if snap is not None:
+                    snap.page(key)
                 what = mend(book, key, seg, head, KNOWN_HOW, donors, {"rule": KNOWN_RULE})
             except (KeyError, OSError, ValueError, StopIteration):
                 continue
@@ -1739,12 +2087,12 @@ def settle_rest(book) -> dict:
     return out
 
 
-def _rest_after(book, r: dict) -> dict:
+def _rest_after(book, r: dict, snap: "_Snap | None" = None) -> dict:
     """After an answer: when no question on the heads is left, settle_rest
     (its result in r["rest"])."""
     if twins(book):
         return r
-    r["rest"] = settle_rest(book)
+    r["rest"] = settle_rest(book, snap)
     return r
 
 

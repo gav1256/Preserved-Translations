@@ -1141,3 +1141,241 @@ def test_near_readings_left_after_the_last_answer_are_mended_and_listed(tmp_path
     monkeypatch.setattr(gold, "book_policy", lambda book: {"off": ["head-known"], "on": [], "trust": []})
     r = heads.answer(b2, heads.twins(b2)[0], "שער")
     assert r["rest"]["known"] == 0 and _head(b2, "p016") == "שעו יסורות השמחה"
+
+
+# --- round 14: a join the person says is wrong is split back ---------------------------------------------------
+def _strip_marks(lay):
+    for sg in lay["segments"]:
+        sg.pop("fixed_by", None)
+    return lay
+
+
+def test_a_wrong_dash_join_is_split_back_and_not_joined_again(tmp_path):
+    b = _signs_book(tmp_path, translated=(3,))
+    _boxes(b, "p003", [(PN, 300, 500), ("חודש השמחה", 620, 760), ("-", 600, 612), ("משנכנס אדר", 520, 590)],
+           translated=True)
+    before, tr0, paras0 = _lay(b, "p003"), _tr(b, "p003"), _tr(b, "p003", paras=True)
+    heads.answer_forms(b, heads.twins(b)[0])
+    (e,) = [x for x in gold.settled(b) if x["rule"] == "head-dash"]
+    assert heads.join_note(b, "p003", e["seg"]) is not None
+    (b.work / "out" / "p003.jpg").write_bytes(b"picture")
+    assert heads.unjoin(b, "p003", e["seg"]) == "split"
+    lay = _lay(b, "p003")
+    assert {sg.get("fixed_by") for sg in lay["segments"] if sg["id"] in ("h2", "h3", "h4")} == {heads.SPLIT_HOW}
+    assert _strip_marks(lay) == _strip_marks(before)                     # the boxes and paragraphs as they were
+    assert _tr(b, "p003") == tr0 and _tr(b, "p003", paras=True) == paras0
+    assert not (b.work / "out" / "p003.jpg").exists()
+    # listed no more; it counts as a wrong answer for the rule; a second "wrong" finds nothing to split
+    assert [x for x in gold.settled(b) if x["rule"] == "head-dash"] == []
+    assert gold.scores(b.work)["rules"]["head-dash"] == {"n": 1, "right": 0}
+    assert heads.unjoin(b, "p003", e["seg"]) == "changed"
+    # not joined again: by the answers, nor after the page is read again (the boxes then have no mark)
+    assert heads.settle_rest(b)["dashes"] == 0 and heads.apply_answers(b)["pages"] == []
+    (b.work / "layout" / "p003.json").write_text(json.dumps(before, ensure_ascii=False), encoding="utf-8")
+    assert heads.find_dashes(b.work) == [] and heads.settle_rest(b)["dashes"] == 0
+    assert jobs.restore_fixes(b) == 0 and _heads_of(b, "p003")[1:4] == ["חודש השמחה", "-", "משנכנס אדר"]
+
+
+def test_a_dash_taken_into_a_heading_goes_back_to_its_own_box(tmp_path):
+    b = _signs_book(tmp_path)
+    lay = _lay(b, "p003")
+    for i, (t, x0, x1) in enumerate((("כעת", 620, 700), ("פרשיות", 480, 590)), 1):
+        lay["segments"].append({"id": f"g{i}", "kind": "text", "role": "heading", "bbox": [x0, 190, x1, 230],
+                                "text": t, "lines": [{"bbox": [x0, 190, x1, 230], "text": t}]})
+        lay["paragraphs"].append({"id": f"qg{i}", "stream": "0:0", "segs": [f"g{i}"], "role": "heading"})
+        lay["streams"][0]["paragraphs"].append(f"qg{i}")
+    h2 = next(sg for sg in lay["segments"] if sg["id"] == "h2")
+    h2.update(bbox=[600, 205, 612, 210], lines=[{"bbox": [600, 205, 612, 210], "text": "-"}])
+    (b.work / "layout" / "p003.json").write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    heads.answer_forms(b, heads.twins(b)[0])
+    assert next(p for p in _lay(b, "p003")["paragraphs"] if p["id"] == "qg1")["segs"] == ["g1", "h2"]
+    assert heads.unjoin(b, "p003", "h2") == "split"
+    assert _strip_marks(_lay(b, "p003")) == _strip_marks(lay)
+    assert heads.find_dashes(b.work) == [] and heads.settle_rest(b)["dashes"] == 0
+
+
+def test_a_whole_head_join_is_split_back_into_its_pieces(tmp_path):
+    b = _book(tmp_path, [GOOD] * 12)
+    _boxes(b, "p006", [("שער יסודות", 520, 700), ("השמחה", 300, 500)])
+    before = _lay(b, "p006")
+    (q,) = heads.twins(b)
+    assert q["kind"] == "whole"
+    heads.answer_forms(b, q)
+    assert _heads_of(b, "p006") == [GOOD]
+    seg = next(sg["id"] for sg in _lay(b, "p006")["segments"] if sg["role"] == "head")
+    assert heads.unjoin(b, "p006", seg) == "split"
+    assert _strip_marks(_lay(b, "p006")) == _strip_marks(before)
+    assert heads.apply_answers(b)["pages"] == []
+    (b.work / "layout" / "p006.json").write_text(json.dumps(before, ensure_ascii=False), encoding="utf-8")
+    assert heads.apply_answers(b)["pages"] == [] and len(_heads_of(b, "p006")) == 2
+
+
+def test_a_join_made_before_round_14_is_not_split(tmp_path):
+    b = _signs_book(tmp_path)
+    _boxes(b, "p003", [(PN, 300, 500), ("חודש השמחה", 620, 760), ("-", 600, 612), ("משנכנס אדר", 520, 590)])
+    heads.answer_forms(b, heads.twins(b)[0])
+    hp = b.work / "rescan" / "history.jsonl"
+    notes = [json.loads(x) for x in hp.read_text(encoding="utf-8").splitlines()]
+    for n in notes:
+        n.pop("was", None)
+    hp.write_text("".join(json.dumps(n, ensure_ascii=False) + "\n" for n in notes), encoding="utf-8")
+    assert heads.join_note(b, "p003", "h2") is None and heads.unjoin(b, "p003", "h2") == "changed"
+
+
+def _dash_joined(tmp_path):
+    b = _signs_book(tmp_path, pictures=(3,))
+    _boxes(b, "p003", [(PN, 300, 500), ("חודש השמחה", 620, 760), ("-", 600, 612), ("משנכנס אדר", 520, 590)])
+    heads.answer_forms(b, heads.twins(b)[0])
+    return b
+
+
+def test_check_10_splits_a_wrong_join_back(tmp_path, monkeypatch):
+    b = _dash_joined(tmp_path)
+    lib = Library(b.root.parent)
+    monkeypatch.setattr(jobs, "rescan_report", lambda book: {"rescan": [], "unclear_words": []})
+    w, qapp = _window(tmp_path, monkeypatch, lib)
+    try:
+        from PySide6.QtWidgets import QMessageBox
+        from preserved_translations.desktop import book_menu as M
+        dlg = M.ReadersDialog(w.book(), w)
+        (e,) = [x for x in gold.settled(w.book()) if x["rule"] == "head-dash"]
+        seen = []
+
+        def press(box):
+            seen.append([x.text() for x in box.buttons()])
+            box._pressed = next(x for x in box.buttons() if x.text() == "Wrong: split it back")
+        monkeypatch.setattr(QMessageBox, "exec", lambda box: press(box))
+        monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: box._pressed)
+        assert dlg.ask(e) == M.SPLIT_BACK
+        assert "Wrong: split it back" in seen[0]
+        monkeypatch.setattr(dlg.gold, "sample", lambda book, n: [e])
+        dlg.check()
+        assert dlg.checked == (1, 0) and dlg.split_back == 1
+        assert _heads_of(w.book(), "p003") == [PN, "חודש השמחה", "-", "משנכנס אדר"]
+    finally:
+        w.close()
+        qapp.processEvents()
+
+
+def test_chat_tool_splits_a_wrong_join_back(tmp_path):
+    pytest.importorskip("mcp")
+    from preserved_translations import mcp_server
+    from .test_mcp_tools import caller
+    b = _dash_joined(tmp_path)
+    call = caller(mcp_server.build(Library(b.root.parent)))
+    (row,) = [x for x in json.loads(call("readers_record", book_id="heads"))["sample"] if x.get("joined")]
+    args = dict(book_id="heads", page_key=row["page_key"], spot=row["spot"], line=-1, word=-1)
+    assert call("check_settled_word", split_back=True, **args).startswith("Split back")
+    assert _heads_of(b, "p003") == [PN, "חודש השמחה", "-", "משנכנס אדר"]
+    assert call("check_settled_word", split_back=True, **args).startswith("No such settled")
+
+
+# --- round 14: undo "Drop these boxes?"; never drop a sign -----------------------------------------------------
+def test_dropping_signs_can_be_undone_exactly(tmp_path):
+    b = _signs_book(tmp_path, translated=(5,))
+    keys = ("p003", "p005")
+    before = {k: _lay(b, k) for k in keys}
+    tr0, paras0 = _tr(b, "p005"), _tr(b, "p005", paras=True)
+    (q,) = heads.twins(b)
+    r = heads.answer_forms(b, q, ["₪"], ["-"])
+    assert r["undo"]["places"] == [["p005", "h2"]] and r["undo"]["signs"] == ["₪", "-"]
+    assert heads.sign_answers(Library(b.root.parent).get("heads")) == {"₪": True, "-": False}
+    b = Library(b.root.parent).get("heads")
+    got = heads.undo_drop(b, r["undo"])
+    assert got == {"back": 1, "pages": ["p005"], "exact": True}
+    assert not (b.work / "rescan" / "history.jsonl").exists() or "₪" not in \
+        (b.work / "rescan" / "history.jsonl").read_text(encoding="utf-8")
+    assert {k: _lay(b, k) for k in keys} == before                   # unmarked: as it was read
+    assert _tr(b, "p005") == tr0 and _tr(b, "p005", paras=True) == paras0
+    b = Library(b.root.parent).get("heads")
+    assert heads.sign_answers(b) == {} and heads.dropped_boxes(b) == []
+    assert [t["kind"] for t in heads.twins(b)] == ["signs"]            # the question is asked again
+    assert heads.said_undo(got) == ("Undone: 1 box put back in the running heads as they were read; 1 page as "
+                                    "before the answer. The question on them is asked again.")
+    # a page changed since the answer: only the boxes come back (unmarked), the answers are forgotten
+    r = heads.answer_forms(b, heads.twins(b)[0])
+    lp = b.work / "layout" / "p005.json"
+    lay = json.loads(lp.read_text(encoding="utf-8"))
+    lay["segments"][0]["text"] = "גוף הדף אחר"
+    lp.write_text(json.dumps(lay, ensure_ascii=False), encoding="utf-8")
+    b = Library(b.root.parent).get("heads")
+    got = heads.undo_drop(b, r["undo"])
+    assert got == {"back": 2, "pages": ["p003", "p005"]} and "exact" not in got
+    assert _heads_of(b, "p005") == [PN, "₪", "א"] and _lay(b, "p005")["segments"][0]["text"] == "גוף הדף אחר"
+    assert heads.sign_answers(Library(b.root.parent).get("heads")) == {}
+
+
+def test_undo_also_takes_back_what_was_settled_after_the_last_question(tmp_path):
+    b = _signs_book(tmp_path, translated=(3,))
+    _boxes(b, "p003", [(PN, 300, 500), ("חודש השמחה", 620, 760), ("-", 600, 612), ("משנכנס אדר", 520, 590)],
+           translated=True)
+    before = {k: _lay(b, k) for k in ("p003", "p005")}
+    tr0 = _tr(b, "p003")
+    r = heads.answer_forms(b, heads.twins(b)[0])
+    assert r["rest"]["dashes"] == 1 and _heads_of(b, "p003")[1] == "חודש השמחה - משנכנס אדר"
+    got = heads.undo_drop(Library(b.root.parent).get("heads"), r["undo"])
+    assert got["exact"] and {k: _lay(b, k) for k in before} == before and _tr(b, "p003") == tr0
+    assert gold.settled(b) == [] and jobs.restore_fixes(b) == 0
+    assert not heads._undo_dir(b.work).exists()
+    assert heads.undo_drop(b, r["undo"])["back"] == 0                    # a second undo finds nothing
+
+
+def test_a_sign_can_be_kept_for_the_pages_read_later(tmp_path):
+    b = _signs_book(tmp_path)
+    heads.answer_forms(b, heads.twins(b)[0])
+    b = Library(b.root.parent).get("heads")
+    assert heads.never_drop(b, ["₪", "-"]) == ["₪", "-"]
+    b = Library(b.root.parent).get("heads")
+    assert heads.sign_answers(b) == {"₪": False, "-": False}
+    assert len(heads.dropped_boxes(b)) == 2                            # the boxes dropped already stay dropped
+    assert heads.never_drop(b, ["₪"]) == []
+
+
+def test_window_offers_undo_after_dropping_boxes(tmp_path, monkeypatch):
+    b = _signs_book(tmp_path, pictures=(3, 5))
+    before = _lay(b, "p005")
+    lib = Library(b.root.parent)
+    w, qapp = _window(tmp_path, monkeypatch, lib)
+    try:
+        w.show_rescan(w.book())
+        row = next(i for i, e in enumerate(w._rows) if e["action"] == "twin")
+        w.rescan_table.selectRow(row)
+        w.twin_ask(ask=lambda t: (None, []))
+        assert not w.undo_row.isHidden()
+        assert w.undo_lbl.text() == "2 boxes of one sign dropped from the running heads of 2 pages."
+        assert _heads_of(b, "p005") == [PN, "א"]
+        w.b_undo.click()
+        now = _lay(b, "p005")
+        assert w.undo_row.isHidden() and all(now[k] == before[k] for k in before)
+        assert "Undone: 2 boxes put back" in w.log.toPlainText()
+        # never drop a sign, from the dropped-box window
+        w.rescan_table.selectRow(next(i for i, e in enumerate(w._rows) if e["action"] == "twin"))
+        w.twin_ask(ask=lambda t: (None, []))
+        from preserved_translations.desktop import book_menu as M
+        from preserved_translations.desktop.ask_dialogs import DroppedHeadsDialog
+        dlg = M.ReadersDialog(w.book(), w)
+        pick = DroppedHeadsDialog(w.book(), heads.dropped_boxes(w.book()), dlg)
+        assert sorted(pick.sign_ticks) == ["-", "₪"] and not pick.b_back.isEnabled()
+        pick.sign_ticks["₪"].setChecked(True)
+        assert pick.b_back.text() == "Never drop the ticked sign" and pick.b_back.isEnabled()
+        monkeypatch.setattr(DroppedHeadsDialog, "exec", lambda self: (self.sign_ticks["₪"].setChecked(True),
+                                                                      self.back(), self.result())[-1])
+        dlg.bring_back()
+        assert heads.sign_answers(w.book())["₪"] is False
+        assert "Not dropped on the pages read from now on: “₪”" in w.log.toPlainText()
+    finally:
+        w.close()
+        qapp.processEvents()
+
+
+def test_chat_tool_keeps_a_sign(tmp_path):
+    pytest.importorskip("mcp")
+    from preserved_translations import mcp_server
+    from .test_mcp_tools import caller
+    b = _signs_book(tmp_path)
+    call = caller(mcp_server.build(Library(b.root.parent)))
+    heads.answer_forms(b, heads.twins(b)[0])
+    assert call("dropped_head_boxes", book_id="heads", never_drop=["₪"]) == \
+        "Not dropped on the pages read from now on: ₪."
+    assert heads.sign_answers(Library(b.root.parent).get("heads"))["₪"] is False
+    assert call("dropped_head_boxes", book_id="heads", never_drop=["₪"]) == "Those signs were not dropped already."

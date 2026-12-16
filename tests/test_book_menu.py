@@ -13,7 +13,7 @@ def test_menu_backup_and_bring_back(window, tmp_path):  # noqa: F811
     b = w.book()
     names = [a.text() for a in w.menuBar().actions()[0].menu().actions() if a.text()]
     assert names == ["Back up this book…", "Bring back a backup…", "Show automatic copies",
-                     "Names and terms…", "Word list…", "Readers' record…", "Update this book…",
+                     "Names and terms…", "Word list…", "Readers' record…", "Find the page pictures…", "Update this book…",
                      "Make facing edition"]
     terms.set_term(b, "משה", "Moshe")
     w.backup_to(tmp_path / "kept", pictures=False)          # a name without .zip gets the ending

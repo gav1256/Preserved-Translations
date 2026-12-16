@@ -662,6 +662,7 @@ class Main(BookMenu, QMainWindow):
         lv = QVBoxLayout(left)
         self.list = QListWidget()
         self.list.currentItemChanged.connect(self.show_book)
+        self.list.currentItemChanged.connect(lambda *_: self.offer_undo(None))
         imp = QPushButton("Import book…")
         imp.setToolTip("A Sefer Scanner package (.zip), a vFlat export (PDF, images or .zip), or page images. "
                        "Select several images to make them one book, in filename order. "
@@ -834,6 +835,21 @@ class Main(BookMenu, QMainWindow):
         self.flags_box.hide()
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
+        # an answer that can be taken back (Drop these boxes?): a line above the messages with Undo
+        self.undo_row = QWidget()
+        ur = QHBoxLayout(self.undo_row)
+        ur.setContentsMargins(0, 0, 0, 0)
+        self.undo_lbl = QLabel()
+        self.undo_lbl.setWordWrap(True)
+        self.b_undo = QPushButton("Undo")
+        self.b_undo.clicked.connect(self.undo_last)
+        b_keep = QPushButton("Keep it")
+        b_keep.clicked.connect(lambda: self.offer_undo(None))
+        ur.addWidget(self.undo_lbl, 1)
+        ur.addWidget(self.b_undo)
+        ur.addWidget(b_keep)
+        self.undo_row.hide()
+        self._undo = None
         # pages to photograph again (sefer_ocr.rescan), after reading
         self.rescan_box = QWidget()
         rb = QVBoxLayout(self.rescan_box)
@@ -936,6 +952,7 @@ class Main(BookMenu, QMainWindow):
         rv.addWidget(self.make_update_row())
         rv.addWidget(self.rescan_box, 1)
         rv.addWidget(self.flags_box, 1)
+        rv.addWidget(self.undo_row)
         rv.addWidget(self.log, 1)
 
         split = QSplitter()
@@ -956,6 +973,25 @@ class Main(BookMenu, QMainWindow):
     # --- helpers --------------------------------------------------------------
     def say(self, text: str):
         self.log.appendPlainText(text)
+
+    def offer_undo(self, text: str | None, undo=None):
+        """Show TEXT with an Undo button above the messages; UNDO(book)
+        takes the answer back and returns what to say. None: no undo (hidden)."""
+        b = self.book()
+        self._undo = (b.id, undo) if text and undo and b else None
+        self.undo_lbl.setText(text or "")
+        self.undo_row.setVisible(self._undo is not None)
+
+    def undo_last(self):
+        got, b = self._undo, self.book()
+        if got and self.thread is not None:
+            self.say("Undo when the work running now has finished.")
+            return
+        self.offer_undo(None)
+        if not got or not b or b.id != got[0]:
+            return
+        self.say(got[1](b))
+        self.show_rescan(self.book())
 
     def book(self):
         it = self.list.currentItem()
@@ -1609,6 +1645,12 @@ class Main(BookMenu, QMainWindow):
             r = heads.answer_forms(b, t, got[0], got[1])
             self.say(heads.said_forms(t, r, got[0]))
             self.show_rescan(self.book())
+            undo = r.get("undo") or {}
+            if undo.get("places"):
+                n, pages = len(undo["places"]), len({p[0] for p in undo["places"]})
+                self.offer_undo(f"{n} box{'' if n == 1 else 'es'} of one sign dropped from the running heads of "
+                                f"{pages} page{'' if pages == 1 else 's'}.", lambda book: heads.said_undo(
+                                    heads.undo_drop(book, undo)))
             return
         if ask is not None:
             got = ask(t)                             # the word, or (word, readings like it, readings apart)

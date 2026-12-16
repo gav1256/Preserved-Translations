@@ -14,6 +14,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogBut
 from .. import backup, jobs, terms, update
 from ..library import PackageError
 
+SPLIT_BACK = "\0split"     # the person said a joined line is wrong: split it back (heads.unjoin)
+
 
 class _UpdateSignal(QObject):
     done = Signal(str, object)
@@ -372,13 +374,17 @@ class ReadersDialog(QDialog):
         from .. import heads
         from .ask_dialogs import DroppedHeadsDialog
         dlg = DroppedHeadsDialog(self.book, heads.dropped_boxes(self.book), self)
+        parent = self.parent()
+        say = parent.say if parent is not None and hasattr(parent, "say") else (lambda text: None)
         if dlg.exec() == QDialog.Accepted and dlg.picked:
             r = heads.bring_back(self.book, dlg.picked)
             self.brought = r
-            parent = self.parent()
-            if parent is not None and hasattr(parent, "say"):
-                parent.say(f"{r['back']} box{'' if r['back'] == 1 else 'es'} put back in the running heads of "
-                           f"{len(r['pages'])} page{'' if len(r['pages']) == 1 else 's'}.")
+            say(f"{r['back']} box{'' if r['back'] == 1 else 'es'} put back in the running heads of "
+                f"{len(r['pages'])} page{'' if len(r['pages']) == 1 else 's'}.")
+        if dlg.result() == QDialog.Accepted and getattr(dlg, "never", None):
+            new = heads.never_drop(self.book, dlg.never)
+            if new:
+                say("Not dropped on the pages read from now on: " + ", ".join(f"“{x}”\u200e" for x in new) + ".")
         self.fill()
 
     def offer_again(self):
@@ -408,11 +414,20 @@ class ReadersDialog(QDialog):
             pm.loadFromData(buf.getvalue())
             box.setIconPixmap(pm.scaledToWidth(min(760, max(pm.width(), 300)), Qt.SmoothTransformation))
         yes = box.addButton("Right", QMessageBox.YesRole)
+        from .. import heads
+        joined = spot and heads.join_note(self.book, e["where"]["key"], e["seg"]) is not None
+        split = box.addButton("Wrong: split it back", QMessageBox.NoRole) if joined else None
+        if split is not None:
+            split.setToolTip("These were separate boxes before they were joined into one line. Put them back as "
+                             "they were; they are not joined again.")
         typ = box.addButton("Type the text…" if spot else "Type the word…", QMessageBox.NoRole)
         box.addButton("Stop", QMessageBox.RejectRole)
+        self.last_box = box
         box.exec()
         if box.clickedButton() is yes:
             return ""
+        if split is not None and box.clickedButton() is split:
+            return SPLIT_BACK
         if box.clickedButton() is typ:
             text, ok = QInputDialog.getText(self, title, "Type it as printed." if spot else
                                             "Type the boxed word as printed.", text=e["ocr"])
@@ -425,6 +440,12 @@ class ReadersDialog(QDialog):
             said = self.ask(e)
             if said is None:
                 break
+            if said == SPLIT_BACK:
+                from .. import heads
+                if heads.unjoin(self.book, e["where"]["key"], e["seg"]) == "split":
+                    done += 1
+                    self.split_back = getattr(self, "split_back", 0) + 1
+                continue
             if self.gold.check_settled(self.book, e, said or None):
                 done += 1
                 wrong += bool(said) and said != e["ocr"]
@@ -455,6 +476,11 @@ class BookMenu:
         self.a_readers.setToolTip("How often each reader was right in this book, by your own answers; check a few "
                                   "of the words that were settled without asking you.")
         self.a_readers.triggered.connect(lambda: self.open_readers())
+        self.a_pictures = m.addAction("Find the page pictures…")
+        self.a_pictures.setToolTip("Pages read before whose pictures are not here (a backup without pictures): "
+                                   "choose a folder of the book's photos. Each page gets the photo whose ink "
+                                   "lies where the page's lines are, cut and scaled to fit.")
+        self.a_pictures.triggered.connect(lambda: self.find_pictures())
         self.a_update = m.addAction("Update this book…")
         self.a_update.setToolTip("A book read by an older version of DafLingo gets the newer repairs (quote marks "
                                  "of abbreviations, notes and their numbers). No page is read again. You see what "
@@ -478,6 +504,7 @@ class BookMenu:
         self.a_words.setEnabled(bool(b) and idle)
         self.a_readers.setEnabled(bool(b) and idle and b.status()["extracted"] > 0)
         self.a_update.setEnabled(bool(b) and idle and b.status()["extracted"] > 0)
+        self.a_pictures.setEnabled(bool(b) and idle and b.status()["extracted"] > 0)
         self.a_facing.setEnabled(bool(b) and idle and b.status()["translated"] > 0)
 
     def make_facing(self):
@@ -690,6 +717,27 @@ class BookMenu:
         box.exec()
         return box.clickedButton() is yes
 
+    # --- page pictures found again -------------------------------------------------
+    def find_pictures(self, folder: str | None = None):
+        from .. import pictures
+        b = self.book()
+        if not b:
+            return
+        if not pictures.missing(b):
+            self.say("Every page of this book has its picture.")
+            return
+        if folder is None:
+            folder = QFileDialog.getExistingDirectory(self, "The folder with the book's photos")
+        if not folder:
+            return
+
+        def after(r):
+            if r:
+                self.say(pictures.said(r))
+            self.show_book()
+        self.start("Find the page pictures", pictures.find_in_folder, b, Path(folder), then=after,
+                   progress="Finding pictures")
+
     # --- readers' record ----------------------------------------------------------
     def open_readers(self):
         b = self.book()
@@ -698,9 +746,12 @@ class BookMenu:
         dlg = ReadersDialog(b, self)
         dlg.exec()
         done, wrong = getattr(dlg, "checked", (0, 0))
+        split = getattr(dlg, "split_back", 0)
         if done:
-            self.say(f"Checked {done} settled: {done - wrong} right"
-                     + (f", {wrong} corrected (those pages will be translated again)." if wrong else "."))
+            self.say(f"Checked {done} settled: {done - wrong - split} right"
+                     + (f", {wrong} corrected (those pages will be translated again)" if wrong else "")
+                     + (f", {split} joined line{'' if split == 1 else 's'} split back into {'its' if split == 1 else 'their'}"
+                        " boxes" if split else "") + ".")
             self.show_rescan(b)
         elif getattr(dlg, "brought", None):
             self.show_rescan(b)

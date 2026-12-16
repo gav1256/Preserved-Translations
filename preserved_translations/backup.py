@@ -308,7 +308,8 @@ def restore(lib: Library, zp: Path, on_existing: str = "ask") -> dict:
                 book.save_info(title=f"{title} (copy)")
             if not pictures:
                 notes.append("This backup has no page pictures. The text and translations are here; "
-                             "to read pages again, add the photos.")
+                             "to show the pages again, Book → Find the page pictures… finds them in a folder "
+                             "of the book's photos.")
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     return {"book": book, "replaced": bool(there and on_existing == "replace"), "pictures": pictures,
