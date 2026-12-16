@@ -29,10 +29,13 @@ jobs:
         shell: bash
         run: |
           # PyMuPDF 2.x ships no Intel-Mac or Windows-ARM64 wheels; 1.28.2 is the last with both
+          : > constraints.txt
           if [ "${{ matrix.name }}" = mac-intel ] || [ "${{ matrix.name }}" = windows-arm64 ]; then
-            echo "pymupdf==1.28.2" > constraints.txt
-          else
-            : > constraints.txt
+            echo "pymupdf==1.28.2" >> constraints.txt
+          fi
+          # cryptography 49+ has no Intel-Mac wheel; a source build links an OpenSSL the app can't load
+          if [ "${{ matrix.name }}" = mac-intel ]; then
+            echo "cryptography==48.0.1" >> constraints.txt
           fi
           pip install -c constraints.txt -r requirements-desktop.txt pyinstaller pytest
           python -c "import platform, pymupdf; print(platform.machine(), 'PyMuPDF', pymupdf.VersionBind)"
