@@ -529,17 +529,194 @@ def numbers_to_read(book: Book) -> int:
     return n
 
 
+STATS_KEPT = "page_stats.json"
+_STATS_LOCK = __import__("threading").Lock()
+
+
+def _stats_reader_tag() -> str:
+    """A short mark of the engine's page measures (sharpness, glare, cut
+    edges...): measures kept by the picture are taken again when that code
+    changed."""
+    import hashlib
+    import inspect
+    from sefer_ocr import rescan
+    src = ""
+    for name in ("page_stats", "_sharpness", "_contrast", "_washed_cells", "_letters_at_edge", "_letter_row",
+                 "_where", "_union", "wordish", "_hebrew_words"):
+        f = getattr(rescan, name, None)
+        try:
+            src += inspect.getsource(f) if f else name
+        except (OSError, TypeError):
+            src += name
+    return hashlib.sha1(src.encode("utf-8")).hexdigest()[:12]
+
+
+def _stats_key(gray, lines, page_box, hebrew, lex, head_foot) -> str:
+    """What one page's measures depend on: the picture (a sample of its
+    pixels and its size), the page's lines as the layout has them, the
+    page's half, which lines are heads and feet, and the word list."""
+    import hashlib
+    h = hashlib.sha1()
+    h.update(repr(gray.shape).encode())
+    h.update(gray[::7, ::7].tobytes())
+    hf = sorted(i for i, ln in enumerate(lines) if id(ln) in (head_foot or set()))
+    h.update(json.dumps([lines, list(page_box), bool(hebrew), hf, len(lex) if lex else 0],
+                        sort_keys=True, default=str, ensure_ascii=False).encode("utf-8"))
+    return h.hexdigest()
+
+
+class _KeptStats:
+    """While the engine's check runs, its page measures (rescan.page_stats,
+    about half the time of a check whose page numbers are read) are taken
+    from work/rescan/page_stats.json when the page's picture and lines are
+    the same as when they were measured, and kept there otherwise. Only
+    the pages measured in this check stay in the file."""
+
+    def __init__(self, book: Book):
+        self.path = book.work / "rescan" / STATS_KEPT
+        self.old: dict = {}
+        self.new: dict = {}
+        self.hits = 0
+
+    def __enter__(self):
+        from sefer_ocr import rescan
+        _STATS_LOCK.acquire()
+        self.tag = _stats_reader_tag()
+        try:
+            d = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(d, dict) and d.get("reader") == self.tag and isinstance(d.get("pages"), dict):
+                self.old = d["pages"]
+        except (OSError, ValueError):
+            pass
+        self.orig = orig = getattr(rescan, "page_stats", None)
+        if orig is None:
+            return self
+
+        def kept(gray, lines, page_box, hebrew, lex, head_foot=None):
+            try:
+                k = _stats_key(gray, lines, page_box, hebrew, lex, head_foot)
+            except (TypeError, ValueError, AttributeError):
+                return orig(gray, lines, page_box, hebrew, lex, head_foot)
+            hit = self.old.get(k)
+            if isinstance(hit, dict):
+                self.hits += 1
+            else:
+                hit = json.loads(json.dumps(orig(gray, lines, page_box, hebrew, lex, head_foot),
+                                            default=lambda o: o.item() if hasattr(o, "item") else str(o)))
+            self.new[k] = hit
+            return {k2: (list(v) if isinstance(v, list) else v) for k2, v in hit.items()}
+        rescan.page_stats = kept
+        return self
+
+    def __exit__(self, *exc):
+        from sefer_ocr import rescan
+        if self.orig is not None:
+            rescan.page_stats = self.orig
+        try:
+            if self.new and (self.new.keys() != self.old.keys() or not self.path.exists()):
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self.path.write_text(json.dumps({"reader": self.tag, "pages": self.new}, ensure_ascii=False),
+                                     encoding="utf-8")
+        except OSError:
+            pass
+        finally:
+            _STATS_LOCK.release()
+        return False
+
+
+class _Pictures:
+    """While the engine's check runs, the page pictures are opened ahead of
+    it, a few at a time on other cores, in the order the check takes them
+    (the layouts' order): opening a photo is most of what is left of a
+    check once the page numbers and measures are kept. The check gets the
+    very picture it would have opened (in grey); at most AHEAD wait."""
+    AHEAD = 6
+
+    def __init__(self, book: Book, threads: int | None = None):
+        self.work = book.work
+        self.threads = threads or max(1, min(3, (os.cpu_count() or 2) - 1))
+
+    def __enter__(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from sefer_ocr import rescan
+        self.rescan, self.real = rescan, getattr(rescan, "Image", None)
+        self.ready: dict = {}
+        self.feeder = self.pool = None
+        if self.real is None or not hasattr(self.real, "open"):
+            return self
+        self.lock = threading.Lock()
+        self.room = threading.Semaphore(self.AHEAD)
+        self.stop = threading.Event()
+        self.pool = ThreadPoolExecutor(max_workers=self.threads)
+        real, outer = self.real, self
+
+        def grey(p):
+            with real.open(p) as im:
+                return im.convert("L")
+
+        def ahead():
+            for lp in sorted((self.work / "layout").glob("*.json")):
+                try:
+                    lay = json.loads(lp.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                img = self.work / "pages" / lay.get("image", lp.stem + ".png")
+                if not img.exists():
+                    continue
+                while not self.room.acquire(timeout=0.2):
+                    if self.stop.is_set():
+                        return
+                if self.stop.is_set():
+                    return
+                with self.lock:
+                    self.ready[str(img)] = self.pool.submit(grey, img)
+
+        class Shim:
+            """PIL.Image for the check: open() hands over a picture opened ahead."""
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def open(self, fp, *a, **kw):
+                with outer.lock:
+                    fut = outer.ready.pop(str(fp), None)
+                if fut is None:
+                    return real.open(fp, *a, **kw)
+                outer.room.release()
+                try:
+                    return fut.result()
+                except Exception:       # noqa: BLE001 - the check opens it itself and says what is wrong
+                    return real.open(fp, *a, **kw)
+        self.feeder = threading.Thread(target=ahead, daemon=True)
+        rescan.Image = Shim()
+        self.feeder.start()
+        return self
+
+    def __exit__(self, *exc):
+        if self.feeder is None:
+            return False
+        self.rescan.Image = self.real
+        self.stop.set()
+        self.feeder.join(timeout=5)
+        self.pool.shutdown(wait=True, cancel_futures=True)
+        self.ready.clear()
+        return False
+
+
 def check_pages(book: Book, quiet: bool = False, progress=None) -> dict:
     """Which photos to take again (missing pages by the printed page
     numbers, blurred, glare, cut off, badly read): work/rescan.json, and
     its summary printed. Items the person chose to skip are left out.
     The page numbers are read first (read_page_numbers: progress per page,
-    kept by the picture's stamp)."""
+    kept by the picture's stamp); each page's measures are kept by its
+    picture and lines (_KeptStats), so a check after a fix measures only
+    the pages that changed."""
     from sefer_ocr import rescan
     restore_fixes(book)
     if (book.work / "layout").is_dir():
         read_page_numbers(book, progress=progress)
-    report = rescan.check(book.work, upload_names=book.upload_names())
+    with _KeptStats(book), _Pictures(book):
+        report = rescan.check(book.work, upload_names=book.upload_names())
     skip = set(book.info.get("rescan_skipped") or [])
     report["rescan"] = [e for e in report["rescan"] if item_id(e) not in skip]
     if not quiet:
