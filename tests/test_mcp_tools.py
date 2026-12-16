@@ -53,7 +53,7 @@ def test_tool_list_local_and_remote(tmp_path):
            "update_book", "head_twins", "answer_head_twin"}
     assert new <= local and new <= remote
     # a remote caller gets no tool that reads a path on this computer
-    assert local - remote == {"import_book", "replace_page", "add_pages", "restore_backup"}
+    assert local - remote == {"import_book", "replace_page", "add_pages", "restore_backup", "find_page_pictures"}
     # descriptions stay short enough for chat apps (they cut long ones)
     for t in asyncio.run(mcp_server.build(lib).list_tools()):
         assert t.description and len(t.description) < 700, t.name

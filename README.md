@@ -276,7 +276,9 @@ page, with a tick. One answer joins the boxes into one with the whole head
 (or gives the part the whole text) on every ticked page, and is kept for
 pages read later. Translated pages keep their translation. On that book: 21
 answers in all mended the heads of 285 pages; `פניני שמחה` went from 292
-pages to 435.
+pages to 435. A box of one sign that spans much of the place where the head
+stands on the pages around, on a page without that head (`שׁ` for `פניני
+שמחה`), is asked about here as the head misread, not offered for dropping.
 
 **Two heads in one box, and boxes of one sign.** When the questions above are
 answered, two smaller ones follow, each asked once. *Split it in two?* shows
@@ -293,9 +295,16 @@ or heading is not offered: it is printed, and is joined with them. Both
 answers are kept for pages read later. *Book → Readers' record* lists the
 dropped boxes (*Look at them…*): each is shown cut from its page, and a ticked
 one is put back where it stood and not dropped again. A tick per sign, *Never
-drop this sign*, keeps that sign on the pages read later. Right after *Drop
-these boxes?* a line above the messages offers **Undo**: every page the answer
-changed is put back as it was, and the question is asked again.
+drop this sign*, keeps that sign on the pages read later.
+
+**Undo an answer.** After every answer on the heads a line above the messages
+offers **Undo**, and the head questions' row has **Undo the last answer**: every
+page the answer changed (and what was settled after the last question) is put
+back as it was, with the answers before it, and the question is asked again.
+The last 5 answers can be taken back, the last first, while nothing has
+changed those pages since (chat: `answer_head_twin` with `undo`). On Pninei
+Simcha each of the 23 answers came back exactly, and so did the last 5 in a
+row.
 
 **After the last question.** When no question on the heads is left, a head
 that is a letter or two from a head the book has all through, standing in its
@@ -309,9 +318,13 @@ again (chat: `check_settled_word` with `split_back`).
 pictures are not here (a backup made without pictures) gets them back from a
 folder of its photos: each page takes the photo whose ink lies where the
 page's lines are (a photo of another crop or size is cut and scaled to fit,
-one taken sideways is turned). On Pninei Simcha 576 of the 591 pages that
-have a photo got the right one and none a wrong one; the rest (title pages
-with no lines read, contents pages of dot leaders) are listed.
+one taken sideways is turned). A title page with no line read, or a contents
+page of dot leaders, takes the one photo near its place of its very size,
+when the folder is the very photos the pages were read from. On Pninei
+Simcha all 591 pages that have a photo got the right one and none a wrong
+one; the 16 left have no photo. A backup brought in without pictures with a
+folder of photos beside it offers the search at once; the chat has
+`find_page_pictures`.
 
 **Pages read after your answers.** Once you have answered for a book's heads,
 a head on a page read later that is a letter or two from a head the book has

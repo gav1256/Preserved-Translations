@@ -580,7 +580,21 @@ class BookMenu:
             for n in res["notes"]:
                 self.say(n)
             self.refresh(select=b.id)
+            near = res.get("photos_near")
+            if near and self.thread is None and self.ask_photos_near(*near):
+                self.find_pictures(near[0])
         self.start("Bring back a backup", backup.restore, self.lib, Path(zp), how, then=then)
+
+    def ask_photos_near(self, folder: str, n: int) -> bool:
+        """A backup without pictures came in, with a folder of photos beside it: look there now?"""
+        box = QMessageBox(QMessageBox.Question, "Find the page pictures",
+                          f"This backup has no page pictures, and {n} photos sit beside it in\n{folder}\n\n"
+                          "Look for the book's page pictures among them now? Each photo is matched to its page by "
+                          "the page's text lines; a photo that is no page of the book is left.", parent=self)
+        yes = box.addButton("Look for them", QMessageBox.YesRole)
+        box.addButton("Not now", QMessageBox.NoRole)
+        box.exec()
+        return box.clickedButton() is yes
 
     def open_backups(self):
         b = self.book()
@@ -727,7 +741,9 @@ class BookMenu:
             self.say("Every page of this book has its picture.")
             return
         if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, "The folder with the book's photos")
+            near = b.info.get("photos_folder") or ""          # beside the backup it came from
+            folder = QFileDialog.getExistingDirectory(self, "The folder with the book's photos",
+                                                      near if near and Path(near).is_dir() else "")
         if not folder:
             return
 

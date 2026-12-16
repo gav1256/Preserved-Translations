@@ -824,6 +824,29 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         dest = backup._stamped(lib.root, b.id, "backup")
         return f"Wrote {backup.export_book(b, dest, pictures=bool(pictures))}"
 
+    def find_page_pictures(book_id: str, folder: str = "", start: str = "", at_once: int = 80) -> str:
+        """Find the pictures of pages that have none (a backup brought in
+        without pictures) among the photos in FOLDER on this computer
+        (empty: the folder found beside the backup). Each photo is matched
+        by the page's text lines and put in place. Looks at AT_ONCE pages
+        per call (about 0.3 s each), from page key START; the answer says
+        where to go on."""
+        from pathlib import Path
+
+        from . import pictures
+        b = lib.get(book_id)
+        folder = folder or b.info.get("photos_folder") or ""
+        if not folder or not Path(folder).expanduser().is_dir():
+            return "Give the folder with the book's photos (folder)."
+        left = [k for k in pictures.missing(b) if k >= start] if start else pictures.missing(b)
+        if not left:
+            return "Every page of this book has its picture." if not start else "No page from there lacks one."
+        n = max(1, min(int(at_once or 80), 400))
+        r = quiet(pictures.find_in_folder, b, Path(folder).expanduser(), keys=left[:n])
+        more = left[n:]
+        return pictures.said(r) + (f" {len(more)} more pages without a picture: call again with start=\"{more[0]}\"."
+                                   if more else "")
+
     def restore_backup(path: str, if_exists: str = "ask") -> str:
         """Bring a book backup file (.daflingo.zip on this computer) into the
         library. If the book is already there nothing is changed and the
@@ -844,10 +867,11 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         except (PackageError, OSError) as e:
             return f"Not brought back: {e}"
         return json.dumps({"replaced": res["replaced"], "book": res["book"].status(),
-                           "kept_copy": str(res["kept"]) if res["kept"] else None, "notes": res["notes"]},
-                          ensure_ascii=False)
+                           "kept_copy": str(res["kept"]) if res["kept"] else None, "notes": res["notes"],
+                           "photos_near": res.get("photos_near")}, ensure_ascii=False)
     if not remote:
         server.tool()(restore_backup)
+        server.tool()(find_page_pictures)
 
     @server.prompt()
     def translate_a_book(title: str) -> str:

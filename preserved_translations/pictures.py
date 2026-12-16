@@ -14,9 +14,21 @@ has lines in the same places, but not the same short lines and headings).
 * Else the photo is fitted: its rows and columns of ink against the
   layout's lines give the scale and shift (each side on its own: a photo
   cropped or flattened another way), and the fit is checked line by line.
+  A photo of the very size of another page near it is not fitted: it is
+  that page's.
 * Photos are tried near the place in the folder where the page is expected
   (the folder is taken in name order; the expected place follows the
-  pages already found).
+  pages already found, also those of an earlier search).
+* Last, a page still without its picture (a title page with no line read,
+  a contents page whose dot leaders spoil the fit, a page of ornaments)
+  takes the one photo near its place that has its very size (or turned),
+  when it is unused and no other page left near it has that size: the
+  size of a photo flattened by the app that took it is as good as a name
+  (photos of one camera, all of one size, are not taken so). Only when
+  nearly all pages found were found as they are (SIZE_TELLS): the folder
+  holds the very photos the layouts were made from. A page
+  with lines takes it only when some of the photo's ink lies on them
+  (LONE_EXPLAINED). Noted with "how": "by size".
 
 A page's picture is the photo cut and scaled to the layout's frame, so the
 layout's boxes stand on it (work/pages/<image>). What was found is noted in
@@ -35,7 +47,14 @@ WINDOW = 12           # photos tried on each side of the place where the page is
 SAME_EXPLAINED = 0.6  # a photo of a size of its own: taken as it is when this share of its ink lies on the page's lines
 MAX_STRETCH = 0.1     # a photo fitted with one side scaled more than this share beyond the other is not the page
 REFINE = 3            # photos fitted line by line (the best by rows and columns of ink)
+LONE_EXPLAINED = 0.3  # the last look (by size): a page with lines takes the photo when this share of its ink is on them ...
+SIZE_TELLS = 0.9      # ... only when this share of the pages found (SIZE_MIN or more) were found as they are, by size:
+SIZE_MIN = 10         # the folder holds the very photos the layouts were made from
 EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp"}
+
+
+NEAR_MIN = 5          # a folder beside a backup is offered for the search when it holds this many photos
+NEAR_DIRS = 60        # folders looked into beside a backup, at most
 
 
 def _natural(name: str):
@@ -46,6 +65,28 @@ def photos_in(folder: Path) -> list[Path]:
     """The photos of a folder in name order (page 2 before page 10)."""
     return sorted((p for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() in EXTS),
                   key=lambda p: _natural(p.name))
+
+
+def photos_near(place: Path, skip: Path | None = None) -> tuple[Path, int] | None:
+    """A folder of photos beside a file (a backup without pictures): PLACE
+    itself or a folder in it (not SKIP, the library), the one with most
+    photos, NEAR_MIN or more. Returns (folder, number of photos) or None."""
+    place = Path(place)
+    best = None
+    try:
+        dirs = [place] + sorted(d for d in place.iterdir() if d.is_dir() and not d.name.startswith((".", "_")))
+    except OSError:
+        return None
+    for d in dirs[:NEAR_DIRS + 1]:
+        if skip is not None and Path(d).resolve() == Path(skip).resolve():
+            continue
+        try:
+            n = sum(1 for p in d.iterdir() if p.is_file() and p.suffix.lower() in EXTS)
+        except OSError:
+            continue
+        if n >= NEAR_MIN and (best is None or n > best[1]):
+            best = (d, n)
+    return best
 
 
 def _ink(gray):
@@ -294,7 +335,16 @@ def find_in_folder(book, folder, progress=None, keys: list[str] | None = None, a
         except OSError:
             sizes.append(None)
     by_size = Counter(sizes)
+    page_size: dict[str, tuple] = {}             # every page's size: a photo of another page's very size is that page's
+    for k in order:
+        try:
+            page_size[k] = tuple(json.loads((book.work / "layout" / f"{k}.json").read_text(encoding="utf-8"))["size"])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
     drift: list[float] = []                  # photo place minus expected place, of the pages found so far
+    at_photo = {str(p): i for i, p in enumerate(photos)}
+    seed = sorted((pos[k], at_photo[v["photo"]] - pos[k] * ratio) for k, v in found.items()
+                  if isinstance(v, dict) and k in pos and v.get("photo") in at_photo)    # found by an earlier search
     cache: dict[int, Photo] = {}
     turned: dict[tuple, Photo] = {}
     out = {"found": 0, "pages": len(want), "photos": len(photos), "by_size": 0, "not_found": []}
@@ -308,7 +358,8 @@ def find_in_folder(book, folder, progress=None, keys: list[str] | None = None, a
                 out["not_found"].append(key)
                 continue
             lines = text_lines(lay)
-            at = pos.get(key, 0) * ratio + (sorted(drift[-5:])[len(drift[-5:]) // 2] if drift else 0)
+            last = drift[-5:] or [d for _, d in [x for x in seed if x[0] < pos.get(key, 0)][-5:] or seed[:5]]
+            at = pos.get(key, 0) * ratio + (sorted(last)[len(last) // 2] if last else 0)
             near = [i for i in range(max(0, int(at) - WINDOW), min(len(photos), int(at) + WINDOW + 1))
                     if str(photos[i]) not in used]
             for i in list(cache):
@@ -347,7 +398,11 @@ def find_in_folder(book, folder, progress=None, keys: list[str] | None = None, a
                                         explained(ph, half, one) >= SAME_EXPLAINED):
                         tried.append((f, i, one, ph.turn))
                 if not tried:
-                    ranked = sorted(((rough(lay, lines, cache[i])[0], i) for i in near if i in cache), reverse=True)
+                    theirs = {page_size.get(order[j]) for j in range(max(0, pos[key] - WINDOW),
+                                                                     min(len(order), pos[key] + WINDOW + 1))
+                              if order[j] != key} - {size} if key in pos else set()
+                    ranked = sorted(((rough(lay, lines, cache[i])[0], i) for i in near if i in cache
+                                     and tuple(cache[i].size) not in theirs), reverse=True)
                     for _, i in ranked[:REFINE]:
                         f, tf = fit(lay, cache[i], lines, as_is=as_is)
                         tried.append((f, i, tf, 0))
@@ -368,9 +423,66 @@ def find_in_folder(book, folder, progress=None, keys: list[str] | None = None, a
                 drift.append(i - pos.get(key, 0) * ratio)
             if progress:
                 progress(n + 1, len(want), "")
+        exact = sum(v.get("how") in ("as it is", "turned") for v in found.values() if isinstance(v, dict))
+        if out["not_found"] and len(found) >= SIZE_MIN and exact >= SIZE_TELLS * len(found):
+            got = _by_size(book, photos, sizes, out["not_found"], found, used, pos, ratio)
+            for key, i, turn in got:
+                put_picture(book, key, photos[i], (1.0, 1.0, 0.0, 0.0), turn)
+                used.add(str(photos[i]))
+                found[key] = {"photo": str(photos[i]), "fit": None, "how": "by size", "tf": [1.0, 1.0, 0.0, 0.0],
+                              **({"turned": turn} if turn else {})}
+                out["not_found"].remove(key)
+                out["found"] += 1
+                out["by_size"] += 1
     finally:
         if found:
             fp.write_text(json.dumps(found, ensure_ascii=False, indent=1), encoding="utf-8")
+    return out
+
+
+def _by_size(book, photos: list, sizes: list, keys: list, found: dict, used: set, pos: dict,
+             ratio: float) -> list[tuple]:
+    """The last look for the pages KEYS (not found by their lines): each
+    takes the one photo of its very size (or turned) among the photos
+    within WINDOW of its place (as the pages found around it place it),
+    when it is unused and no other page of KEYS within WINDOW pages has
+    that size; a
+    page with lines only when LONE_EXPLAINED of the photo's ink lies on
+    them. Returns [(page key, photo index, turn)]."""
+    at_photo = {str(p): i for i, p in enumerate(photos)}
+    known = sorted((pos[k], at_photo[v["photo"]]) for k, v in found.items()
+                   if isinstance(v, dict) and k in pos and v.get("photo") in at_photo)
+    lays, out = {}, []
+    for key in keys:
+        try:
+            lays[key] = json.loads((book.work / "layout" / f"{key}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+    one = (1.0, 1.0, 0.0, 0.0)
+    for key, lay in lays.items():
+        size, p = tuple(lay.get("size") or []), pos.get(key, 0)
+        if len(size) != 2:
+            continue
+        near = sorted(known, key=lambda x: abs(x[0] - p))[:3]
+        at = (sorted(i + (p - q) * ratio for q, i in near)[len(near) // 2]) if near else p * ratio
+        same = [i for i in range(max(0, int(at) - WINDOW), min(len(photos), int(at) + WINDOW + 1))
+                if sizes[i] in (size, size[::-1])]
+        free = [i for i in same if str(photos[i]) not in used]
+        rivals = [k for k, x in lays.items() if k != key and abs(pos.get(k, 0) - p) <= WINDOW
+                  and tuple(x.get("size") or []) in (size, size[::-1])]
+        if len(same) != 1 or len(free) != 1 or rivals:
+            continue                             # a size the photos near share (one camera's photos) tells nothing
+        i = free[0]
+        lines = [[v / D for v in b] for b in text_lines(lay)]
+        try:
+            phs = [Photo(photos[i])] if sizes[i] == size else [Photo(photos[i], t) for t in (90, 270)]
+        except (OSError, ValueError):
+            continue
+        ph = max(phs, key=lambda x: score(x, lines, one)) if lines else phs[0]
+        if len(lines) >= 3 and explained(ph, lines, one) < LONE_EXPLAINED:
+            continue
+        out.append((key, i, ph.turn))
+        used.add(str(photos[i]))
     return out
 
 
