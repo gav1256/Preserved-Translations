@@ -1282,7 +1282,7 @@ def test_dropping_signs_can_be_undone_exactly(tmp_path):
     assert heads.sign_answers(Library(b.root.parent).get("heads")) == {"₪": True, "-": False}
     b = Library(b.root.parent).get("heads")
     got = heads.undo_drop(b, r["undo"])
-    assert got == {"back": 1, "pages": ["p005"], "exact": True}
+    assert got == {"back": 1, "pages": ["p005"], "exact": True, "what": heads._said_forms(q, r, ["₪"])}
     assert not (b.work / "rescan" / "history.jsonl").exists() or "₪" not in \
         (b.work / "rescan" / "history.jsonl").read_text(encoding="utf-8")
     assert {k: _lay(b, k) for k in keys} == before                   # unmarked: as it was read
@@ -1316,7 +1316,7 @@ def test_undo_also_takes_back_what_was_settled_after_the_last_question(tmp_path)
     got = heads.undo_drop(Library(b.root.parent).get("heads"), r["undo"])
     assert got["exact"] and {k: _lay(b, k) for k in before} == before and _tr(b, "p003") == tr0
     assert gold.settled(b) == [] and jobs.restore_fixes(b) == 0
-    assert not heads._undo_dir(b.work).exists()
+    assert heads.undo_list(b) == []
     assert heads.undo_drop(b, r["undo"])["back"] == 0                    # a second undo finds nothing
 
 
@@ -1439,3 +1439,106 @@ def test_a_sign_below_the_head_line_or_on_a_page_with_the_head_stays_a_sign(tmp_
     assert [w for w in heads.find_whole(b.work) if any(f["how"] == "sign" for f in w["forms"])] == []
     (q,) = heads.twins(b)
     assert q["kind"] == "signs" and sorted(p[0] for f in q["forms"] for p in f["places"]) == ["p009", "p011"]
+
+
+# --- round 15: undo for every head answer ------------------------------------------------------------------------
+def _files(b):
+    """Every layout, translation and picture of the book, and the notes, as bytes."""
+    w = b.work
+    return {str(f.relative_to(w)): f.read_bytes() for d in ("layout", "translations", "out") for f in (w / d).glob("*")
+            if f.is_file()} | {n: (w / n).read_bytes() for n in heads.NOTES if (w / n).exists()}
+
+
+def test_every_head_answer_can_be_taken_back_the_last_first(tmp_path):
+    b = _book(tmp_path, [GOOD, BAD] * 7, translated=(2, 3))
+    for n in (3, 5, 7):
+        _boxes(b, f"p{n:03d}", [("פניני", 420, 500), ("שמחה", 300, 400)], translated=n == 3)
+    for n in (1, 2, 4, 6, 8, 9, 10, 11, 12, 13, 14):
+        _boxes(b, f"p{n:03d}", [(PN, 300, 500), (GOOD if n % 2 else BAD, 600, 900)], translated=n == 2)
+    start, info0 = _files(b), {k: v for k, v in b.info.items()}
+    (t,) = [x for x in heads.twins(b) if not x.get("kind")]
+    r1 = heads.answer(b, t, "שער")
+    assert r1["undo"]["token"] and _heads_of(b, "p002")[1] == GOOD
+    after1 = _files(b)
+    b = Library(b.root.parent).get("heads")
+    (w,) = heads.twins(b)
+    r2 = heads.answer_forms(b, w)
+    assert _heads_of(b, "p003")[0] == PN
+    kept = heads.undo_list(b)
+    assert [k["token"] for k in kept] == [r2["undo"]["token"], r1["undo"]["token"]]
+    assert kept[0]["what"].startswith(f"“{PN}” put into the running head of 3 pages") and kept[0]["pages"] == 3
+    assert heads.undo_answer(b, r1["undo"]["token"])["error"].startswith("Only the last answer")
+    got = heads.undo_answer(Library(b.root.parent).get("heads"))
+    assert got["exact"] and got["pages"] == ["p003", "p005", "p007"] and _files(b) == after1
+    assert heads.said_undo(got) == "Undone: the answer is taken back; 3 pages as before it. The question is asked again."
+    b = Library(b.root.parent).get("heads")
+    assert "head_whole" not in b.info and [x.get("kind") for x in heads.twins(b)] == ["whole"]
+    got = heads.undo_answer(b)                                      # the answer before it: exact still
+    assert got["exact"] and _files(b) == start and Library(b.root.parent).get("heads").info == info0
+    assert heads.undo_list(b) == [] and heads.undo_answer(b) == {
+        "error": "No answer on the running heads is kept to take back."}
+    assert [x.get("kind") for x in heads.twins(b)][:1] == [None]   # asked again from the start
+
+
+def test_an_answer_whose_pages_changed_since_is_not_taken_back(tmp_path):
+    b = _book(tmp_path, [GOOD, BAD] * 5)
+    r = heads.answer(b, heads.twins(b)[0], "שער")
+    lp = b.work / "layout" / "p002.json"
+    lp.write_text(lp.read_text(encoding="utf-8").replace("גוף הדף", "גוף אחר"), encoding="utf-8")
+    got = heads.undo_answer(Library(b.root.parent).get("heads"), r["undo"]["token"])
+    assert "can no longer be taken back" in got["error"] and heads.undo_list(b) == []
+    assert _head(b, "p002") == GOOD and Library(b.root.parent).get("heads").info["head_twins"]
+
+
+def test_only_the_last_answers_are_kept(tmp_path, monkeypatch):
+    monkeypatch.setattr(heads, "UNDO_KEEP", 2)
+    b = _book(tmp_path, [GOOD, BAD] * 5)
+    toks = []
+    for _ in range(3):
+        b = Library(b.root.parent).get("heads")
+        toks.append(heads.answer(b, heads.twins(b)[0], "")["undo"]["token"])     # "both are printed"
+        b.save_info(head_twins={})                                               # asked again
+    assert [k["token"] for k in heads.undo_list(b)] == toks[:0:-1]
+    assert sorted(x.name for x in heads._undo_dir(b.work).iterdir()) == sorted(toks[1:])
+
+
+def test_window_and_chat_take_back_a_head_answer(tmp_path, monkeypatch):
+    b = _book(tmp_path, [GOOD, BAD] * 7, pictures=(1, 2))
+    for n in (3, 5, 7):
+        _boxes(b, f"p{n:03d}", [("פניני", 420, 500), ("שמחה", 300, 400)])
+    for n in (1, 2, 4, 6, 8, 9, 10, 11, 12, 13, 14):
+        _boxes(b, f"p{n:03d}", [(PN, 300, 500), (GOOD if n % 2 else BAD, 600, 900)])
+    start = _files(b)
+    lib = Library(b.root.parent)
+    monkeypatch.setattr(jobs, "rescan_report", lambda book: {"rescan": [], "unclear_words": []})
+    w, qapp = _window(tmp_path, monkeypatch, lib)
+    twin_row = lambda: next(i for i, r in enumerate(w._rows) if r["action"] == "twin")     # noqa: E731
+    try:
+        w.rescan_table.selectRow(twin_row())
+        assert w.b_head_undo.isHidden()                              # nothing answered yet
+        w.twin_ask(ask=lambda t: "שער")
+        assert not w.undo_row.isHidden() and w.undo_lbl.text().startswith("“שער” put into the running head of 7 pages")
+        w.b_undo.click()                                             # the line above the messages
+        assert _files(b) == start and "Undone: the answer is taken back" in w.log.toPlainText()
+        assert w.undo_row.isHidden()
+        w.rescan_table.selectRow(twin_row())
+        w.twin_ask(ask=lambda t: "שער")
+        w.offer_undo(None)                                           # "Keep it": the line goes, the answer stays kept
+        w.rescan_table.selectRow(twin_row())                         # the question left: its row offers the undo
+        assert w._rows[twin_row()]["twin"]["kind"] == "whole"
+        assert not w.b_head_undo.isHidden() and "7 pages" in w.b_head_undo.toolTip()
+        w.b_head_undo.click()
+        assert _files(b) == start and not w._rows[twin_row()]["twin"].get("kind")
+        w.rescan_table.selectRow(twin_row())
+        assert w.b_head_undo.isHidden()
+        w.twin_ask(ask=lambda t: "שער")
+    finally:
+        w.close()
+        qapp.processEvents()
+    pytest.importorskip("mcp")
+    from preserved_translations import mcp_server
+    from .test_mcp_tools import caller
+    call = caller(mcp_server.build(Library(b.root.parent)))
+    assert call("answer_head_twin", book_id="heads", undo=True).startswith("Undone: the answer is taken back; 7 pages")
+    assert _files(b) == start
+    assert call("answer_head_twin", book_id="heads", undo=True) == "No answer on the running heads is kept to take back."

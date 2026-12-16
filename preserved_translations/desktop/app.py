@@ -886,6 +886,9 @@ class Main(BookMenu, QMainWindow):
         self.b_twin = QPushButton("Which is printed?…")
         self.b_twin.setToolTip("The running head was read two ways (or misread, or in pieces) on many pages. "
                                "See it in print and answer once: every page is mended.")
+        self.b_head_undo = QPushButton("Undo the last answer")
+        self.b_head_undo.clicked.connect(self.head_undo)
+        self.b_head_undo.hide()
         self.b_group = QPushButton()
         self.b_group.setToolTip("OCR read this word the same way in several places. See them together and give "
                                 "one answer; untick any place that differs.")
@@ -896,6 +899,7 @@ class Main(BookMenu, QMainWindow):
                       (self.b_move, self.rescan_move), (self.b_remove, self.rescan_remove), (self.b_skip, self.rescan_skip)):
             b.clicked.connect(fn)
             rrow.addWidget(b)
+        rrow.insertWidget(rrow.count() - 1, self.b_head_undo)
         for b, fn in ((self.b_twin, self.twin_ask), (self.b_group, self.group_ask),
                       (self.b_word_use, self.word_use), (self.b_type, self.spot_type), (self.b_word_ok, self.word_ok),
                       (self.b_close, self.spot_photo), (self.b_ai, self.spot_ai)):
@@ -1335,6 +1339,17 @@ class Main(BookMenu, QMainWindow):
         word = act == "word" and not group
         self.b_twin.setVisible(twin)
         self.b_twin.setEnabled(not busy)
+        kept = []
+        if twin and self.book():
+            from .. import heads
+            kept = heads.undo_list(self.book())
+        self.b_head_undo.setVisible(bool(kept))
+        self.b_head_undo.setEnabled(not busy)
+        if kept:
+            self.b_head_undo.setToolTip("Takes back the last answer on the running heads (" + kept[0]["when"]
+                                        .replace("T", " ") + "): " + kept[0]["what"] + " Every page it changed is "
+                                        "put back as it was and the question is asked again. The last "
+                                        f"{heads.UNDO_KEEP} answers can be taken back, the last first.")
         if twin:
             self.b_twin.setText("Is it printed whole?…" if e["twin"].get("kind") == "whole" else
                                 "Drop these boxes?…" if e["twin"].get("kind") == "signs" else
@@ -1643,7 +1658,8 @@ class Main(BookMenu, QMainWindow):
             if got is None:
                 return
             r = heads.answer_forms(b, t, got[0], got[1])
-            self.say(heads.said_forms(t, r, got[0]))
+            said = heads.said_forms(t, r, got[0])
+            self.say(said)
             self.show_rescan(self.book())
             undo = r.get("undo") or {}
             if undo.get("places"):
@@ -1651,6 +1667,8 @@ class Main(BookMenu, QMainWindow):
                 self.offer_undo(f"{n} box{'' if n == 1 else 'es'} of one sign dropped from the running heads of "
                                 f"{pages} page{'' if pages == 1 else 's'}.", lambda book: heads.said_undo(
                                     heads.undo_drop(book, undo)))
+            elif undo.get("token"):
+                self._offer_head_undo(said, undo["token"])
             return
         if ask is not None:
             got = ask(t)                             # the word, or (word, readings like it, readings apart)
@@ -1665,9 +1683,31 @@ class Main(BookMenu, QMainWindow):
             return
         r = heads.answer(b, t, printed, like, apart)
         b = self.book()                              # the answer is in book.json now
-        self.say(heads.said(r, printed) if printed or len(t["words"]) > 1 else
-                 "Noted: they are other heads. Not asked again." + heads.said_rest(r))
+        said = (heads.said(r, printed) if printed or len(t["words"]) > 1 else
+                "Noted: they are other heads. Not asked again." + heads.said_rest(r))
+        self.say(said)
         self.show_rescan(b)
+        if (r.get("undo") or {}).get("token"):
+            self._offer_head_undo(said, r["undo"]["token"])
+
+    def _offer_head_undo(self, said: str, token: str):
+        """After an answer on the running heads: what it did, with Undo (heads.undo_answer)."""
+        from .. import heads
+        self.offer_undo(said.split(" No question on the running heads is left.")[0],
+                        lambda book: heads.said_undo(heads.undo_answer(book, token)))
+
+    def head_undo(self):
+        """Undo the last answer on the running heads (the head questions' row; the last UNDO_KEEP are kept)."""
+        from .. import heads
+        b = self.book()
+        if not b:
+            return
+        if self.thread is not None:
+            self.say("Undo when the work running now has finished.")
+            return
+        self.offer_undo(None)
+        self.say(heads.said_undo(heads.undo_answer(b)))
+        self.show_rescan(self.book())
 
     def group_ask(self, *_, ask=None):
         """An unclear word read the same in several places: all shown

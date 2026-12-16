@@ -653,8 +653,8 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         return json.dumps(got, ensure_ascii=False, indent=1) if got else "No head box was dropped."
 
     @server.tool()
-    def answer_head_twin(book_id: str, twin: str, printed: str = "", same_word: list[str] | None = None,
-                         other_heads: list[str] | None = None) -> str:
+    def answer_head_twin(book_id: str, twin: str = "", printed: str = "", same_word: list[str] | None = None,
+                         other_heads: list[str] | None = None, undo: bool = False) -> str:
         """The person's answer for one head_twins entry (never your own
         guess). printed = the word they say is printed (one of "words");
         empty = more than one is printed (not asked again). same_word:
@@ -662,9 +662,12 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         other_heads: heads of their own (left). "whole_head": same_word =
         forms where the whole head is printed. "two_heads_in_one_box" /
         "boxes_of_one_sign": same_word = forms to split / drop.
-        Translated pages keep their translation."""
+        undo=true (no twin): take back the last answer, when the person
+        asks (the last 5 are kept)."""
         from . import heads
         b = lib.get(book_id)
+        if undo:
+            return heads.said_undo(quiet(heads.undo_answer, b))
         t = next((t for t in heads.twins(b) if t["id"] == twin), None)
         if t is None:
             return "No such entry: see head_twins."
