@@ -8,9 +8,20 @@ pip install -r requirements-desktop.txt
 python -m preserved_translations app
 ```
 
-Ready-made builds: the "Desktop app" GitHub Action builds
-`PreservedTranslations-mac.zip` and `PreservedTranslations-windows.zip`
-(Actions → Desktop app → Run workflow, or push a `v*` tag for a release).
+Ready-made builds: the "Desktop app" GitHub Action builds four zips
+(Actions → Desktop app → Run workflow, or push a `v*` tag for a release, where
+they are attached to the GitHub Release):
+
+| File | For |
+|---|---|
+| `PreservedTranslations-mac-arm64.zip` | Macs with Apple Silicon (M1 and later) |
+| `PreservedTranslations-mac-intel.zip` | Intel Macs |
+| `PreservedTranslations-windows-x64.zip` | ordinary Windows PCs |
+| `PreservedTranslations-windows-arm64.zip` | ARM Windows laptops (Snapdragon) |
+
+The Mac builds need a recent macOS (15 or newer: the OpenCV and Qt wheels they
+are built from require it). The Intel-Mac and Windows-ARM64 builds use PyMuPDF
+1.28.2, the last release with wheels for those machines.
 The builds include the Hebrew font and the right-to-left text library. They are
 not signed yet: on a Mac, right-click the app → Open the first time; on
 Windows, "More info → Run anyway".
