@@ -315,6 +315,15 @@ def test_translation_writes_fit_json_and_warns(tmp_path):
     assert "fit" not in RB.rebuild(work, "original", docx=False, images=False, progress=lambda *a: None)
 
 
+def _label(page) -> str:
+    """A page's label as a reader sees it. PyMuPDF before 2.0 hands back a
+    Unicode prefix still in its PDF hex form (<FEFF...>); decode that."""
+    s = page.get_label()
+    if s.startswith("<FEFF") and s.endswith(">"):
+        return bytes.fromhex(s[5:-1]).decode("utf-16-be")
+    return s
+
+
 def test_pdf_knows_its_title_direction_and_page_numbers(tmp_path):
     import pymupdf
     pytest.importorskip("sefer_ocr")
@@ -324,7 +333,7 @@ def test_pdf_knows_its_title_direction_and_page_numbers(tmp_path):
     cat = doc.pdf_catalog()
     assert doc.metadata["title"] == "ספר לדוגמה"
     assert "R2L" in doc.xref_get_key(cat, "ViewerPreferences")[1] and "he" in doc.xref_get_key(cat, "Lang")[1]
-    assert doc[0].get_label() == "יב"          # the printed number, as printed
+    assert _label(doc[0]) == "יב"          # the printed number, as printed
     # an English translation turns its pages from the left, and keeps the printed page number
     out = RB.rebuild(work, "translation", docx=False, images=False, progress=lambda *a: None)
     doc = pymupdf.open(out["pdf"])
@@ -338,7 +347,18 @@ def test_decimal_page_labels_run_on():
     for _ in range(4):
         doc.new_page()
     RB._pdf_housekeeping(doc, [None, "17", "18", None], rtl=False, title=None, hebrew=False)
-    assert [doc[i].get_label() for i in range(4)] == ["16", "17", "18", "19"]
+    assert [_label(doc[i]) for i in range(4)] == ["16", "17", "18", "19"]
+
+
+def test_hebrew_page_label_is_stored_as_unicode():
+    import pymupdf
+    doc = pymupdf.open()
+    for _ in range(3):
+        doc.new_page()
+    RB._pdf_housekeeping(doc, ["יב", "יג", None], rtl=True, title=None, hebrew=True)
+    raw = doc.tobytes()
+    assert b"<FEFF05D905D1>" in raw and b"<D799D791>" not in raw   # UTF-16 with its mark, never UTF-8 bytes
+    assert [_label(doc[i]) for i in range(2)] == ["יב", "יג"]
 
 
 def _one_line(words, x0, x1, align="justify", size=14.0, fam="Frank Ruhl Libre"):

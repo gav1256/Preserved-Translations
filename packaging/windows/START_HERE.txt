@@ -15,5 +15,5 @@ sent to the AI model, never your page images.
 To update, download the new zip and run INSTALL.bat again: your books and
 settings are kept.
 
-https://daflingo.com  ·  Daflingo is owned and operated by Kav LLC.
+https://daflingo.com  ·  Daflingo is operated by Kav LLC, a Wyoming limited liability company.
 Open source: https://github.com/gav1256/Preserved-Translations
