@@ -21,7 +21,8 @@ they are attached to the GitHub Release):
 
 The Mac builds need a recent macOS (15 or newer: the OpenCV and Qt wheels they
 are built from require it). The Intel-Mac and Windows-ARM64 builds use PyMuPDF
-1.28.2, the last release with wheels for those machines.
+1.28.2, the last release with wheels for those machines; the Intel-Mac build
+also uses cryptography 48.0.1 for the same reason.
 The builds include the Hebrew font and the right-to-left text library. They are
 not signed yet: on a Mac, right-click the app → Open the first time; on
 Windows, "More info → Run anyway".
