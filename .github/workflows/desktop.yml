@@ -2,11 +2,20 @@ name: Desktop app
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Attach the zips to this existing release tag (e.g. v0.1.0); empty = build only"
+        required: false
+        default: ""
   push:
     tags: ["v*"]
     paths: ["preserved_translations/**", "packaging/**", "requirements*.txt", ".github/workflows/desktop.yml"]
   pull_request:
     paths: ["preserved_translations/**", "packaging/**", "requirements*.txt", ".github/workflows/desktop.yml"]
+
+# the release step adds the zips to a GitHub release
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -120,10 +129,11 @@ jobs:
           path: |
             PreservedTranslations-*.zip
             Daflingo-*.zip
-      - name: Attach to the release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Attach to the release (tags, or a tag given to a manual run)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
           files: |
             PreservedTranslations-*.zip
             Daflingo-*.zip
