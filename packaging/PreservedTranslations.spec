@@ -1,6 +1,7 @@
 # PyInstaller spec: `pyinstaller packaging/PreservedTranslations.spec`
 # Builds "Preserved Translations.app" (macOS) or a folder with
-# "Preserved Translations.exe" + pt-mcp.exe (Windows).
+# "Preserved Translations.exe" + pt-mcp.exe (Windows), or a folder with
+# "Preserved Translations" (Linux; `mcp` and `set-key` are arguments of it).
 import sys
 from pathlib import Path
 

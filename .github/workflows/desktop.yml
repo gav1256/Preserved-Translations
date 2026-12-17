@@ -27,6 +27,8 @@ jobs:
           - {os: macos-15-intel, name: mac-intel}       # Intel Macs
           - {os: windows-latest, name: windows-x64}
           - {os: windows-11-arm, name: windows-arm64}   # Snapdragon / ARM Windows laptops
+          - {os: ubuntu-22.04, name: linux-x64}         # oldest Ubuntu PySide6 x64 wheels run on (glibc 2.34+)
+          - {os: ubuntu-24.04-arm, name: linux-arm64}   # PySide6 aarch64 wheels need glibc 2.39+
     runs-on: ${{ matrix.os }}
     name: build (${{ matrix.name }})
     steps:
@@ -86,8 +88,21 @@ jobs:
           mkdir -p packaging/native
           cp "$(find ../fribidi-build -name 'fribidi-0.dll' | head -1)" packaging/native/fribidi.dll
 
+      - name: FriBiDi for right-to-left text, and Qt's libraries for the tests (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libfribidi0 libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libdbus-1-3 \
+            libfontconfig1 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0 libxcb-randr0 \
+            libxcb-render-util0 libxcb-image0
+          mkdir -p packaging/native
+          # Pillow dlopens "libfribidi.so.0" (native.py loads this copy first)
+          cp -L "$(ldconfig -p | grep -m1 'libfribidi.so.0 ' | sed 's/.*=> //')" packaging/native/libfribidi.so.0
+
       - name: Tests (no OCR on the build machines)
         shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: |
           mkdir -p preserved_translations/lib && cp packaging/native/* preserved_translations/lib/
           python -m pytest -q tests
@@ -123,12 +138,33 @@ jobs:
           cp packaging/windows/INSTALL.bat packaging/windows/install.ps1 packaging/windows/START_HERE.txt Daflingo/
           7z a Daflingo-${{ matrix.name }}.zip ./Daflingo
 
+      - name: Check the built app (Linux)
+        if: runner.os == 'Linux'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          app="dist/Preserved Translations/Preserved Translations"
+          "$app" selftest
+          python packaging/smoke_mcp.py "$app" mcp
+          rc=0; echo | "$app" set-key no-such-backend || rc=$?; test $rc -eq 2
+          file "$app"
+          # the Daflingo download: the app plus install.sh (menu entry, Tesseract, API keys)
+          mkdir -p Daflingo
+          cp -a "dist/Preserved Translations" Daflingo/app
+          cp packaging/linux/install.sh packaging/linux/START_HERE.txt Daflingo/
+          python -c "from PIL import Image; Image.open('packaging/brand/daflingo-icon-1024.png').resize((256, 256), Image.LANCZOS).save('Daflingo/daflingo.png')"
+          # tar keeps the programs runnable (a zip loses that in many unpackers)
+          tar -czf Daflingo-${{ matrix.name }}.tar.gz Daflingo
+          tar -czf PreservedTranslations-${{ matrix.name }}.tar.gz -C dist "Preserved Translations"
+
       - uses: actions/upload-artifact@v4
         with:
           name: PreservedTranslations-${{ matrix.name }}
           path: |
             PreservedTranslations-*.zip
             Daflingo-*.zip
+            PreservedTranslations-*.tar.gz
+            Daflingo-*.tar.gz
       - name: Attach to the release (tags, or a tag given to a manual run)
         if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
         uses: softprops/action-gh-release@v2
@@ -137,3 +173,5 @@ jobs:
           files: |
             PreservedTranslations-*.zip
             Daflingo-*.zip
+            PreservedTranslations-*.tar.gz
+            Daflingo-*.tar.gz

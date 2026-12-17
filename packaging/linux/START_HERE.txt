@@ -1,0 +1,31 @@
+Daflingo for Linux: translate scanned books, page by page
+=========================================================
+
+Use the download that matches your computer: linux-x64 for Intel or AMD
+PCs, linux-arm64 for ARM computers. linux-x64 needs Ubuntu 22.04, Debian 12,
+Fedora 36 or newer (glibc 2.34+); linux-arm64 needs Ubuntu 24.04, Debian 13
+or newer (glibc 2.39+).
+
+1. In a terminal, in this folder, run:
+       ./install.sh
+   It puts Daflingo in ~/.local/share/daflingo, adds it to your applications
+   menu (and a "daflingo" command), offers to install the OCR reader
+   (Tesseract) with Hebrew if it is missing, and asks for your Claude and/or
+   OpenAI API key.
+2. Open Daflingo and import a book: a PDF, page photos, a vFlat scan folder
+   or a Sefer Scanner package. Press "Read pages", then "Translate".
+3. Make the edition you want: the translated pages, a facing-page edition,
+   a clean PDF or Word file, or a reading website.
+
+API keys are kept in your desktop's keyring (GNOME Keyring or KWallet).
+You pay your AI provider directly for what you translate. Only the text is
+sent to the AI model, never your page images.
+
+If the window does not open, run "daflingo" in a terminal to see why. A
+missing libxcb-cursor is the usual cause: sudo apt install libxcb-cursor0
+
+To update, download the new file and run ./install.sh again: your books and
+settings are kept.
+
+https://daflingo.com  ·  Daflingo is operated by Kav LLC, a Wyoming limited liability company.
+Open source: https://github.com/gav1256/Preserved-Translations

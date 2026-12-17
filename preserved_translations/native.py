@@ -1,4 +1,4 @@
-"""Makes right-to-left text work on Mac and Windows.
+"""Makes right-to-left text work on Mac, Windows and Linux.
 
 Pillow lays out Hebrew with libraqm, which it bundles, but raqm needs the
 FriBiDi library, which Pillow's Mac and Windows wheels do not include, and
@@ -9,7 +9,11 @@ files. On Windows, loading it first is enough (a DLL already loaded is found
 by name). On macOS, dlopen of a bare name looks in the current folder, so
 Pillow's font module is imported while a folder holding a file named exactly
 libfribidi.dylib is current; Homebrew's libfribidi.0.dylib under its own name
-is not found that way. Run before Pillow's ImageFont is first used."""
+is not found that way. On Linux, Pillow's wheels open the system's
+"libfribidi.so.0", which most desktops have but a minimal install may not; the
+packaged app ships its own, and loading it first with RTLD_GLOBAL is enough
+(dlopen matches a library already loaded by its soname). Run before Pillow's
+ImageFont is first used."""
 from __future__ import annotations
 
 import ctypes
@@ -17,14 +21,16 @@ import sys
 from pathlib import Path
 
 NAMES = {"darwin": ["libfribidi.dylib"],  # the name Pillow dlopens
-         "win32": ["fribidi.dll", "fribidi-0.dll", "libfribidi-0.dll"]}
+         "win32": ["fribidi.dll", "fribidi-0.dll", "libfribidi-0.dll"],
+         "linux": ["libfribidi.so.0"]}
 DIRS = {"darwin": ["/opt/homebrew/lib", "/usr/local/lib", "/opt/local/lib"],
-        "win32": [r"C:\msys64\ucrt64\bin", r"C:\msys64\mingw64\bin"]}
+        "win32": [r"C:\msys64\ucrt64\bin", r"C:\msys64\mingw64\bin"],
+        "linux": []}  # the system's own copy is found by name (below)
 
 
 def load_fribidi() -> bool:
     if sys.platform not in NAMES:
-        return True  # Linux: the system library is found as usual
+        return True
     here = [Path(getattr(sys, "_MEIPASS", "")), Path(sys.executable).parent, Path(__file__).parent / "lib"]
     for d in [*here, *map(Path, DIRS[sys.platform])]:
         for n in NAMES[sys.platform]:
@@ -47,6 +53,12 @@ def load_fribidi() -> bool:
                             os.chdir(cwd)
                     return _raqm_ok()
                 return True
+    if sys.platform == "linux":  # not bundled (run from source): the system's library, if any
+        try:
+            ctypes.CDLL("libfribidi.so.0", mode=ctypes.RTLD_GLOBAL)
+            return True
+        except OSError:
+            return False
     return False
 
 
