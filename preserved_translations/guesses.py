@@ -4,15 +4,15 @@ Where a scan is too poor for every reader (our OCR, the second reader,
 Dicta, Google, the AI model reading strictly), the person may let the
 connected AI model put in its best guess instead of leaving the spot for
 them. Each word of such a guess that our OCR did not read so itself is put
-in [square brackets], in the book's own text, and the translation keeps the
-translation of those words in [square brackets] too, so a reader can always
+in {curly braces}, in the book's own text, and the translation keeps the
+translation of those words in {curly braces} too, so a reader can always
 tell a guess from what is printed.
 
 Only the small crop of the spot (or of the word with two words each side)
 is sent, with what our OCR read there: the one exception to the text-only
 rule, as for the AI reading of unclear spots. The guesses of a book are
-listed in work/rescan/guesses.json ({page: [bracketed text, ...]}), so the
-translation can tell them from brackets the book prints itself.
+listed in work/rescan/guesses.json ({page: [braced text, ...]}), so the
+translation can tell them from braces the book prints itself.
 """
 from __future__ import annotations
 
@@ -22,14 +22,14 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 HOW = "auto: AI guess"          # fixed_by / history "how" of a guess
-_LEAD = "([{«"                  # what may stand before a word
-_TRAIL = ".,;:!?)]}»"           # and after it (not ' or ״: a geresh ends an abbreviation)
+_LEAD = "([«"                  # what may stand before a word
+_TRAIL = ".,;:!?)]»"           # and after it (not ' or ״: a geresh ends an abbreviation)
 _NIQQUD = re.compile(r"[\u0591-\u05c7]")
 
-RULE = ("Words in [square brackets] listed here are not printed clearly in the scan: they are an AI "
+RULE = ("Words in {curly braces} listed here are not printed clearly in the scan: they are an AI "
         "model's guess at a spot too poor to read. Translate them, and put the translation of each such "
-        "bracketed group in [square brackets] too, in its place, so the reader sees it is a guess. Do "
-        "not add brackets around anything else on this account, and do not leave these brackets out.")
+        "group in {curly braces} too, in its place, so the reader sees it is a guess. Use curly braces "
+        "for nothing else, and do not leave these out.")
 
 
 def guess_prompt(src: str, ocr: str = "") -> str:
@@ -68,11 +68,11 @@ def _split(tok: str) -> tuple[str, str, str]:
 
 def bracket(guess: str, ocr: str) -> str:
     """The guess with each run of words that our OCR did not read so itself
-    (letter for letter, vowel points aside) in [square brackets]: "a b [c d]
-    e". Punctuation around a run stays outside its brackets, and a stop
-    ends a run. Brackets the
+    (letter for letter, vowel points aside) in {curly braces}: "a b {c d}
+    e". Punctuation around a run stays outside its braces, and a stop
+    ends a run. Braces the
     model wrote itself are taken out first."""
-    toks = [t for t in guess.replace("[", "").replace("]", "").split() if t]
+    toks = [t for t in guess.replace("{", "").replace("}", "").split() if t]
     mine = [_core(t) for t in toks]
     theirs = [_core(t) for t in ocr.split()]
     same = [False] * len(toks)
@@ -94,17 +94,17 @@ def bracket(guess: str, ocr: str) -> str:
         lead, first, _ = _split(toks[i])
         _, last, trail = _split(toks[j])
         if i == j:
-            out.append(f"{lead}[{first}]{trail}")
+            out.append(f"{lead}{{{first}}}{trail}")
         else:
             mid = toks[i + 1:j]
-            out.append(" ".join([f"{lead}[{first}", *mid, f"{last}]{trail}"]))
+            out.append(" ".join([f"{lead}{{{first}", *mid, f"{last}}}{trail}"]))
         i = j + 1
     return " ".join(out)
 
 
 def groups_of(text: str) -> list[str]:
-    """The bracketed groups of a text, as written ("[a b]")."""
-    return re.findall(r"\[[^\[\]]+\]", text)
+    """The guessed groups of a text, as written ("{a b}")."""
+    return re.findall(r"\{[^{}]+\}", text)
 
 
 # --- the book's list of guesses -----------------------------------------------------
@@ -121,7 +121,7 @@ def load(work: Path) -> dict[str, list[str]]:
 
 
 def note(work: Path, key: str, text: str) -> None:
-    """Keep the bracketed groups of a guess put into page KEY."""
+    """Keep the braced groups of a guess put into page KEY."""
     d = load(work)
     have = d.setdefault(key, [])
     for g in groups_of(text):
@@ -133,7 +133,7 @@ def note(work: Path, key: str, text: str) -> None:
 
 
 def unbracket(work: Path, key: str, text: str) -> str:
-    """TEXT without the brackets of the guesses noted for page KEY (the
+    """TEXT without the braces of the guesses noted for page KEY (the
     person said the guess is right)."""
     for g in load(work).get(key, []):
         text = text.replace(g, g[1:-1])
@@ -146,7 +146,7 @@ def all_groups(work: Path) -> set[str]:
 
 def found(groups: set[str], text: str) -> list[str]:
     """The guesses of the book that stand in TEXT (a paragraph to translate)."""
-    if not groups or "[" not in text:
+    if not groups or "{" not in text:
         return []
     return [g for g in groups_of(text) if g in groups]
 
@@ -158,7 +158,7 @@ def check(source: str, translation: str, groups: set[str]) -> list[str]:
         return []
     have = len(groups_of(translation))
     if have < n:
-        return [f"the source has {n} AI-guessed word group{'s' if n > 1 else ''} in [square brackets] "
-                f"(a spot too poor to read); the translation has {have} in brackets: keep the translation "
-                "of each guess in [square brackets]"]
+        return [f"the source has {n} AI-guessed word group{'s' if n > 1 else ''} in {{curly braces}} "
+                f"(a spot too poor to read); the translation has {have} in braces: keep the translation "
+                "of each guess in {curly braces}"]
     return []

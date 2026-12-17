@@ -260,7 +260,7 @@ def resolve(book, chain: list[str] | None = None, ai: str = "", progress=None, g
     what running_heads returns and "twins": what heads.apply_answers returns (a book with such answers). progress(done, total, page) is
     called per page of the quote marks (the long part of a large book).
     guess: what no reader can settle gets the AI model's best guess, in
-    [square brackets] (guesses.py; needs AI)."""
+    {curly braces} (guesses.py; needs AI)."""
     r = resolve_spots(book, chain, ai, guess=guess, **ai_kw)
     r["words"] = resolve_words(book, chain, ai, guess=guess, **ai_kw)
     if chain is None or "heocr" in chain:
@@ -276,7 +276,7 @@ def resolve_spots(book, chain: list[str] | None = None, ai: str = "", guess: boo
     """Try the readers in `chain` on every unclear spot of the book; settle
     the spots they agree on, keep suggestions for the rest. guess (with an
     AI model): a spot still not settled gets the model's best guess, its
-    words that OCR did not read so in [square brackets] (guesses.py).
+    words that OCR did not read so in {curly braces} (guesses.py).
     Returns {"settled": n, "left": n, "by": {reader: n}}, with "guessed": n when guessing."""
     from sefer_ocr import lexicon
     from sefer_ocr.retakes import book_words
@@ -376,7 +376,7 @@ def resolve_spots(book, chain: list[str] | None = None, ai: str = "", guess: boo
     rep = jobs.check_pages(book, quiet=True)
     left = sum(1 for e in rep["rescan"] if e["action"] == "unclear")
     print(f"unclear spots: {settled} settled without asking you"
-          + (f", {guessed} guessed by the AI model (in [brackets])" if guessed else "") + f", {left} left", flush=True)
+          + (f", {guessed} guessed by the AI model (in {{braces}})" if guessed else "") + f", {left} left", flush=True)
     return {"settled": settled, "left": left, "by": by, **({"guessed": guessed} if guess else {})}
 
 
@@ -393,7 +393,7 @@ def _guess_spot(e: dict, crop: Path, hebrew: bool, readings: list, failed: set, 
             print(f"{NAMES['ai']} could not guess ({type(err).__name__}); going on without it", flush=True)
             return ""
     text = guesses.bracket(t, e.get("ocr", "")) if t else ""
-    return text if "[" in text else ""
+    return text if "{" in text else ""
 
 
 def suggestions_for(book, entry: dict) -> list[dict]:
@@ -648,7 +648,7 @@ def resolve_words(book, chain: list[str] | None = None, ai: str = "", guess: boo
     only what those left, and at most the WEB_WORDS least sure words. Of a
     word only its stretch of the line is sent (the word with two words each
     side). guess (with an AI model): a word still not settled gets the
-    model's best guess, in [square brackets] (guesses.py). Returns
+    model's best guess, in {curly braces} (guesses.py). Returns
     {"settled": n, "changed": n, "left": n, "by": {reader: n}}, with "guessed": n when guessing."""
     from sefer_ocr import lexicon
     from sefer_ocr.retakes import book_words
@@ -709,7 +709,7 @@ def resolve_words(book, chain: list[str] | None = None, ai: str = "", guess: boo
                               flush=True)
                         w = ""
                 text = guesses.bracket(w.translate(_QUOTE), e["ocr"]) if w else ""
-                if "[" in text:
+                if "{" in text:
                     picks.append((e, text, "guess", {"rule": "guess", "readings": [list(r) for r in readings]}))
                     sugg.pop(sid, None)
                     continue
@@ -750,7 +750,7 @@ def resolve_words(book, chain: list[str] | None = None, ai: str = "", guess: boo
     p.write_text(json.dumps(sugg, ensure_ascii=False, indent=1), encoding="utf-8")
     left = jobs.word_count(book)
     print(f"unclear words: {settled} settled without asking you ({changed} changed)"
-          + (f", {guessed} guessed by the AI model (in [brackets])" if guessed else "") + f", {left} left", flush=True)
+          + (f", {guessed} guessed by the AI model (in {{braces}})" if guessed else "") + f", {left} left", flush=True)
     return {"settled": settled, "changed": changed, "left": left, "by": by,
             **({"guessed": guessed} if guess else {})}
 

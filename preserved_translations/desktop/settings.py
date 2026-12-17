@@ -166,7 +166,7 @@ class Settings:
     @property
     def ai_guesses(self) -> bool:
         """Off by default: where no reader can settle a spot or word, the AI
-        reader puts in its best guess, in [square brackets] (guesses.py)."""
+        reader puts in its best guess, in {curly braces} (guesses.py)."""
         return bool(self.data.get("ai_guesses"))
 
     def spot_kwargs(self) -> dict:

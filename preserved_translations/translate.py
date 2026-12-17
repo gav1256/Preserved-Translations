@@ -933,7 +933,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
     before = Before()
     vocab = chk.vocabulary(())    # the words of the book's translation so far: tells a garbled word from a rare one
     from . import guesses
-    guessed = guesses.all_groups(work)   # AI guesses at spots too poor to read, in [brackets] (guesses.py)
+    guessed = guesses.all_groups(work)   # AI guesses at spots too poor to read, in {braces} (guesses.py)
 
     def with_guesses(pl: dict, text: str) -> dict:
         """The AI guesses that stand in TEXT, with the rule for them: said in the request itself, so

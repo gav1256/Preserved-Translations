@@ -56,7 +56,7 @@ RULES = {  # each rule of spots.judge_word, as the person reads it
     "heads": "a running head, by the words the book's heads share",
     "head-known": "a running head a letter or two from a head the book has all through",
     "head-dash": "a dash between two pieces of a running head, joined with them into one line",
-    "guess": "the AI model's guess at a spot or word no reader could read (in [brackets])",
+    "guess": "the AI model's guess at a spot or word no reader could read (in {braces})",
 }
 
 
@@ -95,9 +95,9 @@ def by_person(how: str) -> bool:
 
 
 def _norm(t: str) -> str:
-    """For comparing texts: no points, one kind of quote mark, and no square
-    brackets (an AI guess the person says is right loses them)."""
-    return " ".join(_NIQQUD.sub("", str(t or "")).translate(_QUOTE).replace("[", "").replace("]", "").split())
+    """For comparing texts: no points, one kind of quote mark, and no curly
+    braces (an AI guess the person says is right loses them)."""
+    return " ".join(_NIQQUD.sub("", str(t or "")).translate(_QUOTE).replace("{", "").replace("}", "").split())
 
 
 def _letters(t: str) -> str:

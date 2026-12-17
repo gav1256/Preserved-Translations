@@ -303,16 +303,16 @@ class SettingsDialog(QDialog):
         fr.addRow("Model", self.spot_model)
         fr.addRow(snote)
         self.guesses = QCheckBox("Where a scan is too poor for every reader, let the AI model fill in its best "
-                                 "guess, shown in [square brackets]")
+                                 "guess, shown in {curly braces}")
         self.guesses.setChecked(st.ai_guesses)
         self.guesses.setEnabled(self.spots.isChecked())
         self.spots.toggled.connect(self.guesses.setEnabled)
         gnote = QLabel("Off by default; needs the AI reader above. Our OCR and the other readers always go "
                        "first: only a spot or word none of them can settle gets the model's guess. Every "
-                       "guessed word is put in [square brackets] in the book's own text and in the translation, "
+                       "guessed word is put in {curly braces} in the book's own text and in the translation, "
                        "so readers can tell a guess from what is printed. Guesses are listed with what was "
                        "settled without asking you (Book → Readers' record); one you say is right loses its "
-                       "brackets.")
+                       "braces.")
         gnote.setWordWrap(True)
         fr.addRow(self.guesses)
         fr.addRow(gnote)
@@ -1826,7 +1826,7 @@ class Main(BookMenu, QMainWindow):
             g = r.get("guessed", 0) + w.get("guessed", 0)
             if g:
                 said.append(f"AI guesses: the AI model filled in {g} place{'' if g == 1 else 's'} no reader "
-                            "could read, in [square brackets].")
+                            "could read, in {curly braces}.")
             if w.get("settled") or w.get("left"):
                 said.append(f"Unclear words: {w['settled']} settled without asking you"
                             + (f" ({w['changed']} changed)" if w.get("changed") else "")

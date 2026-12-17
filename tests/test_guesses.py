@@ -1,5 +1,5 @@
 """AI guesses for poor scans (guesses.py): opt-in, after every reader; each
-guessed word in [square brackets] in the book's text and its translation."""
+guessed word in {curly braces} in the book's text and its translation."""
 import json
 
 from preserved_translations import gold, guesses, jobs, spots
@@ -11,24 +11,24 @@ from .test_translate_chunks import Fake, make_work
 
 def test_bracket_marks_only_what_ocr_did_not_read():
     assert guesses.bracket("The priests entered from", "Tbe priests enlered frorn") == \
-        "[The] priests [entered from]"
+        "{The} priests {entered from}"
     assert guesses.bracket("The priests entered", "The priests entered") == "The priests entered"
-    # punctuation stays outside; a geresh stays with its word; the model's own brackets are dropped
-    assert guesses.bracket("(שמחה), וכו'", "(שטחה), וכר") == "([שמחה]), [וכו']"
-    assert guesses.bracket("[a] b.", "x b.") == "[a] b."
-    assert guesses.bracket("one two", "") == "[one two]"
+    # punctuation stays outside; a geresh stays with its word; the model's own braces are dropped
+    assert guesses.bracket("(שמחה), וכו'", "(שטחה), וכר") == "({שמחה}), {וכו'}"
+    assert guesses.bracket("{a} b.", "x b.") == "{a} b."
+    assert guesses.bracket("[one] two", "") == "[{one}] {two}"      # printed brackets stay outside
 
 
 def test_translation_check_and_book_list(tmp_path):
-    guesses.note(tmp_path, "p001", "[The] priests [entered from]")
+    guesses.note(tmp_path, "p001", "{The} priests {entered from}")
     groups = guesses.all_groups(tmp_path)
-    assert groups == {"[The]", "[entered from]"}
-    src = "[The] priests [entered from] the east [printed]"
-    assert guesses.found(groups, src) == ["[The]", "[entered from]"]      # printed brackets are not guesses
+    assert groups == {"{The}", "{entered from}"}
+    src = "{The} priests {entered from} the east [printed]"
+    assert guesses.found(groups, src) == ["{The}", "{entered from}"]      # printed brackets are not guesses
     assert guesses.check(src, "The priests came in", groups)
-    assert guesses.check(src, "[The] priests [came in] from the east [printed]", groups) == []
-    assert guesses.check("no guesses here [printed]", "none", groups) == []
-    assert guesses.unbracket(tmp_path, "p001", "[The] priests [entered from] [x]") == "The priests entered from [x]"
+    assert guesses.check(src, "{The} priests {came in} from the east [printed]", groups) == []
+    assert guesses.check("no guesses here {printed}", "none", groups) == []
+    assert guesses.unbracket(tmp_path, "p001", "{The} priests {entered from} {x}") == "The priests entered from {x}"
 
 
 def _spot_book(tmp_path, package, monkeypatch):
@@ -54,8 +54,8 @@ def test_spot_no_reader_can_read_gets_the_ai_guess_in_brackets(tmp_path, package
     assert r["guessed"] == 1 and r["left"] == 0 and r["settled"] == 0
     assert asked == ["strict", ("guess", "Tbe pr1ests enlered frorn")]
     seg = json.loads((b.work / "layout" / "p001.json").read_text())["segments"][-1]
-    assert seg["text"] == "[The] pr1ests [entered from]" and seg["fixed_by"] == guesses.HOW
-    assert guesses.load(b.work) == {"p001": ["[The]", "[entered from]"]}
+    assert seg["text"] == "{The} pr1ests {entered from}" and seg["fixed_by"] == guesses.HOW
+    assert guesses.load(b.work) == {"p001": ["{The}", "{entered from}"]}
     # listed with what was settled without asking; said right, it loses its brackets
     row = next(e for e in gold.settled_spots(b) if e["seg"] == seg["id"])
     assert row["rule"] == "guess" and row["by"] == "AI guess"
@@ -85,21 +85,21 @@ def test_word_no_reader_can_read_gets_the_ai_guess(tmp_path, package, monkeypatc
     assert r["left"] == 1 and "guessed" not in r
     r = spots.resolve_words(b, ["heocr", "ai"], ai="anthropic", guess=True)
     assert r["guessed"] == 1 and r["left"] == 0
-    assert _seg(b, "s3")["text"] == "The priests [entered] from the east in the morning"
-    assert guesses.load(b.work) == {"p001": ["[entered]"]}
+    assert _seg(b, "s3")["text"] == "The priests {entered} from the east in the morning"
+    assert guesses.load(b.work) == {"p001": ["{entered}"]}
 
 
 def test_translation_is_told_and_checked_to_keep_the_brackets(tmp_path, monkeypatch):
-    text = "[The] priests [entered from] the east " + "word " * 40
+    text = "{The} priests {entered from} the east " + "word " * 40
     work = make_work(tmp_path, [[text, "no guess here " * 10]])
     guesses.note(work, "page_001", text)
     p = Fake()
     monkeypatch.setattr(T, "get_provider", lambda name, **kw: p)
     T.translate(work, "openai", src="Hebrew", tgt="English")
     reqs = [r for _, r in p.calls]
-    assert reqs[0]["ai_guesses"]["words"] == ["[The]", "[entered from]"]
-    assert "square brackets" in reqs[0]["ai_guesses"]["rule"]
-    # the fake drops the brackets: it is asked again, and what is still wrong is listed
+    assert reqs[0]["ai_guesses"]["words"] == ["{The}", "{entered from}"]
+    assert "curly braces" in reqs[0]["ai_guesses"]["rule"]
+    # the fake drops the braces: it is asked again, and what is still wrong is listed
     assert len(reqs) >= 2 and "AI-guessed" in reqs[1]["note"]
     flags = json.loads((work / "audit" / "flags.json").read_text(encoding="utf-8"))
     assert any("AI-guessed" in w for ws in flags.values() for v in ws.values() for w in v)
