@@ -33,6 +33,14 @@ jobs:
     name: build (${{ matrix.name }})
     steps:
       - uses: actions/checkout@v4
+      - name: The release tag matches the app's version
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        shell: bash
+        run: |
+          tag="${{ inputs.tag || github.ref_name }}"
+          ver=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' preserved_translations/__init__.py)
+          # the app compares its own version with the latest release to offer updates (appupdate.py)
+          [ "v$ver" = "$tag" ] || { echo "::error::tag $tag but preserved_translations/__init__.py says $ver"; exit 1; }
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

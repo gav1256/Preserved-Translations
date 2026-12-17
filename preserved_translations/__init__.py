@@ -1,5 +1,5 @@
 """Translate scanned books while preserving layout, images and handwriting."""
-__version__ = "0.2.1"
+__version__ = "0.2.3"
 
 from .native import fix_frozen_env as _fix_frozen_env
 

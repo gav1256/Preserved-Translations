@@ -5,7 +5,11 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+import os
+
 import pytest
+
+os.environ.setdefault("DAFLINGO_NO_UPDATE_CHECK", "1")   # the app window asks GitHub for a newer version
 
 # FriBiDi before Pillow's font module loads (Pillow looks for it only once; native.py)
 from preserved_translations.native import load_fribidi
