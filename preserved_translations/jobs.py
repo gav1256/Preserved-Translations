@@ -79,7 +79,10 @@ def languages(book: Book) -> tuple[str, str]:
 def is_hebrew_letters(book: Book) -> bool:
     """A book printed in Hebrew letters (Hebrew, Aramaic, Yiddish ...)."""
     from .scripts import chosen
-    return bool(chosen(book.info)) or languages(book)[0] == "Hebrew"
+    sc = chosen(book.info)
+    if sc is not None and not sc.hebrew_letters:   # French, Russian, Greek, Arabic ...
+        return False
+    return bool(sc) or languages(book)[0] == "Hebrew"
 
 
 def detect_script(book: Book, force: bool = False) -> dict:
@@ -172,12 +175,16 @@ def set_aside_reading(book: Book) -> Path | None:
 
 
 def ocr_options(book: Book) -> dict:
-    """The OCR models for the book's script (scripts.py)."""
+    """The OCR models for the book's script (scripts.py). A book in another
+    alphabet also names the language the engine reads it as ("source")."""
     from .scripts import chosen
     sc = chosen(book.info)
     if not sc:
         return {}
-    return {"hebrew_model": sc.hebrew_model, "rashi_mode": sc.rashi, "adapt": sc.adapt}
+    opts = {"hebrew_model": sc.hebrew_model, "rashi_mode": sc.rashi, "adapt": sc.adapt}
+    if not sc.hebrew_letters:
+        opts["source"] = sc.ocr
+    return opts
 
 
 def english_reader() -> str:
@@ -330,9 +337,11 @@ def _extract(book: Book, dpi: int | None, langs: str, english_ocr: str | None, p
         detect_script(book)
     info = book.info
     src, tgt = languages(book)
-    # the OCR reads every Hebrew-letter book as Hebrew script; the models come from its script
+    # the OCR reads every Hebrew-letter book as Hebrew script; the models come from its script.
+    # A book in another alphabet is read as its language (French, Russian ...: its own model)
     src = "Hebrew" if is_hebrew_letters(book) else src
     opts = ocr_options(book)
+    src = opts.pop("source", None) or src
     eng = english_ocr or english_reader()
     n = max(1, int(workers if workers is not None else page_workers()))
     if progress is None and n > 1:
