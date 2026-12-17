@@ -1669,7 +1669,10 @@ def progress_text(what: str, done: int, total: int, seconds: float = 0.0, done_a
     25 min left". The time left is worked out from this run's pages only."""
     if total <= 0:
         return what
-    text = f"{what}: page {min(done + 1, total)} of {total}" if done < total else f"{what}: all {total} pages done"
+    if what == "Downloading":   # the app's own update (appupdate.download): megabytes, not pages
+        text = f"{what}: {done} of {total} MB"
+    else:
+        text = f"{what}: page {min(done + 1, total)} of {total}" if done < total else f"{what}: all {total} pages done"
     made = done - done_at_start
     if made >= 2 and seconds > 0 and done < total:
         left = seconds / made * (total - done)

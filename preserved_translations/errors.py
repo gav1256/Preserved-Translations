@@ -42,7 +42,7 @@ def explain(exc: BaseException, service: str = "the translation service") -> str
     low = str(exc).lower()
     kind = retry.kind_of(exc)
 
-    if "PackageError" in names:  # already written for the person
+    if names & {"PackageError", "UpdateError"}:  # already written for the person
         return str(exc)
     if any(w in low for w in retry.NO_CREDIT) or status == 402:
         return (f"The account for {service} has no credit left, or its limit is used up. Add credit or raise "
