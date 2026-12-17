@@ -10,6 +10,14 @@ where the person can change it. It decides:
   the book's typeface;
 * the language the translator is told the book is in.
 
+A book can have up to two other languages besides its own ("also": Yiddish
+stories in a Hebrew sefer, Latin passages, a Hebrew page in an English
+book), found from the sample pages and again from all the read pages, or
+picked. Their OCR models are read too (sefer_ocr.mixed) and the translator
+is told about them, so they are translated into the same language as the
+rest. While the book's own language is on Auto, the others follow what was
+found; once the person picks it by hand, only the languages they pick are read.
+
 Hebrew-letter books are all read as right-to-left Hebrew script, with the
 models above. Books in other alphabets (French, German, Spanish, Italian,
 Latin, Russian, Ukrainian, Greek, Arabic) are read with that language's
@@ -63,8 +71,63 @@ SCRIPTS: dict[str, Script] = {s.id: s for s in [
     _other("greek", "Greek (modern)", "Greek"),
     _other("ancient_greek", "Ancient Greek (with breathings and accents)", "Ancient Greek"),
     _other("arabic", "Arabic", "Arabic"),
+    # an English book (picked by hand: an English book is otherwise left as it is)
+    _other("english", "English", "English"),
 ]}
 DEFAULT = "hebrew"
+
+
+MAX_ALSO = 2   # a book in up to three languages: its own and two others
+
+
+def also(info: dict) -> list[Script]:
+    """The book's other languages (book.json "also": two slots, each "auto",
+    "none" or a script id; "also_detected": what was found). An "auto" slot
+    takes the next language found, but only while the book's own language
+    is on Auto too: a person who picks the book's language by hand and no
+    other gets that language alone."""
+    prim = chosen(info)
+    slots = list(info.get("also") or [])[:MAX_ALSO]
+    slots += ["auto"] * (MAX_ALSO - len(slots))
+    picked_by_hand = (info.get("script") or "auto") != "auto"
+    found = [x for x in (info.get("also_detected") or []) if x in SCRIPTS]
+    out: list[Script] = []
+
+    def fits(sc: Script | None) -> bool:
+        return sc is not None and (prim is None or sc.id != prim.id) and sc not in out
+
+    for v in slots:
+        if v in SCRIPTS and fits(SCRIPTS[v]):
+            out.append(SCRIPTS[v])
+    for v in slots:
+        if v == "auto" and not picked_by_hand:
+            nxt = next((SCRIPTS[x] for x in found if fits(SCRIPTS[x]) and x not in slots), None)
+            if nxt:
+                out.append(nxt)
+    return out[:MAX_ALSO]
+
+
+def also_languages(info: dict) -> list[str]:
+    """The other languages as the translator is told them, without one the
+    book's own already names ("Rashi script" in a Hebrew book)."""
+    prim = chosen(info)
+    own = (prim.language if prim else "").lower()
+    out: list[str] = []
+    for sc in also(info):
+        if sc.language.lower() not in own and sc.language not in out:
+            out.append(sc.language)
+    return out
+
+
+def engine_also(info: dict) -> list[str]:
+    """The other languages as the OCR engine names them (sefer_ocr.mixed):
+    "Yiddish" or "Hebrew" for Hebrew letters, the language for others."""
+    out: list[str] = []
+    for sc in also(info):
+        name = ("Yiddish" if sc.id == "yiddish" else "Hebrew") if sc.hebrew_letters else sc.ocr
+        if name not in out:
+            out.append(name)
+    return out
 
 
 def chosen(info: dict) -> Script | None:
@@ -128,7 +191,14 @@ def classify(lines: list[tuple[str, str]]) -> dict:
         sid = "modern"
     else:
         sid = DEFAULT
-    return {"script": sid, "why": stats}
+    found = []
+    if sid != "yiddish" and yid > 0.02:
+        found.append("yiddish")       # Yiddish stories or letters in a Hebrew book
+    if sid == "yiddish" and rab > 0.03:
+        found.append("hebrew")
+    if sid not in ("aramaic", "yiddish") and ara > 0.025:
+        found.append("aramaic")
+    return {"script": sid, "why": stats, "also": found}
 
 
 def sample_images(inputs: list[Path], tmp: Path, n: int = 3) -> list[Path]:
@@ -177,7 +247,131 @@ def detect(inputs: list[Path], tessdata: str | None = None) -> dict:
         res = classify(lines)
         if not res["script"]:
             res = other_alphabet(pages, tessdata) or res
+        res["also"] = list(res.get("also") or []) + [x for x in other_pages(pages, res.get("script") or "")
+                                                     if x not in (res.get("also") or [])]
     return res
+
+
+# the language a page in another alphabet is taken for, before its words are read
+_ALPHABET_LANGUAGE = {"Hebrew": "hebrew", "Latin": "english", "Cyrillic": "russian", "Greek": "greek",
+                      "Arabic": "arabic"}
+
+
+def _alphabet_of(sid: str) -> str:
+    sc = SCRIPTS.get(sid)
+    if sc is None or sc.hebrew_letters:
+        return "Hebrew" if sc is not None else ""
+    try:
+        from sefer_ocr import alphabets
+        lang = alphabets.find(sc.ocr)
+        return lang.script if lang else "Latin"
+    except ImportError:
+        return "Latin"
+
+
+def other_pages(pages: list[Path], sid: str) -> list[str]:
+    """Sample pages printed in another alphabet than the book's, by
+    tesseract's own script detection (OSD, sure of it): the languages they
+    point to ("english" for Latin letters until the words are read)."""
+    try:
+        from sefer_ocr import alphabets
+    except ImportError:
+        return []
+    mine = _alphabet_of(sid) if sid else ""
+    out: list[str] = []
+    for img in pages:
+        try:
+            script, conf = alphabets.osd_script(img)
+        except Exception:  # noqa: BLE001 - no OSD here: nothing found
+            continue
+        script = {"Fraktur": "Latin"}.get(script, script)
+        lid = _ALPHABET_LANGUAGE.get(script)
+        if mine and lid and script != mine and conf >= 2 * alphabets.OSD_SURE and lid not in out:
+            out.append(lid)
+    return out
+
+
+# ---------------------------------------------------------------- after reading
+
+_ALPHABET_WORD = {
+    "Hebrew": re.compile(r"[א-תװ-ײ]{2,}"),
+    "Latin": re.compile(r"[A-Za-zÀ-ɏ]{3,}"),
+    "Cyrillic": re.compile(r"[Ѐ-ӿ]{3,}"),
+    "Greek": re.compile(r"[Ͱ-Ͽἀ-῾]{3,}"),
+    "Arabic": re.compile(r"[؀-ۿ]{3,}"),
+}
+ALSO_WORDS = 60       # words of a language, at least, before it is taken as one of the book's
+ALSO_SHARE = 0.03     # ... and this share of the book's words
+
+
+def found_in_pages(work: Path, info: dict) -> dict:
+    """The book's other languages from all its read pages: words in another
+    alphabet than the book's (and, for those, their language by their
+    commonest words), pages read as another language, and within Hebrew
+    letters the Yiddish or Aramaic the page reader found
+    (work/language.json). {"also": up to two script ids, most words
+    first, "why"}."""
+    import json
+    prim = chosen(info)
+    mine = _alphabet_of(prim.id) if prim else ("Latin" if info.get("language") == "en" else "Hebrew")
+    counts = {k: 0 for k in _ALPHABET_WORD}
+    texts: dict[str, list[str]] = {k: [] for k in _ALPHABET_WORD}
+    page_langs: dict[str, int] = {}
+    for lp in sorted((work / "layout").glob("*.json")):
+        try:
+            lay = json.loads(lp.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        al = lay.get("alphabet") or {}
+        if al.get("book") and al.get("language"):
+            page_langs[al["language"]] = page_langs.get(al["language"], 0) + 1
+        for sg in lay.get("segments") or []:
+            t = sg.get("text") or " ".join(ln.get("text") or "" for ln in sg.get("lines") or [])
+            for k, rx in _ALPHABET_WORD.items():
+                ws = rx.findall(t)
+                counts[k] += len(ws)
+                if ws and sum(len(x) for x in texts[k]) < 20000:
+                    texts[k].append(" ".join(ws))
+    total = max(1, sum(counts.values()))
+    cands: dict[str, int] = {}
+    try:
+        lj = json.loads((work / "language.json").read_text(encoding="utf-8"))
+        hw = {k: int(v) for k, v in (lj.get("words") or {}).items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        hw = {}
+    for k, n in counts.items():
+        if k == mine or n < max(ALSO_WORDS, ALSO_SHARE * total):
+            continue
+        if k == "Hebrew":
+            sid = "yiddish" if hw.get("Yiddish", 0) > hw.get("Hebrew", 0) + hw.get("Aramaic", 0) else "hebrew"
+        else:
+            sid = _ALPHABET_LANGUAGE[k]
+            try:
+                from sefer_ocr import alphabets
+                name = alphabets.language_of(" ".join(texts[k]), k)
+                sid = next((sc.id for sc in SCRIPTS.values() if sc.ocr and sc.ocr == name), sid)
+            except ImportError:
+                pass
+        cands[sid] = cands.get(sid, 0) + n
+    for name, n in page_langs.items():
+        sid = next((sc.id for sc in SCRIPTS.values() if sc.ocr and sc.ocr == name),
+                   "yiddish" if name == "Yiddish" else "hebrew" if name == "Hebrew" else "")
+        if sid:
+            cands[sid] = max(cands.get(sid, 0), ALSO_WORDS * n)
+    if mine == "Hebrew" and hw:
+        heb_total = max(1, sum(hw.values()))
+        least = max(ALSO_WORDS, 0.04 * heb_total)
+        pid = prim.id if prim else DEFAULT
+        if pid != "yiddish" and hw.get("Yiddish", 0) >= least:
+            cands["yiddish"] = cands.get("yiddish", 0) + hw["Yiddish"]
+        if pid not in ("aramaic", "yiddish") and hw.get("Aramaic", 0) >= least:
+            cands["aramaic"] = cands.get("aramaic", 0) + hw["Aramaic"]
+        if pid == "yiddish" and hw.get("Hebrew", 0) + hw.get("Aramaic", 0) >= max(ALSO_WORDS, 0.1 * heb_total):
+            cands["hebrew"] = cands.get("hebrew", 0) + hw.get("Hebrew", 0) + hw.get("Aramaic", 0)
+    cands.pop(prim.id if prim else "", None)
+    best = sorted(cands, key=lambda x: -cands[x])[:MAX_ALSO]
+    why = ", ".join(f"{SCRIPTS[x].language}: {cands[x]} words" for x in best)
+    return {"also": best, "why": why or "only the book's own language"}
 
 
 def other_alphabet(pages: list[Path], tessdata: str | None = None) -> dict | None:
@@ -190,6 +384,6 @@ def other_alphabet(pages: list[Path], tessdata: str | None = None) -> dict | Non
         return None
     found = alphabets.detect_book(pages, tessdata)
     for sc in SCRIPTS.values():
-        if sc.ocr and sc.ocr == found.get("language"):
+        if sc.ocr and sc.id != "english" and sc.ocr == found.get("language"):
             return {"script": sc.id, "why": f"{found['language']} ({found.get('why', '')})"}
     return None

@@ -3,6 +3,7 @@ MCP server: read the pages (OCR + layout), translate, put the translation back
 into the pages and write the PDF."""
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import shutil
@@ -86,11 +87,19 @@ def languages(book: Book) -> tuple[str, str]:
     sc = chosen(info)  # Hebrew, Aramaic, Biblical Hebrew, Yiddish ... (scripts.py)
     src = sc.language if sc else {"he": "Hebrew", "en": "English"}.get(info.get("language", ""),
                                                                     sty.source or "English")
-    rtl = bool(sc) or src == "Hebrew"
+    rtl = (bool(sc) and sc.id != "english") or src == "Hebrew"
     tgt = info.get("target")
     if rtl and tgt == "Hebrew":  # the import default; a Hebrew-letter book goes into English
         tgt = None
     return src, sty.target or tgt or ("English" if rtl else "Hebrew")
+
+
+def also_languages(book: Book) -> list[str]:
+    """The book's other languages, as the translator is told them
+    ("Yiddish", "English" ...; scripts.also): none when the person picked
+    the book's language alone."""
+    from .scripts import also_languages as names
+    return names(book.info)
 
 
 def is_hebrew_letters(book: Book) -> bool:
@@ -116,11 +125,34 @@ def detect_script(book: Book, force: bool = False) -> dict:
         print(f"could not tell the book's script ({e}); reading it as {scripts.SCRIPTS[scripts.DEFAULT].label}",
               flush=True)
         res = {"script": scripts.DEFAULT, "why": "not detected"}
-    book.save_info(script_detected=res["script"], script_why=res["why"])
+    book.save_info(script_detected=res["script"], script_why=res["why"],
+                   also_detected=[x for x in res.get("also") or [] if x in scripts.SCRIPTS][:scripts.MAX_ALSO])
     if res["script"]:
         print(f"this book looks like {scripts.SCRIPTS[res['script']].label} ({res['why']}); "
               "change it next to the book's title if it is not", flush=True)
+    other = scripts.also(book.info)
+    if other:
+        print("it also has " + " and ".join(sc.language for sc in other) + "; their models are read too", flush=True)
     return res
+
+
+def find_other_languages(book: Book) -> list[str]:
+    """After the pages are read: the book's other languages from all its
+    text (scripts.found_in_pages), kept as "also_detected" for the slots
+    left on Auto. Returns the ids found."""
+    from . import scripts
+    try:
+        res = scripts.found_in_pages(book.work, book.info)
+    except Exception as e:  # noqa: BLE001 - advice only: the book reads on as it is
+        print(f"could not tell the book's other languages ({e})", flush=True)
+        return []
+    before = list(book.info.get("also_detected") or [])
+    if res["also"] != before:
+        book.save_info(also_detected=res["also"], also_why=res["why"])
+        if res["also"]:
+            print("the pages also have " + " and ".join(scripts.SCRIPTS[x].language for x in res["also"])
+                  + f" ({res['why']}); change it next to the book's title if it is not", flush=True)
+    return res["also"]
 
 
 SCRIPT_WORDS = 300   # words read before the pages' own language is taken as the book's
@@ -147,8 +179,9 @@ def script_suggestion(book: Book) -> dict | None:
         return None
     new = SCRIPTS[sid]
     opts = {"hebrew_model": new.hebrew_model, "rashi_mode": new.rashi, "adapt": new.adapt}
+    have = {k: v for k, v in ocr_options(book).items() if k in opts}
     return {"script": sid, "label": new.label, "now": cur.label if cur else "", "why": lj.get("why", ""),
-            "reread": bool(ocr_options(book)) and ocr_options(book) != opts}
+            "reread": bool(have) and have != opts}
 
 
 def decline_script(book: Book, sid: str) -> None:
@@ -194,13 +227,21 @@ def set_aside_reading(book: Book) -> Path | None:
 def ocr_options(book: Book) -> dict:
     """The OCR models for the book's script (scripts.py). A book in another
     alphabet also names the language the engine reads it as ("source")."""
-    from .scripts import chosen
+    from .scripts import also, chosen, engine_also
     sc = chosen(book.info)
     if not sc:
         return {}
     opts = {"hebrew_model": sc.hebrew_model, "rashi_mode": sc.rashi, "adapt": sc.adapt}
     if not sc.hebrew_letters:
         opts["source"] = sc.ocr
+    if sc.rashi == "off" and sc.hebrew_letters and any(o.id == "rashi" for o in also(book.info)):
+        opts["rashi_mode"] = "auto"     # Rashi-script commentary in a modern Hebrew or Yiddish book
+    own = ("Yiddish" if sc.id == "yiddish" else "Hebrew") if sc.hebrew_letters else sc.ocr
+    names = [n for n in engine_also(book.info) if n != own]   # Aramaic in a Hebrew book: the same models
+    if names or (book.info.get("script") or "auto") != "auto":
+        # the book's other languages (sefer_ocr.mixed). Its language picked by hand: the
+        # languages picked and no others (an empty list: the engine looks for nothing more)
+        opts["also"] = names
     return opts
 
 
@@ -246,6 +287,7 @@ def extract_book(book: Book, dpi: int | None = None, langs: str = "eng+heb",
         out = sorted((book.work / "layout").glob("*.json"))
     check_pages(book)
     use_read_language(book)
+    find_other_languages(book)
     return out
 
 
@@ -359,6 +401,10 @@ def _extract(book: Book, dpi: int | None, langs: str, english_ocr: str | None, p
     src = "Hebrew" if is_hebrew_letters(book) else src
     opts = ocr_options(book)
     src = opts.pop("source", None) or src
+    if opts.get("also") and "also" not in inspect.signature(ex.read_book).parameters:
+        print("this engine reads only the book's own language; update it (pip install -U -r requirements.txt) "
+              "to read its other languages too", flush=True)
+        opts.pop("also")
     eng = english_ocr or english_reader()
     n = max(1, int(workers if workers is not None else page_workers()))
     if progress is None and n > 1:
@@ -1400,6 +1446,9 @@ def translate_book(book: Book, provider: str, **kw) -> list[str]:
         opts.pop("edit_pass", None)
         opts.pop("audit_pass", None)
     opts.update(kw)
+    other = also_languages(book)
+    if other:
+        opts.setdefault("also", other)
     return translate(book.work, provider, src=src, tgt=tgt, notes=book.info.get("notes", ""), **opts)
 
 
@@ -1656,7 +1705,7 @@ def book_overview(book: Book) -> dict:
     sc = chosen(info)
     out = {"id": st["id"], "title": st["title"], "pages": st["pages"], "read": st["extracted"],
            "translated": st["translated"], "rendered": st["rendered"], "from": src, "into": tgt,
-           "type": info.get("style") or "general", "written_in": sc.label if sc else "",
+           "type": info.get("style") or "general", "written_in": sc.label if sc else "", "also_in": also_languages(book),
            "translator": info.get("backend") or "app default"}
     if st["extracted"]:
         rep = rescan_report(book)

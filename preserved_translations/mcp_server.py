@@ -760,28 +760,40 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
 
     @server.tool()
     def set_book(book_id: str, target: str = "", style: str = "", script: str = "", notes: str = "",
-                 series: str = "") -> str:
+                 series: str = "", also: str = "") -> str:
         """Change a book's settings; leave a field empty to keep it. target:
         language to translate into. style: translation type id. script: what
         the book is printed in. notes: what the book is, in the person's words
         (sent with every page). series: a name the person gives books of one
         print, which then share their readers' record ("-" takes the book
-        out). Call with only book_id to see the choices; "pages_read_as" is
+        out). also: the book's other languages, up to two, comma-separated
+        script ids ("yiddish,english"), "auto" (found from the pages, while
+        script is auto too) or "none" (the book's own language alone). Call
+        with only book_id to see the choices; "pages_read_as" is
         the script the read pages point to, when it is not the book's: ask
         the person before setting it."""
         from .scripts import SCRIPTS
+        from .scripts import also as also_of
         from .styles import STYLES
         b = lib.get(book_id)
         if style and style not in STYLES:
             return "No such type. Types: " + ", ".join(f"{k} ({v.label})" for k, v in STYLES.items())
         if script and script != "auto" and script not in SCRIPTS:
             return "No such script. Scripts: auto, " + ", ".join(f"{k} ({v.label})" for k, v in SCRIPTS.items())
+        slots = None
+        if also.strip():
+            slots = [x.strip().lower() for x in also.split(",") if x.strip()]
+            if len(slots) > 2 or any(x not in SCRIPTS and x not in ("auto", "none") for x in slots):
+                return ("Not saved: also takes up to two of auto, none, " + ", ".join(SCRIPTS) + ".")
+            slots = (slots * 2)[:2] if slots in (["auto"], ["none"]) else (slots + ["none"])[:2]
         if max(len(target), len(notes) // 10, len(series)) > 60:
             return "Not saved: too long."
         changes = {k: v.strip() for k, v in (("target", target), ("style", style), ("script", script),
                                              ("notes", notes)) if v.strip()}
         if series.strip():
             changes["series"] = "" if series.strip() == "-" else " ".join(series.split())
+        if slots is not None:
+            changes["also"] = slots
         old = jobs.ocr_options(b)
         if changes:
             b.save_info(**changes)
@@ -789,7 +801,8 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         info = b.info
         out = {"from": src, "into": tgt, "style": info.get("style") or "general", "script": info.get("script") or "auto",
                "notes": info.get("notes", ""), "series": info.get("series", ""), "styles": list(STYLES),
-               "scripts": ["auto", *SCRIPTS]}
+               "scripts": ["auto", *SCRIPTS], "also": [sc.id for sc in also_of(info)],
+               "also_found": info.get("also_detected") or []}
         sg = jobs.script_suggestion(b)
         if sg:      # the person decides: tell them, and set script only if they say so
             out["pages_read_as"] = {"script": sg["script"], "label": sg["label"], "needs_reading_again": sg["reread"]}
