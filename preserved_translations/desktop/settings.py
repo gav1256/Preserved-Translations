@@ -102,6 +102,14 @@ class Settings:
         """A checking request per chunk proposes minimal corrections."""
         return bool(self.data.get("audit_pass"))
 
+    @property
+    def translation_instructions(self) -> str:
+        """The person's own instructions on the translation's style and
+        language, sent with every request of every book (a book can add its
+        own, or leave these out)."""
+        v = self.data.get("translation_instructions")
+        return v if isinstance(v, str) else ""
+
     # Google Vision for English lines (sefer_ocr.google_ocr) -------------
     GOOGLE = "google_vision"
 
@@ -169,12 +177,19 @@ class Settings:
         very poor scan (text only; proofread.py)."""
         return bool(self.data.get("ai_proofread")) and bool(self.spot_reader)
 
+    @property
+    def ai_guesses(self) -> bool:
+        """Off by default: where no reader can settle a spot or word, the AI
+        reader puts in its best guess, in {curly braces} (guesses.py)."""
+        return bool(self.data.get("ai_guesses"))
+
     def spot_kwargs(self) -> dict:
         b = self.spot_reader
         if not b:
             return {}
         return {"model": self.data.get("spot_model") or self.model(b) or BACKENDS[b].default_model,
-                "api_key": self.api_key(b) or None, "base_url": self.base_url(b) or None}
+                "api_key": self.api_key(b) or None, "base_url": self.base_url(b) or None,
+                "guess": self.ai_guesses}
 
     # AI reading of decorated first letters (drop caps) -------------------
     @property

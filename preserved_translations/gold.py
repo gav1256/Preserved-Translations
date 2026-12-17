@@ -56,6 +56,7 @@ RULES = {  # each rule of spots.judge_word, as the person reads it
     "heads": "a running head, by the words the book's heads share",
     "head-known": "a running head a letter or two from a head the book has all through",
     "head-dash": "a dash between two pieces of a running head, joined with them into one line",
+    "guess": "the AI model's guess at a spot or word no reader could read (in {braces})",
 }
 
 
@@ -94,7 +95,9 @@ def by_person(how: str) -> bool:
 
 
 def _norm(t: str) -> str:
-    return " ".join(_NIQQUD.sub("", str(t or "")).translate(_QUOTE).split())
+    """For comparing texts: no points, one kind of quote mark, and no curly
+    braces (an AI guess the person says is right loses them)."""
+    return " ".join(_NIQQUD.sub("", str(t or "")).translate(_QUOTE).replace("{", "").replace("}", "").split())
 
 
 def _letters(t: str) -> str:
@@ -546,6 +549,17 @@ def check_settled(book, entry: dict, text: str | None = None) -> bool:
     it is noted, and counts in the record of the rule that settled it."""
     from . import jobs
     text = " ".join((text or "").split()) or entry["ocr"]
+    if entry.get("rule") == "guess" and text == entry["ocr"]:
+        from . import guesses               # an AI guess the person says is right is no longer a guess
+        text = guesses.unbracket(book.work, entry["where"]["key"], text)
+        if text != entry["ocr"]:
+            if entry.get("action") != "settled-spot":
+                return jobs.fix_word(book, entry, text, "checked", recheck=False)
+            try:
+                jobs.set_spot_text(book, entry["where"]["key"], entry["seg"], text, "checked")
+            except (KeyError, OSError, ValueError, StopIteration):
+                return False
+            return True
     if entry.get("action") != "settled-spot":
         return jobs.fix_word(book, entry, text, "checked" if text == entry["ocr"] else "typed", recheck=False)
     key, right = entry["where"]["key"], _norm(text) == _norm(entry["ocr"])

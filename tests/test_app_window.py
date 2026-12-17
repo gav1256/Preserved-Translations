@@ -245,3 +245,24 @@ def test_read_button_offers_to_read_every_page_again(window, monkeypatch):
     w.read_clicked()
     assert reads == [[]]                                   # nothing left to skip: every page is read
     assert list(b.work.glob("earlier-*/layout/*.json"))    # the earlier reading kept, not deleted
+
+
+def test_other_language_pickers(window, monkeypatch):
+    """Two "also" pickers next to "Written in": Auto shows what was found
+    while the main language is Auto; picking the main language by hand
+    leaves only the languages picked."""
+    from PySide6.QtWidgets import QMessageBox
+    w = window
+    b = w.book()
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.No)
+    b.save_info(script="auto", script_detected="hebrew", also_detected=["yiddish"], also=["auto", "auto"])
+    w.fill_script()
+    w.fill_also()
+    assert w.also_boxes[0].itemText(0) == "Auto: Yiddish" and w.also_boxes[1].itemText(0) == "Auto: none found"
+    w.also_boxes[1].setCurrentIndex(w.also_boxes[1].findData("latin"))
+    assert b.info["also"] == ["auto", "latin"]
+    from preserved_translations import jobs
+    assert jobs.also_languages(b) == ["Latin", "Yiddish"]
+    w.script.setCurrentIndex(w.script.findData("hebrew"))
+    assert jobs.also_languages(b) == ["Latin"]
+    assert w.also_boxes[0].itemText(0).startswith("None (found: Yiddish")

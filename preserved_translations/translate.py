@@ -45,7 +45,7 @@ from . import check as chk
 from . import glosses
 from . import notes as nt
 from .files import read_json, write_json, write_text
-from .prompt import PROFILE_SYSTEM, conventions_text, request_text, with_places
+from .prompt import PROFILE_SYSTEM, conventions_text, request_text, with_instructions, with_places
 from .providers import get_provider, parse_json_object, reply_parts
 from .providers import retry
 
@@ -170,13 +170,40 @@ def role_of(lay, para) -> str:
 LANGS = ("Hebrew", "Aramaic", "Yiddish", "English")
 
 
+def also_note(src: str, tgt: str, also) -> str:
+    """The lines added to the system prompt for a book in more than one
+    language ("" for a book in one)."""
+    names = [a for a in (also or ()) if a and a.lower() not in (src or "").lower()]
+    if not names:
+        return ""
+    keep = [a for a in names if a.lower() == (tgt or "").lower()]
+    other = [a for a in names if a not in keep]
+    out = (f"\n\nTHE BOOK'S LANGUAGES: mostly {src}, with passages in {' and '.join(names)}. ")
+    if other:
+        out += (f"Translate the passages in {' and '.join(other)} into {tgt} as well, read as that language "
+                "(not as look-alike words of the book's main language); a paragraph's \"lang\" says which "
+                "language it is in, where it is known.")
+    if keep:
+        out += f" Passages already in {tgt} stay as they are."
+    return out + "\n"
+
+
 def para_lang(para: dict, src: str) -> str:
     """The paragraph's own language (the page reader's "lang", found from
     its words) when it is not the language the translator is told the book
     is in: "Aramaic" in a Hebrew book, "Hebrew" in a Yiddish one. "" when
     it is the book's (also for "Aramaic and Hebrew": both are), or not known."""
     lang = para.get("lang")
-    return lang if lang in LANGS and lang.lower() not in (src or "").lower() else ""
+    # Hebrew, Aramaic, Yiddish, English, or a language the reading named (Latin, French ... in a Hebrew book)
+    return lang if lang in _known_langs() and lang.lower() not in (src or "").lower() else ""
+
+
+def _known_langs() -> tuple:
+    try:
+        from sefer_ocr.alphabets import LANGUAGES
+        return LANGS + tuple(x.name for x in LANGUAGES)
+    except ImportError:     # an engine without other alphabets
+        return LANGS
 
 
 MAIN = ""  # stream_key of the main text
@@ -836,11 +863,13 @@ _sleep = None  # tests put a fake here; None: time.sleep
 def translate(work: Path, provider: str = "anthropic", src: str | None = None, tgt: str = "Hebrew",
               notes: str = "", style: str | None = None, glossaries=(), chunk_chars: int | None = None,
               edit_pass: bool = False, audit_pass: bool = False, progress=None, only=None,
-              only_paras: dict | None = None, **kw) -> list[str]:
+              only_paras: dict | None = None, also=(), instructions: str = "", **kw) -> list[str]:
     """Translate every page that has no finished translation yet, in book
     order. Returns the pages still missing (e.g. with the manual provider,
     the page whose answer is awaited and everything after it).
 
+    also: the book's other languages ("Yiddish", "English" ...): the model
+    is told the book has passages in them, to translate them too.
     style: translation type (styles.STYLES); glossaries: optional per-book
     glossaries (styles.packs); chunk_chars: source characters per request
     (default: the type's size, smaller for local models); edit_pass /
@@ -848,6 +877,10 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
     source / checks it and applies minimal corrections (API back-ends);
     audit_pass="flagged": the checker reads only the paragraphs the free
     check (check.py) still doubts after asking for them again.
+    instructions: what the reader wants of the translation's style and
+    language, in their own words (the app's and the book's: jobs.py); sent
+    with every request, to the translator, the editor and the checker
+    (prompt.with_instructions).
 
     Every translated paragraph is checked for free (length against the
     source, numbers, references, note markers, text left untranslated). One
@@ -925,13 +958,26 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
     terms = load_glossary(work)
     budget = chunk_budget(sty, provider, chunk_chars)
     state = _state(work, sty.id)
-    sys_prompt = sty.system(src, tgt)
+    other = also_note(src, tgt, also)
+    sys_prompt = with_instructions(sty.system(src, tgt) + other, instructions)
+    editor_prompt = with_instructions(sty.editor_system(src, tgt) + other, instructions)
+    audit_prompt = with_instructions(sty.audit_system(src, tgt), instructions, checker=True)
     # glosses the translation gives ("asmachta (a scriptural support)") are kept in the word list, so a
     # word is glossed once in the book (glosses.py); a type with its own fixed glosses does that itself
     collect_glosses = tgt == "English" and not sty.first_glosses
     page_now = [""]
     before = Before()
     vocab = chk.vocabulary(())    # the words of the book's translation so far: tells a garbled word from a rare one
+    from . import guesses
+    guessed = guesses.all_groups(work)   # AI guesses at spots too poor to read, in {braces} (guesses.py)
+
+    def with_guesses(pl: dict, text: str) -> dict:
+        """The AI guesses that stand in TEXT, with the rule for them: said in the request itself, so
+        the instructions of books without guesses stay as they were measured."""
+        g = guesses.found(guessed, text)
+        if g:
+            pl["ai_guesses"] = {"words": g, "rule": guesses.RULE}
+        return pl
     if only_paras:
         only_paras = {st: set(ps) for st, ps in only_paras.items() if ps and is_done(work, st)}
         only = set(only or ()) | set(only_paras)
@@ -960,7 +1006,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                   after=after)
         if note:
             pl["note"] = note
-        return pl
+        return with_guesses(pl, " ".join(i["text"] for i in items if not i.get("keep")))
 
     def ask(items, after, stem, retry=True, note="") -> dict:
         """API back-ends: translations of these items by id. A reply that is
@@ -999,7 +1045,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
         """What the free check finds wrong (check.py), and the terms a
         person set in the word list that this translation does not follow."""
         from . import terms as _terms
-        return chk.check(i["text"], text, tgt, conv, vocab) + [
+        return chk.check(i["text"], text, tgt, conv, vocab) + guesses.check(i["text"], text, guessed) + [
             _terms.reason(t) for t in _terms.not_followed(terms, nt.strip(i["text"]), text)]
 
     def looks_wrong(items, got) -> dict[str, list[str]]:
@@ -1058,7 +1104,8 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             if i["id"] not in got:
                 why = ["not translated: " + failed.get(i["id"], "the model left it out")]
             else:
-                why = chk.check(i["text"], got[i["id"]], tgt, conv, vocab)
+                why = chk.check(i["text"], got[i["id"]], tgt, conv, vocab) + guesses.check(i["text"], got[i["id"]],
+                                                                                            guessed)
             if why:
                 where = f"part {i['part']}: " if "part" in i else ""
                 page_flags.setdefault(i["_pid"], []).extend(where + w for w in why)
@@ -1071,7 +1118,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             pl = payload(items, after)
             pl["draft"] = {i["id"]: got[i["id"]] for i in todo}
             try:
-                ans = parse_json_object(call(sty.editor_system(src, tgt), request_text(pl)))
+                ans = parse_json_object(call(editor_prompt, request_text(pl)))
                 ed = ans.get("translations", {}) if isinstance(ans, dict) else {}
                 n = 0
                 for i in todo:
@@ -1089,8 +1136,9 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             pl = {"book": book_ctx, "glossary": relevant_terms(fixed + terms, " ".join(i["text"] for i in todo)),
                   "review": [{"id": i["id"], "source": i["text"], "english": got[i["id"]]} for i in todo],
                   "context_only": before.of(i["_stream"] for i in todo)[-2:]}
+            with_guesses(pl, " ".join(i["text"] for i in todo))
             try:
-                ans = parse_json_object(call(sty.audit_system(src, tgt), request_text(pl)))
+                ans = parse_json_object(call(audit_prompt, request_text(pl)))
                 n = _apply_changes(got, ans.get("changes"))
                 adir = work / "audit"
                 adir.mkdir(exist_ok=True)

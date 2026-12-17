@@ -35,6 +35,10 @@ def main(argv=None):
         s.add_argument("--book-notes", default="",
                        help="what the book is, in your words (added to work/book.json and sent with "
                             "every request), e.g. 'Chassidic commentary on the weekly parsha'")
+        s.add_argument("--instructions", default="",
+                       help="how you want the translation written (style, language, spelling...), in your "
+                            "own words; sent with every request, e.g. 'Plain modern English for teenagers; "
+                            "write Hashem, not God'. @file.txt reads them from a file")
         s.add_argument("--style", default="general", choices=sorted(STYLES),
                        help="translation type: general (any language), or shiurim (Hebrew shiurim and "
                             "Chassidic seforim into fluent Torah English)")
@@ -177,8 +181,11 @@ def main(argv=None):
             kw["model"] = a.model
         if a.base_url:
             kw["base_url"] = a.base_url
+        instr = a.instructions
+        if instr.startswith("@"):
+            instr = Path(instr[1:]).read_text(encoding="utf-8")
         missing = translate(a.work, a.provider, src=a.source, tgt=a.target, notes=a.book_notes,
-                            style=a.style, glossaries=a.glossary, chunk_chars=a.chunk_chars,
+                            instructions=instr, style=a.style, glossaries=a.glossary, chunk_chars=a.chunk_chars,
                             edit_pass=a.edit_pass, audit_pass=a.audit_pass, **kw)
         if missing:
             print(f"{len(missing)} pages have no translation yet in {a.work/'translations'}")

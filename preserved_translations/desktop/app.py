@@ -110,7 +110,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.st = st
         self.setWindowTitle("Translation settings")
-        self.resize(640, 520)
+        self.resize(660, 640)
         tabs = QTabWidget()
 
         # --- back-end -------------------------------------------------------
@@ -161,6 +161,14 @@ class SettingsDialog(QDialog):
         f.addRow(self.edit_pass)
         f.addRow(self.audit_pass)
         f.addRow(passes)
+        self.instructions = QPlainTextEdit()
+        self.instructions.setPlaceholderText(STYLE_EXAMPLES)
+        self.instructions.setPlainText(st.translation_instructions)
+        self.instructions.setMinimumHeight(90)
+        self.instructions.setToolTip("Sent with every part of every book, to the translator and the checker. "
+                                     "A book can add its own or leave these out: Style instructions… beside "
+                                     "the book.")
+        f.addRow("Style instructions\nfor every book", self.instructions)
         self.backend.currentIndexChanged.connect(self.load_backend)
         self._prev = None
         tabs.addTab(w, "Translator")
@@ -313,6 +321,20 @@ class SettingsDialog(QDialog):
         fr.addRow(snote)
         fr.addRow(self.proof)
         fr.addRow(pnote)
+        self.guesses = QCheckBox("Where a scan is too poor for every reader, let the AI model fill in its best "
+                                 "guess, shown in {curly braces}")
+        self.guesses.setChecked(st.ai_guesses)
+        self.guesses.setEnabled(self.spots.isChecked())
+        self.spots.toggled.connect(self.guesses.setEnabled)
+        gnote = QLabel("Off by default; needs the AI reader above. Our OCR and the other readers always go "
+                       "first: only a spot or word none of them can settle gets the model's guess. Every "
+                       "guessed word is put in {curly braces} in the book's own text and in the translation, "
+                       "so readers can tell a guess from what is printed. Guesses are listed with what was "
+                       "settled without asking you (Book → Readers' record); one you say is right loses its "
+                       "braces.")
+        gnote.setWordWrap(True)
+        fr.addRow(self.guesses)
+        fr.addRow(gnote)
         fr.addRow(self.initials)
         fr.addRow(inote)
         tabs.addTab(r, "OCR")
@@ -439,6 +461,8 @@ class SettingsDialog(QDialog):
         self.st.data["chunk_chars"] = self.chunk.value()
         self.st.data["edit_pass"] = self.edit_pass.isChecked()
         self.st.data["audit_pass"] = self.audit_pass.isChecked()
+        from ..prompt import clean_instructions
+        self.st.data["translation_instructions"] = clean_instructions(self.instructions.toPlainText())
         for name, e in self.keys.items():
             if e.isModified() and not S.Settings.set_api_key(name, e.text().strip()):
                 QMessageBox.warning(self, "API key", "No system keychain is available, so the key was not "
@@ -448,6 +472,7 @@ class SettingsDialog(QDialog):
         self.st.data["english_ocr"] = "google" if self.gocr.isChecked() else "tesseract"
         self.st.data["page_workers"] = self.page_workers.value()
         self.st.data["spot_reader"] = self.spot_backend.currentData() if self.spots.isChecked() else ""
+        self.st.data["ai_guesses"] = self.guesses.isChecked()
         self.st.data["spot_off"] = [n for n, cb in (("heocr", self.sp_heocr), ("dicta", self.sp_dicta),
                                                     ("google", self.sp_google))
                                     if not cb.isChecked()]
@@ -658,6 +683,59 @@ class ConventionsDialog(QDialog):
         return out
 
 
+class StyleDialog(QDialog):
+    """"Style instructions": how the person wants this book's translation
+    written, in their own words (book.json "instructions"), with or without
+    the ones for every book (Settings → Translator). Sent with every request,
+    to the translator, the editor and the checker."""
+
+    def __init__(self, title: str, text: str, use_default: bool, app_wide: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Style instructions: {title}")
+        self.resize(620, 520)
+        v = QVBoxLayout(self)
+        intro = QLabel("Tell the translator how you want this book's translation written: its style, its "
+                       "language, who it is for. Write it as you would to a person. It is sent with every "
+                       "part of the book, and the checker pass corrects what does not follow it.")
+        intro.setWordWrap(True)
+        v.addWidget(intro)
+        self.text = QPlainTextEdit()
+        self.text.setPlaceholderText(STYLE_EXAMPLES)
+        self.text.setPlainText(text)
+        v.addWidget(self.text, 1)
+        self.use_default = QCheckBox("Also use my instructions for every book (Settings → Translator)")
+        self.use_default.setChecked(use_default)
+        v.addWidget(self.use_default)
+        self.app_wide = QLabel()
+        self.app_wide.setWordWrap(True)
+        self.app_wide.setText(("<i>For every book:</i> " + _html(app_wide[:400] + ("…" if len(app_wide) > 400 else "")))
+                              if app_wide.strip() else "<i>You have no instructions for every book yet.</i>")
+        self.app_wide.setEnabled(use_default)
+        self.use_default.toggled.connect(self.app_wide.setEnabled)
+        v.addWidget(self.app_wide)
+        note = QLabel("Where this book's instructions and the ones for every book differ, this book's win. "
+                      "Pages already translated stay as they are: use “Translate this page again” for one, "
+                      "or remove the translation to have the book done again.")
+        note.setWordWrap(True)
+        v.addWidget(note)
+        bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+
+
+def _html(text: str) -> str:
+    import html
+    return html.escape(text).replace("\n", "<br>")
+
+
+STYLE_EXAMPLES = ("For example:\n"
+                  "• Plain modern English for teenagers; short sentences.\n"
+                  "• Keep Hebrew and Yiddish terms (tzaddik, davening) and explain each the first time.\n"
+                  "• British spelling.\n"
+                  "• Write Hashem, never God. Address the reader as 'you'.")
+
+
 class Main(BookMenu, QMainWindow):
     def __init__(self):
         super().__init__()
@@ -753,9 +831,27 @@ class Main(BookMenu, QMainWindow):
         self.script.currentIndexChanged.connect(self.set_script)
         trow.addWidget(QLabel("Written in:"))
         trow.addWidget(self.script)
+        # the book's other languages, up to two (scripts.also)
+        self.also_boxes = []
+        for k in range(2):
+            box = QComboBox()
+            box.setToolTip("Another language the book has (Yiddish stories in a Hebrew sefer, Latin or English "
+                           "passages, a Hebrew page in an English book). Its OCR models are read too, and it is "
+                           "translated into the same language as the rest. Auto takes what the pages show, "
+                           "while “Written in” is on Auto; once you pick the main language yourself, only the "
+                           "languages you pick here are read.")
+            box.currentIndexChanged.connect(self.set_also)
+            trow.addWidget(QLabel("and" if k else "also:"))
+            trow.addWidget(box)
+            self.also_boxes.append(box)
         self.b_conv = QPushButton("Names and terms…")
         self.b_conv.clicked.connect(self.open_conventions)
         trow.addWidget(self.b_conv)
+        self.b_style = QPushButton("Style instructions…")
+        self.b_style.setToolTip("Your own instructions on how this book's translation is written (style, "
+                                "language, who it is for), sent with every part of the book.")
+        self.b_style.clicked.connect(self.open_style)
+        trow.addWidget(self.b_style)
         trow.addStretch(1)
         sett = QPushButton("Settings…")
         sett.clicked.connect(self.open_settings)
@@ -1064,12 +1160,62 @@ class Main(BookMenu, QMainWindow):
         box.setEnabled(b is not None and self.thread is None)
         box.blockSignals(False)
 
+    def fill_also(self):
+        """Auto (with what was found, while the main language is on Auto),
+        None, and every language, for each of the two other languages."""
+        from ..scripts import SCRIPTS, also
+        b = self.book()
+        info = b.info if b else {}
+        slots = list(info.get("also") or [])[:2]
+        slots += ["auto"] * (2 - len(slots))
+        took = also(info)
+        auto_ok = (info.get("script") or "auto") == "auto"
+        found = [SCRIPTS[x].language for x in info.get("also_detected") or [] if x in SCRIPTS]
+        for k, box in enumerate(self.also_boxes):
+            box.blockSignals(True)
+            box.clear()
+            if auto_ok:
+                pick = [sc for sc in took if sc.id not in slots]
+                n_before = sum(1 for v in slots[:k] if v == "auto")
+                lab = pick[n_before].language if n_before < len(pick) and slots[k] == "auto" else "none found"
+                box.addItem(f"Auto: {lab}", "auto")
+            else:
+                box.addItem("None" + (f" (found: {', '.join(found)})" if found else ""), "auto")
+            box.addItem("None", "none")
+            for sc in SCRIPTS.values():
+                box.addItem(sc.label, sc.id)
+            box.setCurrentIndex(max(0, box.findData(slots[k])))
+            box.setEnabled(b is not None and self.thread is None)
+            box.blockSignals(False)
+
+    def set_also(self, *_):
+        b = self.book()
+        if not b:
+            return
+        old = jobs.ocr_options(b)
+        b.save_info(also=[box.currentData() or "auto" for box in self.also_boxes])
+        self.fill_also()
+        self.ask_read_again(b, old)
+
+    def ask_read_again(self, b, old):
+        if jobs.ocr_options(b) == old or not b.status()["extracted"]:
+            return  # same OCR models, or nothing read yet: the translator just uses the new languages
+        if QMessageBox.question(self, "Read again?", "This book was read with other OCR models. "
+                                "Read its pages again with the models for these languages?\n\nWhat was read and "
+                                "translated so far is moved to an “earlier-…” folder in the book's work "
+                                "folder, not deleted.") == QMessageBox.Yes:
+            moved = jobs.set_aside_reading(b)
+            if moved:
+                self.say(f"Moved the earlier reading to {moved}.")
+            self.do_read()
+
     def set_script(self, *_):
         b = self.book()
         if not b:
             return
         old = jobs.ocr_options(b)
         b.save_info(script=self.script.currentData() or "auto")
+        self.fill_also()
         if jobs.ocr_options(b) == old or not b.status()["extracted"]:
             return  # same OCR models, or nothing read yet: the translator just uses the new language
         if QMessageBox.question(self, "Read again?", "This book was read with the models for another script. "
@@ -1121,7 +1267,7 @@ class Main(BookMenu, QMainWindow):
         b = self.book()
         has = b is not None
         for w in (self.b_read, self.b_tr, self.b_ren, self.b_all, self.b_rebuild, self.b_open, self.b_learn, self.find,
-                  self.b_web, self.b_folder, self.b_del, self.target, self.style, self.packs):
+                  self.b_web, self.b_folder, self.b_del, self.target, self.style, self.packs, self.b_style):
             w.setEnabled(has and self.thread is None)
         if not has:
             self.b_conv.setEnabled(False)
@@ -1149,6 +1295,7 @@ class Main(BookMenu, QMainWindow):
         self._lock_target()
         self.fill_translators()
         self.fill_script()
+        self.fill_also()
         self.b_open.setEnabled(bool(st["pdf"]) and self.thread is None)
         self.b_learn.setEnabled(st["extracted"] > 0)
         self.find.setEnabled(st["extracted"] > 0)
@@ -1820,6 +1967,10 @@ class Main(BookMenu, QMainWindow):
                 said.append(f"Unclear spots: {r['settled']} settled without asking you"
                             + (" (" + ", ".join(f"{spots.NAMES[k]} {v}" for k, v in r["by"].items()) + ")"
                                if r["by"] else "") + f"; {r['left']} left for you.")
+            g = r.get("guessed", 0) + w.get("guessed", 0)
+            if g:
+                said.append(f"AI guesses: the AI model filled in {g} place{'' if g == 1 else 's'} no reader "
+                            "could read, in {curly braces}.")
             if w.get("settled") or w.get("left"):
                 said.append(f"Unclear words: {w['settled']} settled without asking you"
                             + (f" ({w['changed']} changed)" if w.get("changed") else "")
@@ -1966,6 +2117,19 @@ class Main(BookMenu, QMainWindow):
             self.say("Names and terms saved for this book"
                      + (" (pages already translated stay as they are)." if b.status()["translated"] else "."))
             return conv
+
+    def open_style(self):
+        b = self.book()
+        if not b:
+            return
+        info = b.info
+        dlg = StyleDialog(b.title, info.get("instructions") or "", info.get("instructions_default", True) is not False,
+                          self.st.translation_instructions, self)
+        if dlg.exec() == QDialog.Accepted:
+            r = jobs.set_style_instructions(b, dlg.text.toPlainText(), dlg.use_default.isChecked())
+            self.say(("Style instructions saved for this book" if r["sent"] else
+                      "This book now has no style instructions")
+                     + (" (pages already translated stay as they are)." if b.status()["translated"] else "."))
 
     # --- paragraphs to look at ------------------------------------------------------
     def show_flags(self, b):
