@@ -81,6 +81,35 @@ def safe_unzip(zp: Path, dest: Path) -> None:
                 shutil.copyfileobj(src, out, 1 << 20)
 
 
+def _pdf_pages(pdfs: list[Path]) -> int:
+    """Pages in the PDFs (0 when one cannot be opened)."""
+    n = 0
+    for p in pdfs:
+        try:
+            import fitz
+            with fitz.open(p) as doc:
+                n += doc.page_count
+        except Exception:  # noqa: BLE001 - counted when the pages are read
+            pass
+    return n
+
+
+def _detect_language(book: "Book") -> None:
+    """What a new book is written in, from a few sample pages, right at
+    import, so it starts out set the right way round (a Hebrew sefer from
+    Hebrew into English) instead of only once its pages are read. Left for
+    the reading step when Tesseract is not installed yet."""
+    if book.info.get("language") == "en":
+        return
+    from . import jobs
+    if not jobs.find_tesseract():
+        return
+    try:
+        jobs.detect_script(book)
+    except Exception as e:  # noqa: BLE001 - the reading step tries again
+        print(f"could not tell the book's language yet ({e})", flush=True)
+
+
 def _natural(p: Path):
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", p.as_posix())]
 
@@ -218,12 +247,22 @@ class Book:
                     trs.add(st)
             except (ValueError, OSError):
                 pass
-        n = len(self.info.get("page_files", [])) or len(layouts)
+        info = self.info
+        n = len(info.get("page_files", []))
+        if not n:                                # a PDF: its pages, before they are read too
+            if info.get("input") == "pdf" and info.get("pdf_pages") is None:
+                info = self.save_info(pdf_pages=_pdf_pages(self.inputs()))
+            n = max(len(layouts), int(info.get("pdf_pages") or 0))
         pdf = self.output_pdf()
+        try:
+            from .jobs import languages
+            src, tgt = languages(self)
+        except Exception:  # noqa: BLE001 - a book.json from an older version
+            src, tgt = "", info.get("target", "Hebrew")
         return {"id": self.id, "title": self.title, "pages": n, "extracted": len(layouts),
                 "translated": len(trs & layouts), "rendered": len(outs & layouts),
                 "pdf": str(pdf) if pdf.exists() else None,
-                "language": self.info.get("language", ""), "target": self.info.get("target", "Hebrew")}
+                "language": info.get("language", ""), "from": src, "target": tgt}
 
     def output_pdf(self) -> Path:
         return self.root / f"{slugify(self.title)}-translated.pdf"
@@ -622,13 +661,14 @@ class Library:
             from sefer_ocr.textlayer import has_text_layer
             rel = [p.relative_to(book.root / "source").as_posix() for p in pkg["pdfs"]]
             layer = any(has_text_layer(p) for p in pkg["pdfs"])
-            book.save_info(input="pdf", pdf=rel[0], pdfs=rel, text_layer=layer)
+            book.save_info(input="pdf", pdf=rel[0], pdfs=rel, text_layer=layer, pdf_pages=_pdf_pages(pkg["pdfs"]))
         book.save_info(title=title, language=pkg["language"], reading_direction=pkg["reading_direction"],
                        dpi=pkg["dpi"], page_files=page_files, origin=origin,
                        made_by=pkg["meta"].get("made_by", ""),
                        target="English" if pkg["language"] == "he" else "Hebrew",
                        pages_are_single=bool(pkg["meta"].get("pages_are_single")) and bool(page_files),
                        added=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        _detect_language(book)
         return book
 
     def delete(self, book_id: str) -> None:

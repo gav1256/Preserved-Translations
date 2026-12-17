@@ -14,6 +14,19 @@ load_fribidi()
 
 from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "detect_at_import: let a new book's language be found at import")
+
+
+@pytest.fixture(autouse=True)
+def _no_detection_at_import(monkeypatch, request):
+    """A new book's language is found from sample pages at import (real OCR);
+    tests set it themselves, except those marked detect_at_import."""
+    if "detect_at_import" not in request.keywords:
+        from preserved_translations import library
+        monkeypatch.setattr(library, "_detect_language", lambda book: None)
+
 TEXT = ["The Temple courtyard was surrounded by a wall.",
         "Its gates faced the four directions of the world,",
         "and every gate had chambers on both sides of it.",

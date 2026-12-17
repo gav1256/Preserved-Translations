@@ -24,8 +24,10 @@ from .library import Library
 
 try:  # mcp >= 2
     from mcp.server.mcpserver import MCPServer as _Server
+    from mcp.server.mcpserver.exceptions import ToolError
 except ImportError:  # mcp 1.x
     from mcp.server.fastmcp import FastMCP as _Server
+    from mcp.server.fastmcp.exceptions import ToolError
 
 GUIDE = """Preserved Translations translates scanned books while keeping each page's
 layout. Workflow: list_books -> (read_pages if a book is not read yet) ->
@@ -61,14 +63,53 @@ PROMPT = """Translate the book "{title}" with Preserved Translations.
 GROUP_PLACES = 30     # places of one word group listed at a time (as the app's window shows)
 
 
+def _reason(e: BaseException, log: str = "") -> str:
+    """What went wrong, in words the chat can pass on: the error itself and
+    the last lines the pipeline printed before it."""
+    from .errors import details, explain, scrub
+    plain = explain(e, "the reading or translation step").replace(" Details are in the log below.", "")
+    text = f"{plain}\nTechnical: {details(e)}"
+    tail = [scrub(ln) for ln in (log or "").splitlines() if ln.strip()][-6:]
+    if tail:
+        text += "\nLast messages before it:\n" + "\n".join(ln[:300] for ln in tail)
+    return text
+
+
+def _explained(fn):
+    """A tool whose failure tells the chat why. The MCP library passes on
+    only "Error executing tool <name>" for an ordinary exception; a ToolError
+    carries its text."""
+    import functools
+
+    @functools.wraps(fn)
+    def run(*a, **kw):
+        try:
+            return fn(*a, **kw)
+        except ToolError:
+            raise
+        except (Exception, SystemExit) as e:  # noqa: BLE001 - every failure gets its reason
+            raise ToolError(_reason(e, getattr(e, "pt_log", ""))) from e
+    return run
+
+
 def build(library: Library | None = None, remote: bool = False) -> _Server:
     lib = library or Library()
     server = _Server(name="preserved-translations", instructions=GUIDE)
+    _tool = server.tool
+
+    def tool(*a, **kw):     # every tool below explains its failures (_explained)
+        deco = _tool(*a, **kw)
+        return lambda fn: deco(_explained(fn))
+    server.tool = tool
 
     def quiet(fn, *a, **kw):  # stdio carries the protocol: keep pipeline prints off stdout
         buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            return fn(*a, **kw)
+        try:
+            with contextlib.redirect_stdout(buf):
+                return fn(*a, **kw)
+        except BaseException as e:
+            e.pt_log = getattr(e, "pt_log", "") or buf.getvalue()   # what it printed: the reason, often
+            raise
 
     def first_check(b, at_once: int = 40) -> str:
         """A book not checked yet with many page numbers to read from its
@@ -116,7 +157,7 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         images. A folder of book folders adds each sub-folder as its own book
         (then a list is returned)."""
         from pathlib import Path
-        books = lib.import_any([Path(path).expanduser()], title or None)
+        books = quiet(lib.import_any, [Path(path).expanduser()], title or None)
         if len(books) == 1:
             return json.dumps(books[0].status(), ensure_ascii=False)
         return json.dumps([b.status() for b in books], ensure_ascii=False)
@@ -169,6 +210,11 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
             left = max(0, st["pages"] - st["extracted"])
             return (f"Read {st['extracted']} of {st['pages']} pages" + (f"; {left} left" if left else "")
                     + ". Call read_pages again to go on.")
+        except (Exception, SystemExit) as e:  # noqa: BLE001 - the reason, and what is saved
+            st = b.status()
+            raise ToolError(f"Reading stopped with an error after {st['extracted']} of {st['pages']} pages "
+                            "(the pages read are saved; calling read_pages again goes on from there).\n"
+                            + _reason(e, getattr(e, "pt_log", ""))) from e
         return ("No page is left to read.\n" + json.dumps(b.status(), ensure_ascii=False)
                 + "\n\n" + pages_to_rescan(book_id))
 
