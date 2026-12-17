@@ -215,3 +215,33 @@ def test_take_a_paragraph_off_the_list(window):
     w.flags_table.selectRow(0)
     w.flag_again()
     assert w.thread is None and "cannot be asked for again" in w.said[-1][1]
+
+
+def test_read_button_offers_to_read_every_page_again(window, monkeypatch):
+    """Pressing Read on a book read before asks: read every page again (the
+    earlier reading set aside) or only pages not read yet. It used to read
+    only new pages, so on a fully read book it seemed to skip them all."""
+    from PySide6.QtWidgets import QMessageBox
+    w, A = window, window.module
+    b = w.book()
+    reads = []
+    monkeypatch.setattr(A.Main, "do_read", lambda self, *a, **k: reads.append(sorted(
+        p.name for p in (b.work / "layout").glob("*.json")) if (b.work / "layout").is_dir() else []))
+    pick = {}
+    shown = []
+
+    def exec_(box):
+        shown.append([bt.text() for bt in box.buttons()])
+        box._clicked = next(bt for bt in box.buttons() if pick["text"] in bt.text())
+        return 0
+    monkeypatch.setattr(QMessageBox, "exec", exec_)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: box._clicked)
+    before = sorted(p.name for p in (b.work / "layout").glob("*.json"))
+    assert before
+    pick["text"] = "Cancel"
+    w.read_clicked()
+    assert reads == [] and not any(" new page" in t for t in shown[-1])     # every page read: no "new" choice
+    pick["text"] = "Read all pages again"
+    w.read_clicked()
+    assert reads == [[]]                                   # nothing left to skip: every page is read
+    assert list(b.work.glob("earlier-*/layout/*.json"))    # the earlier reading kept, not deleted

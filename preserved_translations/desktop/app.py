@@ -767,7 +767,7 @@ class Main(BookMenu, QMainWindow):
                               "It stays on this computer unless you put the folder online.")
         self.b_folder = QPushButton("Show files")
         self.b_del = QPushButton("Remove book")
-        for b, fn in ((self.b_read, self.do_read), (self.b_tr, self.do_translate), (self.b_ren, self.do_render),
+        for b, fn in ((self.b_read, self.read_clicked), (self.b_tr, self.do_translate), (self.b_ren, self.do_render),
                       (self.b_all, self.do_all), (self.b_rebuild, self.do_rebuild), (self.b_open, self.open_pdf),
                       (self.b_learn, self.open_learn),
                       (self.b_web, self.make_website), (self.b_folder, self.open_folder),
@@ -2061,6 +2061,36 @@ class Main(BookMenu, QMainWindow):
 
     def dropEvent(self, e):
         self.import_files([Path(u.toLocalFile()) for u in e.mimeData().urls() if u.isLocalFile()])
+
+    def read_clicked(self, *_):
+        """The Read button. A book whose pages were all (or partly) read before
+        asks whether to read every page again; reading only adds pages not read
+        yet otherwise, so pressing it again would seem to do nothing."""
+        b = self.book()
+        st = b.status() if b else {}
+        if not st.get("extracted"):
+            return self.do_read()
+        new = max(0, st["pages"] - st["extracted"])
+        box = QMessageBox(self)
+        box.setWindowTitle("Read pages")
+        box.setText(f"{st['extracted']} of {st['pages']} pages were read before."
+                    + (f" {new} page{'' if new == 1 else 's'} not read yet." if new else ""))
+        box.setInformativeText("Reading all pages again moves what was read and translated so far to an "
+                               "“earlier-…” folder in the book's work folder (not deleted); the pages are "
+                               "then translated again.")
+        again = box.addButton("Read all pages again", QMessageBox.AcceptRole)
+        only = box.addButton(f"Read only the {new} new page{'' if new == 1 else 's'}", QMessageBox.AcceptRole) \
+            if new else None
+        box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(only or again)
+        box.exec()
+        if box.clickedButton() is again:
+            moved = jobs.set_aside_reading(b)
+            if moved:
+                self.say(f"Moved the earlier reading to {moved}.")
+            self.do_read()
+        elif only is not None and box.clickedButton() is only:
+            self.do_read()
 
     def do_read(self, *_, then=None):
         problems = [p for p in jobs.check_setup(self.st.tesseract or None) if "Tesseract" in p]
