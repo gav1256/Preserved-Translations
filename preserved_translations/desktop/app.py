@@ -804,6 +804,19 @@ class Main(BookMenu, QMainWindow):
         self.script.currentIndexChanged.connect(self.set_script)
         trow.addWidget(QLabel("Written in:"))
         trow.addWidget(self.script)
+        # the book's other languages, up to two (scripts.also)
+        self.also_boxes = []
+        for k in range(2):
+            box = QComboBox()
+            box.setToolTip("Another language the book has (Yiddish stories in a Hebrew sefer, Latin or English "
+                           "passages, a Hebrew page in an English book). Its OCR models are read too, and it is "
+                           "translated into the same language as the rest. Auto takes what the pages show, "
+                           "while “Written in” is on Auto; once you pick the main language yourself, only the "
+                           "languages you pick here are read.")
+            box.currentIndexChanged.connect(self.set_also)
+            trow.addWidget(QLabel("and" if k else "also:"))
+            trow.addWidget(box)
+            self.also_boxes.append(box)
         self.b_conv = QPushButton("Names and terms…")
         self.b_conv.clicked.connect(self.open_conventions)
         trow.addWidget(self.b_conv)
@@ -1120,12 +1133,62 @@ class Main(BookMenu, QMainWindow):
         box.setEnabled(b is not None and self.thread is None)
         box.blockSignals(False)
 
+    def fill_also(self):
+        """Auto (with what was found, while the main language is on Auto),
+        None, and every language, for each of the two other languages."""
+        from ..scripts import SCRIPTS, also
+        b = self.book()
+        info = b.info if b else {}
+        slots = list(info.get("also") or [])[:2]
+        slots += ["auto"] * (2 - len(slots))
+        took = also(info)
+        auto_ok = (info.get("script") or "auto") == "auto"
+        found = [SCRIPTS[x].language for x in info.get("also_detected") or [] if x in SCRIPTS]
+        for k, box in enumerate(self.also_boxes):
+            box.blockSignals(True)
+            box.clear()
+            if auto_ok:
+                pick = [sc for sc in took if sc.id not in slots]
+                n_before = sum(1 for v in slots[:k] if v == "auto")
+                lab = pick[n_before].language if n_before < len(pick) and slots[k] == "auto" else "none found"
+                box.addItem(f"Auto: {lab}", "auto")
+            else:
+                box.addItem("None" + (f" (found: {', '.join(found)})" if found else ""), "auto")
+            box.addItem("None", "none")
+            for sc in SCRIPTS.values():
+                box.addItem(sc.label, sc.id)
+            box.setCurrentIndex(max(0, box.findData(slots[k])))
+            box.setEnabled(b is not None and self.thread is None)
+            box.blockSignals(False)
+
+    def set_also(self, *_):
+        b = self.book()
+        if not b:
+            return
+        old = jobs.ocr_options(b)
+        b.save_info(also=[box.currentData() or "auto" for box in self.also_boxes])
+        self.fill_also()
+        self.ask_read_again(b, old)
+
+    def ask_read_again(self, b, old):
+        if jobs.ocr_options(b) == old or not b.status()["extracted"]:
+            return  # same OCR models, or nothing read yet: the translator just uses the new languages
+        if QMessageBox.question(self, "Read again?", "This book was read with other OCR models. "
+                                "Read its pages again with the models for these languages?\n\nWhat was read and "
+                                "translated so far is moved to an “earlier-…” folder in the book's work "
+                                "folder, not deleted.") == QMessageBox.Yes:
+            moved = jobs.set_aside_reading(b)
+            if moved:
+                self.say(f"Moved the earlier reading to {moved}.")
+            self.do_read()
+
     def set_script(self, *_):
         b = self.book()
         if not b:
             return
         old = jobs.ocr_options(b)
         b.save_info(script=self.script.currentData() or "auto")
+        self.fill_also()
         if jobs.ocr_options(b) == old or not b.status()["extracted"]:
             return  # same OCR models, or nothing read yet: the translator just uses the new language
         if QMessageBox.question(self, "Read again?", "This book was read with the models for another script. "
@@ -1205,6 +1268,7 @@ class Main(BookMenu, QMainWindow):
         self._lock_target()
         self.fill_translators()
         self.fill_script()
+        self.fill_also()
         self.b_open.setEnabled(bool(st["pdf"]) and self.thread is None)
         self.b_learn.setEnabled(st["extracted"] > 0)
         self.find.setEnabled(st["extracted"] > 0)

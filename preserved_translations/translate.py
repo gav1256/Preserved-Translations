@@ -170,13 +170,40 @@ def role_of(lay, para) -> str:
 LANGS = ("Hebrew", "Aramaic", "Yiddish", "English")
 
 
+def also_note(src: str, tgt: str, also) -> str:
+    """The lines added to the system prompt for a book in more than one
+    language ("" for a book in one)."""
+    names = [a for a in (also or ()) if a and a.lower() not in (src or "").lower()]
+    if not names:
+        return ""
+    keep = [a for a in names if a.lower() == (tgt or "").lower()]
+    other = [a for a in names if a not in keep]
+    out = (f"\n\nTHE BOOK'S LANGUAGES: mostly {src}, with passages in {' and '.join(names)}. ")
+    if other:
+        out += (f"Translate the passages in {' and '.join(other)} into {tgt} as well, read as that language "
+                "(not as look-alike words of the book's main language); a paragraph's \"lang\" says which "
+                "language it is in, where it is known.")
+    if keep:
+        out += f" Passages already in {tgt} stay as they are."
+    return out + "\n"
+
+
 def para_lang(para: dict, src: str) -> str:
     """The paragraph's own language (the page reader's "lang", found from
     its words) when it is not the language the translator is told the book
     is in: "Aramaic" in a Hebrew book, "Hebrew" in a Yiddish one. "" when
     it is the book's (also for "Aramaic and Hebrew": both are), or not known."""
     lang = para.get("lang")
-    return lang if lang in LANGS and lang.lower() not in (src or "").lower() else ""
+    # Hebrew, Aramaic, Yiddish, English, or a language the reading named (Latin, French ... in a Hebrew book)
+    return lang if lang in _known_langs() and lang.lower() not in (src or "").lower() else ""
+
+
+def _known_langs() -> tuple:
+    try:
+        from sefer_ocr.alphabets import LANGUAGES
+        return LANGS + tuple(x.name for x in LANGUAGES)
+    except ImportError:     # an engine without other alphabets
+        return LANGS
 
 
 MAIN = ""  # stream_key of the main text
@@ -836,11 +863,13 @@ _sleep = None  # tests put a fake here; None: time.sleep
 def translate(work: Path, provider: str = "anthropic", src: str | None = None, tgt: str = "Hebrew",
               notes: str = "", style: str | None = None, glossaries=(), chunk_chars: int | None = None,
               edit_pass: bool = False, audit_pass: bool = False, progress=None, only=None,
-              only_paras: dict | None = None, instructions: str = "", **kw) -> list[str]:
+              only_paras: dict | None = None, also=(), instructions: str = "", **kw) -> list[str]:
     """Translate every page that has no finished translation yet, in book
     order. Returns the pages still missing (e.g. with the manual provider,
     the page whose answer is awaited and everything after it).
 
+    also: the book's other languages ("Yiddish", "English" ...): the model
+    is told the book has passages in them, to translate them too.
     style: translation type (styles.STYLES); glossaries: optional per-book
     glossaries (styles.packs); chunk_chars: source characters per request
     (default: the type's size, smaller for local models); edit_pass /
@@ -929,8 +958,9 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
     terms = load_glossary(work)
     budget = chunk_budget(sty, provider, chunk_chars)
     state = _state(work, sty.id)
-    sys_prompt = with_instructions(sty.system(src, tgt), instructions)
-    editor_prompt = with_instructions(sty.editor_system(src, tgt), instructions)
+    other = also_note(src, tgt, also)
+    sys_prompt = with_instructions(sty.system(src, tgt) + other, instructions)
+    editor_prompt = with_instructions(sty.editor_system(src, tgt) + other, instructions)
     audit_prompt = with_instructions(sty.audit_system(src, tgt), instructions, checker=True)
     # glosses the translation gives ("asmachta (a scriptural support)") are kept in the word list, so a
     # word is glossed once in the book (glosses.py); a type with its own fixed glosses does that itself
