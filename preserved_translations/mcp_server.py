@@ -761,15 +761,12 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
     @server.tool()
     def set_book(book_id: str, target: str = "", style: str = "", script: str = "", notes: str = "",
                  series: str = "", also: str = "") -> str:
-        """Change a book's settings; leave a field empty to keep it. target:
-        language to translate into. style: translation type id. script: what
-        the book is printed in. notes: what the book is, in the person's words
-        (sent with every page). series: a name the person gives books of one
-        print, which then share their readers' record ("-" takes the book
-        out). also: the book's other languages, up to two, comma-separated
-        script ids ("yiddish,english"), "auto" (found from the pages, while
-        script is auto too) or "none" (the book's own language alone). Call
-        with only book_id to see the choices; "pages_read_as" is
+        """Change a book's settings; empty keeps a field. target: language to
+        translate into. style: type id. script: what the book is printed in.
+        notes: what the book is (sent with every page). series: a name shared
+        by books of one print ("-" removes). also: up to two other languages,
+        comma-separated script ids ("yiddish,english"), "auto" or "none".
+        Call with only book_id to see the choices; "pages_read_as" is
         the script the read pages point to, when it is not the book's: ask
         the person before setting it."""
         from .scripts import SCRIPTS
