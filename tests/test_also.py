@@ -43,13 +43,15 @@ def test_picking_the_main_language_alone_reads_only_it():
 
 
 def test_other_languages_bring_their_ocr_models(tmp_path):
-    b = _book(tmp_path, script="hebrew", script_detected="hebrew")
-    assert "also" not in jobs.ocr_options(b)
+    b = _book(tmp_path, script="auto", script_detected="hebrew")
+    assert "also" not in jobs.ocr_options(b)        # Auto: the engine may still look (Hebrew in a Latin book)
+    b.save_info(script="hebrew")
+    assert jobs.ocr_options(b)["also"] == []         # picked alone: that language only
     b.save_info(also=["yiddish", "latin"])
     assert jobs.ocr_options(b)["also"] == ["Yiddish", "Latin"]
     # Aramaic in a Hebrew book is read with the models the book has: no change, no reading again
     b.save_info(also=["aramaic", "none"])
-    assert "also" not in jobs.ocr_options(b)
+    assert jobs.ocr_options(b)["also"] == []
     # Rashi-script commentary in a modern Hebrew book turns the Rashi reader on
     b.save_info(script="modern", also=["rashi", "none"])
     assert jobs.ocr_options(b)["rashi_mode"] == "auto"

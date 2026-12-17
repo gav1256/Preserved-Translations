@@ -55,7 +55,8 @@ def test_a_book_in_another_alphabet_is_read_as_its_language(tmp_path, monkeypatc
     b.save_info(script="french")
     assert not jobs.is_hebrew_letters(b)
     assert jobs.languages(b) == ("French", "English")
-    assert jobs.ocr_options(b) == {"hebrew_model": "rivok", "rashi_mode": "off", "adapt": "off", "source": "French"}
+    assert jobs.ocr_options(b) == {"hebrew_model": "rivok", "rashi_mode": "off", "adapt": "off", "source": "French",
+                                   "also": []}     # picked by hand: French alone
     b.save_info(script="russian_old")   # the translator is told Russian; the engine reads old spelling
     assert jobs.languages(b)[0] == "Russian" and jobs.ocr_options(b)["source"] == "Russian (pre-1918)"
     # a change of alphabet is a change of OCR models: the app offers to read the pages again

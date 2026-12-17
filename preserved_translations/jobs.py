@@ -238,8 +238,10 @@ def ocr_options(book: Book) -> dict:
         opts["rashi_mode"] = "auto"     # Rashi-script commentary in a modern Hebrew or Yiddish book
     own = ("Yiddish" if sc.id == "yiddish" else "Hebrew") if sc.hebrew_letters else sc.ocr
     names = [n for n in engine_also(book.info) if n != own]   # Aramaic in a Hebrew book: the same models
-    if names:
-        opts["also"] = names            # the book's other languages (sefer_ocr.mixed)
+    if names or (book.info.get("script") or "auto") != "auto":
+        # the book's other languages (sefer_ocr.mixed). Its language picked by hand: the
+        # languages picked and no others (an empty list: the engine looks for nothing more)
+        opts["also"] = names
     return opts
 
 
