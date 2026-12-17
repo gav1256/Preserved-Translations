@@ -35,17 +35,32 @@ def check_setup(tesseract: str | None = None) -> list[str]:
     if not t:
         problems.append("Tesseract OCR is not installed. Mac: `brew install tesseract tesseract-lang`. "
                         "Windows: install it from https://github.com/UB-Mannheim/tesseract/wiki and tick "
-                        "Hebrew under additional languages. Linux: `sudo apt install tesseract-ocr tesseract-ocr-heb` "
-                        "(Fedora: `sudo dnf install tesseract tesseract-langpack-heb`).")
+                        "Hebrew under additional languages. Linux: `sudo apt install tesseract-ocr tesseract-ocr-eng tesseract-ocr-heb` "
+                        "(Fedora: `sudo dnf install tesseract tesseract-langpack-eng tesseract-langpack-heb`; "
+                        "Arch: `sudo pacman -S tesseract tesseract-data-eng tesseract-data-heb`).")
     else:
         import subprocess
+        err = ""
         try:
-            langs = subprocess.run([t, "--list-langs"], capture_output=True, text=True, timeout=30).stdout.split()
-        except (OSError, subprocess.SubprocessError):
-            langs = []
-        for need in ("eng", "heb"):
-            if need not in langs:
-                problems.append(f"Tesseract has no '{need}' language data; install the {need} traineddata.")
+            r = subprocess.run([t, "--list-langs"], capture_output=True, text=True, timeout=30,
+                               encoding="utf-8", errors="replace")
+            langs, err = r.stdout.split(), (r.stderr or "").strip()
+            if r.returncode and not err:
+                err = f"it stopped with exit code {r.returncode}"
+        except (OSError, subprocess.SubprocessError) as e:
+            langs, err = [], f"{type(e).__name__}: {e}"
+        if not langs:
+            # tesseract did not run at all, or listed nothing: its own words say why
+            # (a library it needs, a broken install) rather than "no language data"
+            problems.append(f"Tesseract OCR ({t}) did not start properly"
+                            + (f": {' '.join(err.split())[:400]}" if err else "") + ". "
+                            "Reinstall tesseract with its English and Hebrew language data.")
+        else:
+            for need in ("eng", "heb"):
+                if need not in langs:
+                    problems.append(f"Tesseract has no '{need}' language data; install the {need} traineddata"
+                                    " (Debian/Ubuntu: tesseract-ocr-" + need + ", Fedora: tesseract-langpack-"
+                                    + need + ", Arch: tesseract-data-" + need + ").")
     from .native import load_fribidi
     load_fribidi()
     from PIL import features
@@ -1647,11 +1662,12 @@ def book_overview(book: Book) -> dict:
         rep = rescan_report(book)
         acts: dict[str, int] = {}
         for e in rep.get("rescan") or []:
-            n = len(e.get("pages") or []) if e["action"] == "assumed" else len(e.get("pairs") or [1]) \
+            n = len(e.get("pages") or []) if e["action"] in ("assumed", "network") else len(e.get("pairs") or [1]) \
                 if e["action"] == "order" else 1
             acts[e["action"]] = acts.get(e["action"], 0) + n
         names = {"add": "missing", "retake": "to_retake", "check": "to_check", "move": "out_of_place",
-                 "remove": "sent_twice", "assumed": "page_number_assumed", "order": "pairs_put_in_order"}
+                 "remove": "sent_twice", "assumed": "page_number_assumed", "order": "pairs_put_in_order",
+                 "network": "read_without_online_reader"}
         out["photos"] = {names[k]: v for k, v in acts.items() if k in names}
         out["unclear_spots"] = acts.get("unclear", 0)
         out["unclear_words"] = word_count(book, rep)
@@ -1834,6 +1850,9 @@ def row_cells(entry: dict) -> tuple[str, str, str]:
                                                  if " of " in entry["text"].split(":")[0] else ""))
     if act in ("order", "assumed"):
         return ("", "", entry["text"])
+    if act == "network":                      # read without a web reader: the photos are fine
+        n = len(entry.get("pages") or [])
+        return ("", f"{n} photo{'' if n == 1 else 's'}", "Connection: " + entry["text"])
     if act == "twin":
         t = entry["twin"]
         if t.get("kind") == "signs":             # head boxes of one sign (heads.find_signs)

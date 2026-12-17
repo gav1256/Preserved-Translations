@@ -17,6 +17,7 @@ ImageFont is first used."""
 from __future__ import annotations
 
 import ctypes
+import os
 import sys
 from pathlib import Path
 
@@ -65,3 +66,56 @@ def load_fribidi() -> bool:
 def _raqm_ok() -> bool:
     from PIL import features
     return bool(features.check("raqm"))
+
+
+# --- the packaged app on Linux (PyInstaller) ---------------------------------
+CA_BUNDLES = ["/etc/ssl/certs/ca-certificates.crt",                # Debian, Ubuntu, Arch, Manjaro, Gentoo
+              "/etc/pki/tls/certs/ca-bundle.crt",                  # Fedora, RHEL
+              "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",  # Fedora, RHEL
+              "/etc/ssl/ca-bundle.pem",                            # openSUSE
+              "/etc/ssl/cert.pem"]                                 # Alpine, macOS
+
+
+def fix_frozen_env() -> None:
+    """Undo what the packaged program's own setup would do to other programs,
+    and point its SSL at certificates that exist. Run once, at start-up.
+
+    1. PyInstaller starts the app with LD_LIBRARY_PATH pointing at its own
+       folder, which holds an older libstdc++ than newer distributions use.
+       Programs the app starts (tesseract, the file manager) inherit it and
+       fail to start ("GLIBCXX_3.4.32 not found"). The app itself has already
+       loaded its libraries, so the variable goes back to what it was before
+       the app started (PyInstaller keeps that in LD_LIBRARY_PATH_ORIG). A
+       copy of the app started again (a worker process) goes through
+       PyInstaller's start-up and gets its folder back.
+    2. The OpenSSL bundled with the app looks for certificates where the
+       build machine (Ubuntu) keeps them, /usr/lib/ssl; Arch, Fedora and
+       others keep them elsewhere, so every HTTPS call failed with
+       CERTIFICATE_VERIFY_FAILED. SSL_CERT_FILE is set to the system's own
+       bundle, or to certifi's bundled copy when none is found. A value the
+       person set is kept."""
+    if not getattr(sys, "frozen", False) or sys.platform == "win32":
+        return
+    if sys.platform.startswith("linux"):
+        orig = os.environ.get("LD_LIBRARY_PATH_ORIG")
+        if orig:
+            os.environ["LD_LIBRARY_PATH"] = orig
+        else:
+            os.environ.pop("LD_LIBRARY_PATH", None)
+    cur = os.environ.get("SSL_CERT_FILE")
+    if cur and os.path.isfile(cur):
+        return
+    import ssl
+    paths = ssl.get_default_verify_paths()
+    if paths.cafile and os.path.isfile(paths.cafile):
+        return                                   # OpenSSL finds the system's certificates itself
+    if paths.capath and os.path.isdir(paths.capath) and any(n.endswith(".0") for n in os.listdir(paths.capath)):
+        return
+    found = next((c for c in CA_BUNDLES if os.path.isfile(c)), None)
+    if not found:
+        try:
+            import certifi
+            found = certifi.where()
+        except ImportError:
+            return
+    os.environ["SSL_CERT_FILE"] = found

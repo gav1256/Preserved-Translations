@@ -10,7 +10,7 @@ or newer (glibc 2.39+).
        ./install.sh
    It puts Daflingo in ~/.local/share/daflingo, adds it to your applications
    menu (and a "daflingo" command), offers to install the OCR reader
-   (Tesseract) with Hebrew if it is missing, and asks for your Claude and/or
+   (Tesseract) with English and Hebrew if they are missing, and asks for your Claude and/or
    OpenAI API key.
 2. Open Daflingo and import a book: a PDF, page photos, a vFlat scan folder
    or a Sefer Scanner package. Press "Read pages", then "Translate".

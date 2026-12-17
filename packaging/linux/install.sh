@@ -57,10 +57,15 @@ else pm=""; fi
 need() {  # need APT DNF PACMAN ZYPPER
     case $pm in apt) pkgs="$pkgs $1";; dnf) pkgs="$pkgs $2";; pacman) pkgs="$pkgs $3";; zypper) pkgs="$pkgs $4";; esac
 }
+# Daflingo reads with both the English (eng) and Hebrew (heb) language data
 if ! command -v tesseract >/dev/null 2>&1; then
-    need "tesseract-ocr tesseract-ocr-heb" "tesseract tesseract-langpack-heb" "tesseract tesseract-data-heb tesseract-data-eng" "tesseract-ocr tesseract-ocr-traineddata-hebrew"
-elif ! tesseract --list-langs 2>/dev/null | grep -qx heb; then
-    need "tesseract-ocr-heb" "tesseract-langpack-heb" "tesseract-data-heb" "tesseract-ocr-traineddata-hebrew"
+    need "tesseract-ocr tesseract-ocr-eng tesseract-ocr-heb" "tesseract tesseract-langpack-eng tesseract-langpack-heb" \
+         "tesseract tesseract-data-eng tesseract-data-heb" \
+         "tesseract-ocr tesseract-ocr-traineddata-english tesseract-ocr-traineddata-hebrew"
+else
+    langs=$(tesseract --list-langs 2>/dev/null)
+    printf '%s\n' "$langs" | grep -qx eng || need tesseract-ocr-eng tesseract-langpack-eng tesseract-data-eng tesseract-ocr-traineddata-english
+    printf '%s\n' "$langs" | grep -qx heb || need tesseract-ocr-heb tesseract-langpack-heb tesseract-data-heb tesseract-ocr-traineddata-hebrew
 fi
 # Qt 6 draws windows through xcb and needs libxcb-cursor, which some desktops lack
 has_lib() { ldconfig -p 2>/dev/null | grep -q "$1"; }
@@ -77,7 +82,7 @@ if [ -n "$pkgs" ]; then
     read ans || ans=n
     case $ans in [Nn]*) echo "      Skipped. Run that command yourself later.";; *) $cmd || echo "      That did not work; run it yourself later.";; esac
 elif [ -z "$pm" ] && ! command -v tesseract >/dev/null 2>&1; then
-    echo "      Tesseract OCR is not installed. Install tesseract with the Hebrew language data"
+    echo "      Tesseract OCR is not installed. Install tesseract with the English and Hebrew language data"
     echo "      from your distribution's packages, then open Daflingo."
 fi
 command -v tesseract >/dev/null 2>&1 && echo "      Tesseract: $(command -v tesseract)"
