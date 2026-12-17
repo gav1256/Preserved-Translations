@@ -972,9 +972,14 @@ class Main(BookMenu, QMainWindow):
         b_get.setToolTip("Opens the download for this computer on daflingo.com. Install it over this copy: "
                          "your books and settings are kept.")
         b_get.clicked.connect(self.download_update)
+        self.b_update_now = QPushButton("Update now")
+        self.b_update_now.setToolTip("Downloads the new version, checks it, and installs it over this copy. "
+                                     "Daflingo closes and opens again; your books and settings are kept.")
+        self.b_update_now.clicked.connect(self.update_now)
         b_later = QPushButton("Not now")
         b_later.clicked.connect(self.skip_update)
         upr.addWidget(self.update_lbl, 1)
+        upr.addWidget(self.b_update_now)
         upr.addWidget(b_get)
         upr.addWidget(b_later)
         self.update_row.hide()
@@ -1103,6 +1108,10 @@ class Main(BookMenu, QMainWindow):
         problems = jobs.check_setup(self.st.tesseract or None)
         for p in problems:
             self.say("⚠ " + p)
+        from .. import appupdate
+        failed = appupdate.after_start(S.config_dir())   # what the last update left, and whether it worked
+        if failed:
+            self.say("⚠ " + failed)
         self.check_for_update()
 
     # --- a newer version of the app -----------------------------------------------
@@ -1124,10 +1133,49 @@ class Main(BookMenu, QMainWindow):
 
     def offer_update(self, version: str):
         from .. import __version__
+        from .. import appupdate
         self._new_version = version
+        here = appupdate.can_update_here()
+        self.b_update_now.setVisible(here)
         self.update_lbl.setText(f"Daflingo {version} is out (you have {__version__}).")
         self.update_row.show()
-        self.say(f"A newer Daflingo is out: {version}. Press Download above to get it.")
+        self.say(f"A newer Daflingo is out: {version}. Press "
+                 + ("Update now to install it." if here else "Download to get it."))
+
+    def update_now(self):
+        """Downloads the new version in the background, checks its checksum,
+        then closes the app; a helper swaps the program folder and opens the
+        new version (appupdate.py)."""
+        from .. import appupdate
+        v = self._new_version
+        if not v:
+            return
+        if self.thread is not None:
+            QMessageBox.information(self, "Update Daflingo", f"“{self._job[0]}” is still running. Update when "
+                                    "it has finished, or stop it first.")
+            return
+        if QMessageBox.question(self, "Update Daflingo", (
+                f"Download Daflingo {v} and install it over this copy?\n\nThe download is checked before it is "
+                "used. Daflingo then closes and opens again by itself. Your books, settings and keys are "
+                "kept.")) != QMessageBox.Yes:
+            return
+        self.b_update_now.setEnabled(False)
+
+        def go(prep):
+            self.b_update_now.setEnabled(True)
+            if not prep:
+                return
+            try:
+                appupdate.start_swap(prep, S.config_dir())
+            except Exception as e:  # noqa: BLE001
+                QMessageBox.warning(self, "Update Daflingo", f"Could not start the update ({e}). "
+                                    "Press Download to install it by hand.")
+                return
+            self.say(f"Installing Daflingo {v}: it opens again in a moment.")
+            self.close()
+            QApplication.quit()
+        self.start(f"Update to Daflingo {v}", appupdate.prepare, v, then=go, progress="Downloading")
+        self.worker.done.connect(lambda r, err: self.b_update_now.setEnabled(True))
 
     def download_update(self):
         from .. import appupdate
