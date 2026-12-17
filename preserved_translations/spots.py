@@ -250,16 +250,19 @@ def load_suggestions(work: Path) -> dict:
         return {}
 
 
-def resolve(book, chain: list[str] | None = None, ai: str = "", progress=None, **ai_kw) -> dict:
+def resolve(book, chain: list[str] | None = None, ai: str = "", progress=None, guess: bool = False,
+            **ai_kw) -> dict:
     """The unclear spots (resolve_spots), then the single unclear words
     (resolve_words), through the readers of `chain`, then the quote marks
     of the pages not yet translated (quote_marks) and their running heads
     (running_heads). Returns what resolve_spots returns, with "words": what
     resolve_words returns, "quotes": what quote_marks returns, "heads":
     what running_heads returns and "twins": what heads.apply_answers returns (a book with such answers). progress(done, total, page) is
-    called per page of the quote marks (the long part of a large book)."""
-    r = resolve_spots(book, chain, ai, **ai_kw)
-    r["words"] = resolve_words(book, chain, ai, **ai_kw)
+    called per page of the quote marks (the long part of a large book).
+    guess: what no reader can settle gets the AI model's best guess, in
+    [square brackets] (guesses.py; needs AI)."""
+    r = resolve_spots(book, chain, ai, guess=guess, **ai_kw)
+    r["words"] = resolve_words(book, chain, ai, guess=guess, **ai_kw)
     if chain is None or "heocr" in chain:
         r["quotes"] = quote_marks(book, progress=progress)
         r["heads"] = running_heads(book)
@@ -269,10 +272,12 @@ def resolve(book, chain: list[str] | None = None, ai: str = "", progress=None, *
     return r
 
 
-def resolve_spots(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -> dict:
+def resolve_spots(book, chain: list[str] | None = None, ai: str = "", guess: bool = False, **ai_kw) -> dict:
     """Try the readers in `chain` on every unclear spot of the book; settle
-    the spots they agree on, keep suggestions for the rest.
-    Returns {"settled": n, "left": n, "by": {reader: n}}."""
+    the spots they agree on, keep suggestions for the rest. guess (with an
+    AI model): a spot still not settled gets the model's best guess, its
+    words that OCR did not read so in [square brackets] (guesses.py).
+    Returns {"settled": n, "left": n, "by": {reader: n}}, with "guessed": n when guessing."""
     from sefer_ocr import lexicon
     from sefer_ocr.retakes import book_words
     from . import jobs
@@ -285,6 +290,9 @@ def resolve_spots(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
     spots = [e for e in rep.get("rescan", []) if e["action"] == "unclear" and e.get("crop")]
     if not spots:
         return {"settled": 0, "left": 0, "by": {}}
+    from . import guesses
+    guess = bool(guess and ai)
+    guessed = 0
     src, _ = jobs.languages(book)
     hebrew = src == "Hebrew"
     lex = lexicon.load() if hebrew else None
@@ -343,6 +351,14 @@ def resolve_spots(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
             by[who] = by.get(who, 0) + 1
             sugg.pop(jobs.item_id(e) + ":" + e["seg"], None)
             print(f"image {where['image']}: {NAMES[who]} read the unclear spot: {text[:70]}", flush=True)
+        elif guess and (text := _guess_spot(e, crop, hebrew, readings, failed, ai, ai_kw)):
+            store.pop(rid, None)
+            jobs.set_spot_text(book, where["key"], e["seg"], text, guesses.HOW,
+                               extra={"rule": "guess", "readings": [list(r) for r in readings]})
+            guesses.note(book.work, where["key"], text)
+            guessed += 1
+            sugg.pop(jobs.item_id(e) + ":" + e["seg"], None)
+            print(f"image {where['image']}: AI model's guess at the unclear spot: {text[:70]}", flush=True)
         else:
             seen_t, opts = set(), []
             for who, t in sorted(readings, key=lambda r: -known_share(r[1], lex, seen)):
@@ -359,8 +375,25 @@ def resolve_spots(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
     p.write_text(json.dumps(sugg, ensure_ascii=False, indent=1), encoding="utf-8")
     rep = jobs.check_pages(book, quiet=True)
     left = sum(1 for e in rep["rescan"] if e["action"] == "unclear")
-    print(f"unclear spots: {settled} settled without asking you, {left} left", flush=True)
-    return {"settled": settled, "left": left, "by": by}
+    print(f"unclear spots: {settled} settled without asking you"
+          + (f", {guessed} guessed by the AI model (in [brackets])" if guessed else "") + f", {left} left", flush=True)
+    return {"settled": settled, "left": left, "by": by, **({"guessed": guessed} if guess else {})}
+
+
+def _guess_spot(e: dict, crop: Path, hebrew: bool, readings: list, failed: set, ai: str, ai_kw: dict) -> str:
+    """The AI model's guess at a spot no reader settled, bracketed (guesses.bracket);
+    '' when it has none or its guess is just what OCR read."""
+    from . import guesses
+    t = next((t for who, t in readings if who == "ai" and t), "")
+    if not t and "ai" not in failed:
+        try:
+            t = guesses.read_guess(crop, hebrew, ai, e.get("ocr", ""), **ai_kw)
+        except Exception as err:  # noqa: BLE001 - offline, refused, no key: the spot is left for the person
+            failed.add("ai")
+            print(f"{NAMES['ai']} could not guess ({type(err).__name__}); going on without it", flush=True)
+            return ""
+    text = guesses.bracket(t, e.get("ocr", "")) if t else ""
+    return text if "[" in text else ""
 
 
 def suggestions_for(book, entry: dict) -> list[dict]:
@@ -589,6 +622,17 @@ class _WordReaders:
             texts = read_engine(f, self.hebrew)
         else:
             texts = [read_ai(f, self.hebrew, self.ai, **self.ai_kw)]
+        return self._words_of(who, texts, ctx, k)
+
+    def guess(self, e: dict) -> str:
+        """The AI model's best guess at the word (guesses.read_guess), or ''."""
+        from . import guesses
+        f, ctx, k = self.crop(e)
+        t = guesses.read_guess(f, self.hebrew, self.ai, " ".join(ctx), **self.ai_kw)
+        return word_in(t.split(), ctx, k) or "" if t else ""
+
+    @staticmethod
+    def _words_of(who: str, texts: list[str], ctx: list[str], k: int) -> list[tuple[str, str, bool]]:
         out = []
         for t in texts:
             w = word_in(t.split(), ctx, k) if t else None
@@ -597,13 +641,15 @@ class _WordReaders:
         return out
 
 
-def resolve_words(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -> dict:
+def resolve_words(book, chain: list[str] | None = None, ai: str = "", guess: bool = False, **ai_kw) -> dict:
     """Try the readers on every single unclear word of the book before the
     person is asked. The readers on this computer come first (the second
     reader, our OCR close up); the web readers of CHAIN and the AI model see
     only what those left, and at most the WEB_WORDS least sure words. Of a
     word only its stretch of the line is sent (the word with two words each
-    side). Returns {"settled": n, "changed": n, "left": n, "by": {reader: n}}."""
+    side). guess (with an AI model): a word still not settled gets the
+    model's best guess, in [square brackets] (guesses.py). Returns
+    {"settled": n, "changed": n, "left": n, "by": {reader: n}}, with "guessed": n when guessing."""
     from sefer_ocr import lexicon
     from sefer_ocr.retakes import book_words
     from . import jobs
@@ -613,6 +659,8 @@ def resolve_words(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
     words = [e for e in jobs.unclear_words(book, limit=None) if not e.get("offer")]
     if not words:
         return {"settled": 0, "changed": 0, "left": 0, "by": {}}
+    from . import guesses
+    guess = bool(guess and ai and "ai" in chain)
     hebrew = jobs.is_hebrew_letters(book)
     lex = lexicon.load() if hebrew else None
     seen = book_words(book.work)
@@ -648,6 +696,23 @@ def resolve_words(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
                 picks.append((e, pick[0], pick[1], {"rule": pick[2], "readings": [list(r) for r in readings]}))
                 sugg.pop(sid, None)
                 continue
+            if guess and sid in web_ok:
+                w = next((t for who, t, _ in readings if who == "ai" and t), "")
+                if not w and "ai" not in failed:
+                    try:
+                        w = rd.guess(e)
+                    except (KeyError, IndexError, StopIteration, ValueError):
+                        w = ""
+                    except Exception as err:  # noqa: BLE001 - offline, refused, no key
+                        failed.add("ai")
+                        print(f"{NAMES['ai']} could not guess ({type(err).__name__}); going on without it",
+                              flush=True)
+                        w = ""
+                text = guesses.bracket(w.translate(_QUOTE), e["ocr"]) if w else ""
+                if "[" in text:
+                    picks.append((e, text, "guess", {"rule": "guess", "readings": [list(r) for r in readings]}))
+                    sugg.pop(sid, None)
+                    continue
             if readings:
                 store[sid] = {"ocr": e["ocr"], "r": [list(r) for r in readings]}
             opts, had = [], {e["ocr"]}
@@ -663,10 +728,16 @@ def resolve_words(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
     finally:
         rd.close()
     # settled last and from the end of each line backwards, so the places of the words still to do hold
-    by, changed, settled = {}, 0, 0
+    by, changed, settled, guessed = {}, 0, 0, 0
     gold.save_readings(book.work, store)
     for e, text, who, extra in sorted(picks, key=lambda p: (p[0]["where"]["key"], p[0]["seg"], p[0]["line"],
                                                             -p[0]["word"])):
+        if who == "guess":
+            if jobs.fix_word(book, e, text, guesses.HOW, recheck=False, extra=extra):
+                guesses.note(book.work, e["where"]["key"], text)
+                guessed += 1
+                print(f"image {e['where']['image']}: AI model's guess for “{e['ocr']}”: “{text}”", flush=True)
+            continue
         if not jobs.fix_word(book, e, text, f"auto: {NAMES[who]}", recheck=False, extra=extra):
             continue
         settled += 1
@@ -678,8 +749,10 @@ def resolve_words(book, chain: list[str] | None = None, ai: str = "", **ai_kw) -
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(sugg, ensure_ascii=False, indent=1), encoding="utf-8")
     left = jobs.word_count(book)
-    print(f"unclear words: {settled} settled without asking you ({changed} changed), {left} left", flush=True)
-    return {"settled": settled, "changed": changed, "left": left, "by": by}
+    print(f"unclear words: {settled} settled without asking you ({changed} changed)"
+          + (f", {guessed} guessed by the AI model (in [brackets])" if guessed else "") + f", {left} left", flush=True)
+    return {"settled": settled, "changed": changed, "left": left, "by": by,
+            **({"guessed": guessed} if guess else {})}
 
 
 def word_suggestions(book, entry: dict) -> list[dict]:

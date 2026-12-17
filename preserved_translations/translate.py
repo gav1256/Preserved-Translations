@@ -932,6 +932,16 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
     page_now = [""]
     before = Before()
     vocab = chk.vocabulary(())    # the words of the book's translation so far: tells a garbled word from a rare one
+    from . import guesses
+    guessed = guesses.all_groups(work)   # AI guesses at spots too poor to read, in [brackets] (guesses.py)
+
+    def with_guesses(pl: dict, text: str) -> dict:
+        """The AI guesses that stand in TEXT, with the rule for them: said in the request itself, so
+        the instructions of books without guesses stay as they were measured."""
+        g = guesses.found(guessed, text)
+        if g:
+            pl["ai_guesses"] = {"words": g, "rule": guesses.RULE}
+        return pl
     if only_paras:
         only_paras = {st: set(ps) for st, ps in only_paras.items() if ps and is_done(work, st)}
         only = set(only or ()) | set(only_paras)
@@ -960,7 +970,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                   after=after)
         if note:
             pl["note"] = note
-        return pl
+        return with_guesses(pl, " ".join(i["text"] for i in items if not i.get("keep")))
 
     def ask(items, after, stem, retry=True, note="") -> dict:
         """API back-ends: translations of these items by id. A reply that is
@@ -999,7 +1009,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
         """What the free check finds wrong (check.py), and the terms a
         person set in the word list that this translation does not follow."""
         from . import terms as _terms
-        return chk.check(i["text"], text, tgt, conv, vocab) + [
+        return chk.check(i["text"], text, tgt, conv, vocab) + guesses.check(i["text"], text, guessed) + [
             _terms.reason(t) for t in _terms.not_followed(terms, nt.strip(i["text"]), text)]
 
     def looks_wrong(items, got) -> dict[str, list[str]]:
@@ -1058,7 +1068,8 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             if i["id"] not in got:
                 why = ["not translated: " + failed.get(i["id"], "the model left it out")]
             else:
-                why = chk.check(i["text"], got[i["id"]], tgt, conv, vocab)
+                why = chk.check(i["text"], got[i["id"]], tgt, conv, vocab) + guesses.check(i["text"], got[i["id"]],
+                                                                                            guessed)
             if why:
                 where = f"part {i['part']}: " if "part" in i else ""
                 page_flags.setdefault(i["_pid"], []).extend(where + w for w in why)
@@ -1089,6 +1100,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             pl = {"book": book_ctx, "glossary": relevant_terms(fixed + terms, " ".join(i["text"] for i in todo)),
                   "review": [{"id": i["id"], "source": i["text"], "english": got[i["id"]]} for i in todo],
                   "context_only": before.of(i["_stream"] for i in todo)[-2:]}
+            with_guesses(pl, " ".join(i["text"] for i in todo))
             try:
                 ans = parse_json_object(call(sty.audit_system(src, tgt), request_text(pl)))
                 n = _apply_changes(got, ans.get("changes"))

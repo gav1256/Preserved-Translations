@@ -302,6 +302,20 @@ class SettingsDialog(QDialog):
         fr.addRow("AI reader", self.spot_backend)
         fr.addRow("Model", self.spot_model)
         fr.addRow(snote)
+        self.guesses = QCheckBox("Where a scan is too poor for every reader, let the AI model fill in its best "
+                                 "guess, shown in [square brackets]")
+        self.guesses.setChecked(st.ai_guesses)
+        self.guesses.setEnabled(self.spots.isChecked())
+        self.spots.toggled.connect(self.guesses.setEnabled)
+        gnote = QLabel("Off by default; needs the AI reader above. Our OCR and the other readers always go "
+                       "first: only a spot or word none of them can settle gets the model's guess. Every "
+                       "guessed word is put in [square brackets] in the book's own text and in the translation, "
+                       "so readers can tell a guess from what is printed. Guesses are listed with what was "
+                       "settled without asking you (Book → Readers' record); one you say is right loses its "
+                       "brackets.")
+        gnote.setWordWrap(True)
+        fr.addRow(self.guesses)
+        fr.addRow(gnote)
         fr.addRow(self.initials)
         fr.addRow(inote)
         tabs.addTab(r, "OCR")
@@ -437,6 +451,7 @@ class SettingsDialog(QDialog):
         self.st.data["english_ocr"] = "google" if self.gocr.isChecked() else "tesseract"
         self.st.data["page_workers"] = self.page_workers.value()
         self.st.data["spot_reader"] = self.spot_backend.currentData() if self.spots.isChecked() else ""
+        self.st.data["ai_guesses"] = self.guesses.isChecked()
         self.st.data["spot_off"] = [n for n, cb in (("heocr", self.sp_heocr), ("dicta", self.sp_dicta),
                                                     ("google", self.sp_google))
                                     if not cb.isChecked()]
@@ -1808,6 +1823,10 @@ class Main(BookMenu, QMainWindow):
                 said.append(f"Unclear spots: {r['settled']} settled without asking you"
                             + (" (" + ", ".join(f"{spots.NAMES[k]} {v}" for k, v in r["by"].items()) + ")"
                                if r["by"] else "") + f"; {r['left']} left for you.")
+            g = r.get("guessed", 0) + w.get("guessed", 0)
+            if g:
+                said.append(f"AI guesses: the AI model filled in {g} place{'' if g == 1 else 's'} no reader "
+                            "could read, in [square brackets].")
             if w.get("settled") or w.get("left"):
                 said.append(f"Unclear words: {w['settled']} settled without asking you"
                             + (f" ({w['changed']} changed)" if w.get("changed") else "")
