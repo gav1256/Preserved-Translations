@@ -81,6 +81,15 @@ def main(argv=None):
             help="set the translation on clean new pages in the book's layout (fonts, columns, headings, "
                  "footnotes, ornaments) instead of over the scan; with --pdf writes that PDF, and with "
                  "--facing pairs clean pages of the original and the translation")
+    s = sub.add_parser("proofread", help="opt-in: the AI model corrects a poor scan's OCR text (text only, "
+                       "never the image); words it restores beyond look-alike letters go in {curly braces}")
+    s.add_argument("-o", "--work", type=Path, required=True)
+    s.add_argument("--provider", default="anthropic", choices=list(BACKENDS))
+    s.add_argument("--model", default=None)
+    s.add_argument("--base-url", default=None)
+    s.add_argument("--source", default="Hebrew")
+    s.add_argument("--about", default="", help="what the book is, in your words")
+    s.add_argument("--pages", nargs="*", default=None, help="page names (layout file stems); default all")
     s = sub.add_parser("rebuild", help="set the book again on clean new pages from its OCR, keeping its "
                        "layout: a vector PDF with embedded fonts, an editable Word file, page images")
     s.add_argument("-o", "--work", type=Path, required=True)
@@ -152,6 +161,11 @@ def main(argv=None):
             sys.exit(1)
         return
 
+    if a.cmd == "proofread":
+        from .proofread import proofread
+        proofread(a.work, a.provider, src=a.source, about=a.about, pages=a.pages,
+                  model=a.model, base_url=a.base_url)
+        return
     if a.cmd == "website":
         return _website(a)
     if a.cmd in ("backup", "restore"):

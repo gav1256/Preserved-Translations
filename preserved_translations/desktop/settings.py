@@ -172,6 +172,12 @@ class Settings:
         return b if b in BACKENDS else ""
 
     @property
+    def ai_proofread(self) -> bool:
+        """Off by default: the AI reader above proofreads the OCR text of a
+        very poor scan (text only; proofread.py)."""
+        return bool(self.data.get("ai_proofread")) and bool(self.spot_reader)
+
+    @property
     def ai_guesses(self) -> bool:
         """Off by default: where no reader can settle a spot or word, the AI
         reader puts in its best guess, in {curly braces} (guesses.py)."""

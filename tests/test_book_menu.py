@@ -14,7 +14,7 @@ def test_menu_backup_and_bring_back(window, tmp_path):  # noqa: F811
     names = [a.text() for a in w.menuBar().actions()[0].menu().actions() if a.text()]
     assert names == ["Back up this book…", "Bring back a backup…", "Show automatic copies",
                      "Names and terms…", "Word list…", "Readers' record…", "Find the page pictures…", "Update this book…",
-                     "Make facing edition"]
+                     "Proofread with AI (text only)…", "Make facing edition"]
     terms.set_term(b, "משה", "Moshe")
     w.backup_to(tmp_path / "kept", pictures=False)          # a name without .zip gets the ending
     assert wait_for(w.qapp, lambda: w.thread is None)
@@ -377,3 +377,26 @@ def test_readers_record_series_field(window):  # noqa: F811
     dlg.set_series()
     assert b.info["series"] == "Mossad Press" and M.ReadersDialog(b, w).series.text() == "Mossad Press"
     dlg.close()
+
+
+def test_menu_proofread_with_ai(window, monkeypatch):  # noqa: F811
+    w = window
+    b = w.book()
+    seen = {}
+
+    def fake(book, backend, progress=None, **kw):
+        seen["args"] = (book.id, backend)
+        return {"p1": 3, "p2": 0}
+    monkeypatch.setattr(jobs_mod(), "proofread_book", fake)
+    w.proofread()                       # no AI reader chosen yet: the person is told where
+    assert "args" not in seen and any("Settings" in str(s) for s in w.said)
+    w.st.data["spot_reader"] = "anthropic"
+    w.proofread()
+    assert wait_for(w.qapp, lambda: w.thread is None)
+    assert seen["args"] == (b.id, "anthropic")
+    assert "3 lines corrected on 2 pages" in w.log.toPlainText()
+
+
+def jobs_mod():
+    from preserved_translations import jobs
+    return jobs

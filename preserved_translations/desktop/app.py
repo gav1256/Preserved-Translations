@@ -46,6 +46,10 @@ class _ModelSignal(QObject):
     done = Signal(str, list)
 
 
+class _UpdateSignal(QObject):
+    found = Signal(str)
+
+
 _fetchers: list = []  # keep the signal objects alive while their threads run
 
 
@@ -306,10 +310,21 @@ class SettingsDialog(QDialog):
         inote = QLabel("On when a Claude key is set. Only a small crop of the letter and the start of its "
                        "line is sent, and the model answers with the letter alone.")
         inote.setWordWrap(True)
+        self.proof = QCheckBox("For a very poor scan, let the AI model above proofread the OCR text")
+        self.proof.setChecked(bool(st.data.get("ai_proofread")))
+        self.proof.setEnabled(self.spots.isChecked())
+        self.spots.toggled.connect(self.proof.setEnabled)
+        pnote = QLabel("Off by default. Only for a book our OCR reads badly (an old typeface it hardly knows): "
+                       "after reading, the model gets the page's TEXT, never its picture, and corrects misread "
+                       "letters. A change of look-alike letters (ש/ס, ו/ז) is taken as it is; a word it restores "
+                       "beyond that is put in {curly braces}. Book → Proofread with AI does it at any time.")
+        pnote.setWordWrap(True)
         fr.addRow(self.spots)
         fr.addRow("AI reader", self.spot_backend)
         fr.addRow("Model", self.spot_model)
         fr.addRow(snote)
+        fr.addRow(self.proof)
+        fr.addRow(pnote)
         self.guesses = QCheckBox("Where a scan is too poor for every reader, let the AI model fill in its best "
                                  "guess, shown in {curly braces}")
         self.guesses.setChecked(st.ai_guesses)
@@ -467,6 +482,7 @@ class SettingsDialog(QDialog):
                                     if not cb.isChecked()]
         self.st.data["spot_first"] = self.sp_first.currentData()
         self.st.data["spot_model"] = self.spot_model.text().strip()
+        self.st.data["ai_proofread"] = self.proof.isChecked()
         self.st.data["initial_reader"] = self.spot_backend.currentData() if self.initials.isChecked() else ""
         if self.gkey.isModified() and not S.Settings.set_api_key(S.Settings.GOOGLE, self.gkey.text().strip()):
             QMessageBox.warning(self, "API key", "No system keychain is available, so the Google key was "
@@ -946,6 +962,23 @@ class Main(BookMenu, QMainWindow):
         ur.addWidget(b_keep)
         self.undo_row.hide()
         self._undo = None
+        # a newer Daflingo is out (appupdate.py): a line with Download and Not now
+        self.update_row = QWidget()
+        upr = QHBoxLayout(self.update_row)
+        upr.setContentsMargins(0, 0, 0, 0)
+        self.update_lbl = QLabel()
+        self.update_lbl.setWordWrap(True)
+        b_get = QPushButton("Download")
+        b_get.setToolTip("Opens the download for this computer on daflingo.com. Install it over this copy: "
+                         "your books and settings are kept.")
+        b_get.clicked.connect(self.download_update)
+        b_later = QPushButton("Not now")
+        b_later.clicked.connect(self.skip_update)
+        upr.addWidget(self.update_lbl, 1)
+        upr.addWidget(b_get)
+        upr.addWidget(b_later)
+        self.update_row.hide()
+        self._new_version = ""
         # pages to photograph again (sefer_ocr.rescan), after reading
         self.rescan_box = QWidget()
         rb = QVBoxLayout(self.rescan_box)
@@ -1052,6 +1085,7 @@ class Main(BookMenu, QMainWindow):
         rv.addWidget(self.make_update_row())
         rv.addWidget(self.rescan_box, 1)
         rv.addWidget(self.flags_box, 1)
+        rv.addWidget(self.update_row)
         rv.addWidget(self.undo_row)
         rv.addWidget(self.log, 1)
 
@@ -1069,6 +1103,41 @@ class Main(BookMenu, QMainWindow):
         problems = jobs.check_setup(self.st.tesseract or None)
         for p in problems:
             self.say("⚠ " + p)
+        self.check_for_update()
+
+    # --- a newer version of the app -----------------------------------------------
+    def check_for_update(self):
+        """Asks in the background (at most once a day) whether a newer
+        Daflingo is out; if so, shows the update line."""
+        if os.environ.get("DAFLINGO_NO_UPDATE_CHECK") or self.st.data.get("check_updates") is False:
+            return
+        from .. import appupdate
+        sig = _UpdateSignal(self)
+        sig.found.connect(self.offer_update)
+        self._update_sig = sig
+
+        def run():
+            v = appupdate.to_offer(S.config_dir())
+            if v:
+                sig.found.emit(v)
+        threading.Thread(target=run, daemon=True).start()
+
+    def offer_update(self, version: str):
+        from .. import __version__
+        self._new_version = version
+        self.update_lbl.setText(f"Daflingo {version} is out (you have {__version__}).")
+        self.update_row.show()
+        self.say(f"A newer Daflingo is out: {version}. Press Download above to get it.")
+
+    def download_update(self):
+        from .. import appupdate
+        QDesktopServices.openUrl(QUrl(appupdate.download_url()))
+
+    def skip_update(self):
+        from .. import appupdate
+        if self._new_version:
+            appupdate.dismiss(S.config_dir(), self._new_version)
+        self.update_row.hide()
 
     # --- helpers --------------------------------------------------------------
     def say(self, text: str):
@@ -2267,6 +2336,11 @@ class Main(BookMenu, QMainWindow):
                 after.letters_done = True
                 self.start("AI reads decorated first letters", jobs.read_initials_with_ai, b,
                            self.st.initial_reader, then=lambda r: after(result), **self.st.initial_kwargs())
+                return
+            if self.st.ai_proofread and b and not getattr(after, "proof_done", False) and jobs.needs_proofread(b):
+                after.proof_done = True
+                self.start("AI proofreads the text", jobs.proofread_book, b, self.st.spot_reader,
+                           then=lambda r: after(result), progress="Proofreading", **self.st.spot_kwargs())
                 return
             rep = jobs.rescan_report(b) if b and self.st.spot_chain else {}
             quotes = bool(rep) and "heocr" in self.st.spot_chain and jobs.is_hebrew_letters(b)   # quote marks

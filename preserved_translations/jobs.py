@@ -863,6 +863,66 @@ def read_spots_with_ai(book: Book, backend: str, chain: tuple = ("heocr", "engin
             "suggested": sum(1 for e in left if sugg.get(item_id(e) + ":" + e["seg"]))}
 
 
+POOR_WORDS = 0.90   # a book whose words are in the word list less often than this is a poor scan
+
+
+def needs_proofread(book: Book) -> bool:
+    """A Hebrew-letter book read so poorly that the AI proofreading helps:
+    the engine found a face it hardly knows (strong look-alike pairs), or
+    under POOR_WORDS of its words are in the word list. Pages proofread
+    before do not count."""
+    if not is_hebrew_letters(book):
+        return False
+    import re as _re
+    try:
+        from sefer_ocr import lexicon
+        lex = lexicon.load()
+    except Exception:
+        lex = None
+    n = k = 0
+    for lp in sorted((book.work / "layout").glob("*.json")):
+        try:
+            lay = json.loads(lp.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if lay.get("proofread"):
+            continue
+        if lay.get("strong_pairs"):
+            return True
+        if lex:
+            for s in lay.get("segments", []):
+                for w in _re.findall("[\u05d0-\u05ea]{2,}", s.get("text") or ""):
+                    n += 1
+                    k += lex.get(w, 0) >= lexicon.MIN_COUNT
+    return n >= 200 and k / n < POOR_WORDS
+
+
+def proofread_book(book: Book, backend: str, progress=None, **kw) -> dict:
+    """Opt-in: the AI model proofreads the OCR text of the pages not
+    proofread yet (text only; proofread.py). Returns {page: lines changed}."""
+    from .proofread import proofread
+    todo = []
+    for lp in sorted((book.work / "layout").glob("*.json")):
+        try:
+            if not json.loads(lp.read_text(encoding="utf-8")).get("proofread"):
+                todo.append(lp.stem)
+        except (OSError, ValueError):
+            pass
+    if not todo:
+        return {}
+    src, _ = languages(book)
+    about = " ".join(x for x in (book.title, book.info.get("notes", "")) if x)
+    out = {}
+
+    def log(msg):
+        print(msg, flush=True)
+        if progress:
+            progress(len(out), len(todo), msg.split(":")[0])
+    for stem in todo:
+        out.update(proofread(book.work, backend, src=src, about=about, pages=[stem], log=log, **kw))
+    return out
+
+
 def read_initials_with_ai(book: Book, backend: str, **kw) -> dict:
     """Decorated first letters (drop caps) that our OCR could not read, or
     read without being sure: the connected AI model names the letter from a
