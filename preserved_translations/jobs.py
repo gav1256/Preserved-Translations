@@ -35,7 +35,8 @@ def check_setup(tesseract: str | None = None) -> list[str]:
     if not t:
         problems.append("Tesseract OCR is not installed. Mac: `brew install tesseract tesseract-lang`. "
                         "Windows: install it from https://github.com/UB-Mannheim/tesseract/wiki and tick "
-                        "Hebrew under additional languages.")
+                        "Hebrew under additional languages. Linux: `sudo apt install tesseract-ocr tesseract-ocr-heb` "
+                        "(Fedora: `sudo dnf install tesseract tesseract-langpack-heb`).")
     else:
         import subprocess
         try:
@@ -50,7 +51,8 @@ def check_setup(tesseract: str | None = None) -> list[str]:
     from PIL import features
     if not features.check("raqm"):
         problems.append("Right-to-left text support (FriBiDi) is missing, so Hebrew would come out in the "
-                        "wrong order. Mac: `brew install fribidi`. The packaged app includes it.")
+                        "wrong order. Mac: `brew install fribidi`. Linux: `sudo apt install libfribidi0`. "
+                        "The packaged app includes it.")
     try:
         from .render import font
         font("regular", 20)

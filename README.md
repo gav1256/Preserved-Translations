@@ -120,7 +120,7 @@ rendering again.
 
 ## Desktop app
 
-`python -m preserved_translations app` opens a Mac/Windows app with a book
+`python -m preserved_translations app` opens a Mac/Windows/Linux app with a book
 library: import a book package from the Sefer Scanner iPhone app, a PDF, or
 page images (select several images and they become one book, in filename
 order: page2 before page10). "Import folder…" takes one book's folder, or a
