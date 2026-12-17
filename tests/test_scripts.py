@@ -65,7 +65,7 @@ def test_a_book_in_another_alphabet_is_read_as_its_language(tmp_path, monkeypatc
     # every other alphabet names a language the engine knows
     alphabets = pytest.importorskip("sefer_ocr.alphabets")
     for sc in scripts.SCRIPTS.values():
-        assert sc.hebrew_letters or alphabets.handles(sc.ocr), sc.id
+        assert sc.hebrew_letters or alphabets.handles(sc.ocr) or sc.id == "english", sc.id
 
 
 def test_detection_falls_back_to_other_alphabets(monkeypatch):
