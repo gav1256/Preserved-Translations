@@ -45,7 +45,7 @@ from . import check as chk
 from . import glosses
 from . import notes as nt
 from .files import read_json, write_json, write_text
-from .prompt import PROFILE_SYSTEM, conventions_text, request_text, with_places
+from .prompt import PROFILE_SYSTEM, conventions_text, request_text, with_instructions, with_places
 from .providers import get_provider, parse_json_object, reply_parts
 from .providers import retry
 
@@ -863,7 +863,7 @@ _sleep = None  # tests put a fake here; None: time.sleep
 def translate(work: Path, provider: str = "anthropic", src: str | None = None, tgt: str = "Hebrew",
               notes: str = "", style: str | None = None, glossaries=(), chunk_chars: int | None = None,
               edit_pass: bool = False, audit_pass: bool = False, progress=None, only=None,
-              only_paras: dict | None = None, also=(), **kw) -> list[str]:
+              only_paras: dict | None = None, also=(), instructions: str = "", **kw) -> list[str]:
     """Translate every page that has no finished translation yet, in book
     order. Returns the pages still missing (e.g. with the manual provider,
     the page whose answer is awaited and everything after it).
@@ -877,6 +877,10 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
     source / checks it and applies minimal corrections (API back-ends);
     audit_pass="flagged": the checker reads only the paragraphs the free
     check (check.py) still doubts after asking for them again.
+    instructions: what the reader wants of the translation's style and
+    language, in their own words (the app's and the book's: jobs.py); sent
+    with every request, to the translator, the editor and the checker
+    (prompt.with_instructions).
 
     Every translated paragraph is checked for free (length against the
     source, numbers, references, note markers, text left untranslated). One
@@ -955,7 +959,9 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
     budget = chunk_budget(sty, provider, chunk_chars)
     state = _state(work, sty.id)
     other = also_note(src, tgt, also)
-    sys_prompt = sty.system(src, tgt) + other
+    sys_prompt = with_instructions(sty.system(src, tgt) + other, instructions)
+    editor_prompt = with_instructions(sty.editor_system(src, tgt) + other, instructions)
+    audit_prompt = with_instructions(sty.audit_system(src, tgt), instructions, checker=True)
     # glosses the translation gives ("asmachta (a scriptural support)") are kept in the word list, so a
     # word is glossed once in the book (glosses.py); a type with its own fixed glosses does that itself
     collect_glosses = tgt == "English" and not sty.first_glosses
@@ -1101,7 +1107,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
             pl = payload(items, after)
             pl["draft"] = {i["id"]: got[i["id"]] for i in todo}
             try:
-                ans = parse_json_object(call(sty.editor_system(src, tgt) + other, request_text(pl)))
+                ans = parse_json_object(call(editor_prompt, request_text(pl)))
                 ed = ans.get("translations", {}) if isinstance(ans, dict) else {}
                 n = 0
                 for i in todo:
@@ -1120,7 +1126,7 @@ def translate(work: Path, provider: str = "anthropic", src: str | None = None, t
                   "review": [{"id": i["id"], "source": i["text"], "english": got[i["id"]]} for i in todo],
                   "context_only": before.of(i["_stream"] for i in todo)[-2:]}
             try:
-                ans = parse_json_object(call(sty.audit_system(src, tgt), request_text(pl)))
+                ans = parse_json_object(call(audit_prompt, request_text(pl)))
                 n = _apply_changes(got, ans.get("changes"))
                 adir = work / "audit"
                 adir.mkdir(exist_ok=True)

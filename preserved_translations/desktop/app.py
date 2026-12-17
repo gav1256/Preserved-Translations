@@ -110,7 +110,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.st = st
         self.setWindowTitle("Translation settings")
-        self.resize(640, 520)
+        self.resize(660, 640)
         tabs = QTabWidget()
 
         # --- back-end -------------------------------------------------------
@@ -161,6 +161,14 @@ class SettingsDialog(QDialog):
         f.addRow(self.edit_pass)
         f.addRow(self.audit_pass)
         f.addRow(passes)
+        self.instructions = QPlainTextEdit()
+        self.instructions.setPlaceholderText(STYLE_EXAMPLES)
+        self.instructions.setPlainText(st.translation_instructions)
+        self.instructions.setMinimumHeight(90)
+        self.instructions.setToolTip("Sent with every part of every book, to the translator and the checker. "
+                                     "A book can add its own or leave these out: Style instructions… beside "
+                                     "the book.")
+        f.addRow("Style instructions\nfor every book", self.instructions)
         self.backend.currentIndexChanged.connect(self.load_backend)
         self._prev = None
         tabs.addTab(w, "Translator")
@@ -428,6 +436,8 @@ class SettingsDialog(QDialog):
         self.st.data["chunk_chars"] = self.chunk.value()
         self.st.data["edit_pass"] = self.edit_pass.isChecked()
         self.st.data["audit_pass"] = self.audit_pass.isChecked()
+        from ..prompt import clean_instructions
+        self.st.data["translation_instructions"] = clean_instructions(self.instructions.toPlainText())
         for name, e in self.keys.items():
             if e.isModified() and not S.Settings.set_api_key(name, e.text().strip()):
                 QMessageBox.warning(self, "API key", "No system keychain is available, so the key was not "
@@ -646,6 +656,59 @@ class ConventionsDialog(QDialog):
         return out
 
 
+class StyleDialog(QDialog):
+    """"Style instructions": how the person wants this book's translation
+    written, in their own words (book.json "instructions"), with or without
+    the ones for every book (Settings → Translator). Sent with every request,
+    to the translator, the editor and the checker."""
+
+    def __init__(self, title: str, text: str, use_default: bool, app_wide: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Style instructions: {title}")
+        self.resize(620, 520)
+        v = QVBoxLayout(self)
+        intro = QLabel("Tell the translator how you want this book's translation written: its style, its "
+                       "language, who it is for. Write it as you would to a person. It is sent with every "
+                       "part of the book, and the checker pass corrects what does not follow it.")
+        intro.setWordWrap(True)
+        v.addWidget(intro)
+        self.text = QPlainTextEdit()
+        self.text.setPlaceholderText(STYLE_EXAMPLES)
+        self.text.setPlainText(text)
+        v.addWidget(self.text, 1)
+        self.use_default = QCheckBox("Also use my instructions for every book (Settings → Translator)")
+        self.use_default.setChecked(use_default)
+        v.addWidget(self.use_default)
+        self.app_wide = QLabel()
+        self.app_wide.setWordWrap(True)
+        self.app_wide.setText(("<i>For every book:</i> " + _html(app_wide[:400] + ("…" if len(app_wide) > 400 else "")))
+                              if app_wide.strip() else "<i>You have no instructions for every book yet.</i>")
+        self.app_wide.setEnabled(use_default)
+        self.use_default.toggled.connect(self.app_wide.setEnabled)
+        v.addWidget(self.app_wide)
+        note = QLabel("Where this book's instructions and the ones for every book differ, this book's win. "
+                      "Pages already translated stay as they are: use “Translate this page again” for one, "
+                      "or remove the translation to have the book done again.")
+        note.setWordWrap(True)
+        v.addWidget(note)
+        bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+
+
+def _html(text: str) -> str:
+    import html
+    return html.escape(text).replace("\n", "<br>")
+
+
+STYLE_EXAMPLES = ("For example:\n"
+                  "• Plain modern English for teenagers; short sentences.\n"
+                  "• Keep Hebrew and Yiddish terms (tzaddik, davening) and explain each the first time.\n"
+                  "• British spelling.\n"
+                  "• Write Hashem, never God. Address the reader as 'you'.")
+
+
 class Main(BookMenu, QMainWindow):
     def __init__(self):
         super().__init__()
@@ -757,6 +820,11 @@ class Main(BookMenu, QMainWindow):
         self.b_conv = QPushButton("Names and terms…")
         self.b_conv.clicked.connect(self.open_conventions)
         trow.addWidget(self.b_conv)
+        self.b_style = QPushButton("Style instructions…")
+        self.b_style.setToolTip("Your own instructions on how this book's translation is written (style, "
+                                "language, who it is for), sent with every part of the book.")
+        self.b_style.clicked.connect(self.open_style)
+        trow.addWidget(self.b_style)
         trow.addStretch(1)
         sett = QPushButton("Settings…")
         sett.clicked.connect(self.open_settings)
@@ -1172,7 +1240,7 @@ class Main(BookMenu, QMainWindow):
         b = self.book()
         has = b is not None
         for w in (self.b_read, self.b_tr, self.b_ren, self.b_all, self.b_rebuild, self.b_open, self.b_learn, self.find,
-                  self.b_web, self.b_folder, self.b_del, self.target, self.style, self.packs):
+                  self.b_web, self.b_folder, self.b_del, self.target, self.style, self.packs, self.b_style):
             w.setEnabled(has and self.thread is None)
         if not has:
             self.b_conv.setEnabled(False)
@@ -2018,6 +2086,19 @@ class Main(BookMenu, QMainWindow):
             self.say("Names and terms saved for this book"
                      + (" (pages already translated stay as they are)." if b.status()["translated"] else "."))
             return conv
+
+    def open_style(self):
+        b = self.book()
+        if not b:
+            return
+        info = b.info
+        dlg = StyleDialog(b.title, info.get("instructions") or "", info.get("instructions_default", True) is not False,
+                          self.st.translation_instructions, self)
+        if dlg.exec() == QDialog.Accepted:
+            r = jobs.set_style_instructions(b, dlg.text.toPlainText(), dlg.use_default.isChecked())
+            self.say(("Style instructions saved for this book" if r["sent"] else
+                      "This book now has no style instructions")
+                     + (" (pages already translated stay as they are)." if b.status()["translated"] else "."))
 
     # --- paragraphs to look at ------------------------------------------------------
     def show_flags(self, b):

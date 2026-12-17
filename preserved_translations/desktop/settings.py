@@ -102,6 +102,14 @@ class Settings:
         """A checking request per chunk proposes minimal corrections."""
         return bool(self.data.get("audit_pass"))
 
+    @property
+    def translation_instructions(self) -> str:
+        """The person's own instructions on the translation's style and
+        language, sent with every request of every book (a book can add its
+        own, or leave these out)."""
+        v = self.data.get("translation_instructions")
+        return v if isinstance(v, str) else ""
+
     # Google Vision for English lines (sefer_ocr.google_ocr) -------------
     GOOGLE = "google_vision"
 

@@ -304,3 +304,73 @@ def audit_system(src: str, tgt: str) -> str:
 
 def request_text(payload: dict) -> str:
     return json.dumps(payload, ensure_ascii=False, indent=1)
+
+
+# ---------------------------------------------------------------- the reader's own instructions
+#
+# What the person wants of the translation's style and language, in their own
+# words (Settings: for every book; the book's "Style instructions…": book.json
+# "instructions"). Added to the system prompt of every request (translator,
+# editor and checker) only when there are some, so the prompts of a book
+# without any stay exactly as they were measured.
+
+INSTRUCTIONS_MAX = 4000
+
+READER_TRANSLATE = """
+
+THE READER'S INSTRUCTIONS
+The person this translation is for gave the instructions below on its style
+and language. Follow them in every paragraph. Where they differ from the
+rules above on style (register, tone, dialect or spelling, word choice, how
+names and terms are written or transliterated, sentence length, what is
+explained), they win, over the glossary and "book.conventions" too. They do not
+change the task: translate every paragraph faithfully, add or leave out
+content only where they plainly ask for it, keep the paragraph ids and
+note markers, and answer in exactly the JSON shape asked for.
+<reader_instructions>
+{text}
+</reader_instructions>"""
+
+READER_AUDIT = """
+
+THE READER'S INSTRUCTIONS
+The person this translation is for gave the instructions below on its style
+and language; the translator was told to follow them. Where a translation
+does not follow them, correct it with a minimal change (reason: "reader's
+instructions"). Wording they ask for is not awkward: leave it. They do not
+excuse a meaning error.
+<reader_instructions>
+{text}
+</reader_instructions>"""
+
+
+def clean_instructions(text) -> str:
+    """The instructions as they are sent: trimmed, at most INSTRUCTIONS_MAX
+    characters; "" when there are none."""
+    if not isinstance(text, str):
+        return ""
+    text = "\n".join(line.rstrip() for line in text.strip().splitlines()).strip()
+    return text[:INSTRUCTIONS_MAX].rstrip()
+
+
+def with_instructions(system_prompt: str, text, checker: bool = False) -> str:
+    """SYSTEM_PROMPT with the reader's instructions after it (READER_TRANSLATE
+    for the translator and the editor, READER_AUDIT for the checker), or as
+    it is when there are none."""
+    text = clean_instructions(text)
+    if not text:
+        return system_prompt
+    text = text.replace("</reader_instructions>", "")
+    return system_prompt + (READER_AUDIT if checker else READER_TRANSLATE).format(text=text)
+
+
+def joined_instructions(app_wide="", book="", use_app_wide: bool = True) -> str:
+    """The app's instructions for every book and this book's own, as one
+    text: the book's last, so that where they differ the book's win."""
+    parts = []
+    a, b = clean_instructions(app_wide), clean_instructions(book)
+    if use_app_wide and a:
+        parts.append(a)
+    if b:
+        parts.append(("For this book:\n" if parts else "") + b)
+    return clean_instructions("\n\n".join(parts))
