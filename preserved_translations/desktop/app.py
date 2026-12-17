@@ -298,10 +298,21 @@ class SettingsDialog(QDialog):
         inote = QLabel("On when a Claude key is set. Only a small crop of the letter and the start of its "
                        "line is sent, and the model answers with the letter alone.")
         inote.setWordWrap(True)
+        self.proof = QCheckBox("For a very poor scan, let the AI model above proofread the OCR text")
+        self.proof.setChecked(bool(st.data.get("ai_proofread")))
+        self.proof.setEnabled(self.spots.isChecked())
+        self.spots.toggled.connect(self.proof.setEnabled)
+        pnote = QLabel("Off by default. Only for a book our OCR reads badly (an old typeface it hardly knows): "
+                       "after reading, the model gets the page's TEXT, never its picture, and corrects misread "
+                       "letters. A change of look-alike letters (ש/ס, ו/ז) is taken as it is; a word it restores "
+                       "beyond that is put in {curly braces}. Book → Proofread with AI does it at any time.")
+        pnote.setWordWrap(True)
         fr.addRow(self.spots)
         fr.addRow("AI reader", self.spot_backend)
         fr.addRow("Model", self.spot_model)
         fr.addRow(snote)
+        fr.addRow(self.proof)
+        fr.addRow(pnote)
         fr.addRow(self.initials)
         fr.addRow(inote)
         tabs.addTab(r, "OCR")
@@ -442,6 +453,7 @@ class SettingsDialog(QDialog):
                                     if not cb.isChecked()]
         self.st.data["spot_first"] = self.sp_first.currentData()
         self.st.data["spot_model"] = self.spot_model.text().strip()
+        self.st.data["ai_proofread"] = self.proof.isChecked()
         self.st.data["initial_reader"] = self.spot_backend.currentData() if self.initials.isChecked() else ""
         if self.gkey.isModified() and not S.Settings.set_api_key(S.Settings.GOOGLE, self.gkey.text().strip()):
             QMessageBox.warning(self, "API key", "No system keychain is available, so the Google key was "
@@ -2103,6 +2115,11 @@ class Main(BookMenu, QMainWindow):
                 after.letters_done = True
                 self.start("AI reads decorated first letters", jobs.read_initials_with_ai, b,
                            self.st.initial_reader, then=lambda r: after(result), **self.st.initial_kwargs())
+                return
+            if self.st.ai_proofread and b and not getattr(after, "proof_done", False) and jobs.needs_proofread(b):
+                after.proof_done = True
+                self.start("AI proofreads the text", jobs.proofread_book, b, self.st.spot_reader,
+                           then=lambda r: after(result), progress="Proofreading", **self.st.spot_kwargs())
                 return
             rep = jobs.rescan_report(b) if b and self.st.spot_chain else {}
             quotes = bool(rep) and "heocr" in self.st.spot_chain and jobs.is_hebrew_letters(b)   # quote marks

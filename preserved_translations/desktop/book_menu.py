@@ -486,6 +486,11 @@ class BookMenu:
                                  "of abbreviations, notes and their numbers). No page is read again. You see what "
                                  "would change first.")
         self.a_update.triggered.connect(lambda: self.update_book())
+        self.a_proof = m.addAction("Proofread with AI (text only)…")
+        self.a_proof.setToolTip("For a scan our OCR reads badly: the AI reader set in Settings → OCR corrects the "
+                                "text of the pages not proofread yet. Only text is sent. Words it restores beyond "
+                                "look-alike letters are put in {curly braces}.")
+        self.a_proof.triggered.connect(lambda: self.proofread())
         m.addSeparator()
         self.a_facing = m.addAction("Make facing edition")
         self.a_facing.setToolTip("A PDF with each page of the book beside its translation at a reading size. A "
@@ -506,6 +511,24 @@ class BookMenu:
         self.a_update.setEnabled(bool(b) and idle and b.status()["extracted"] > 0)
         self.a_pictures.setEnabled(bool(b) and idle and b.status()["extracted"] > 0)
         self.a_facing.setEnabled(bool(b) and idle and b.status()["translated"] > 0)
+        self.a_proof.setEnabled(bool(b) and idle and b.status()["extracted"] > 0)
+
+    def proofread(self):
+        b = self.book()
+        if not b:
+            return
+        if not self.st.spot_reader:
+            QMessageBox.information(self, "Proofread with AI", "Choose the AI reader first: Settings → OCR, "
+                                    "\"Before asking me, let an AI model try to read unclear spots\".")
+            return
+
+        def done(r):
+            n = sum(r.values())
+            self.say(f"✓ AI proofreading: {n} lines corrected on {len(r)} pages." if r
+                     else "Every page was proofread before.")
+            self.refresh()
+        self.start("AI proofreads the text", jobs.proofread_book, b, self.st.spot_reader, then=done,
+                   progress="Proofreading", **self.st.spot_kwargs())
 
     def make_facing(self):
         b = self.book()

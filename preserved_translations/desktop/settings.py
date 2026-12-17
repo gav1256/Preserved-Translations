@@ -163,6 +163,12 @@ class Settings:
         b = self.data.get("spot_reader", "")
         return b if b in BACKENDS else ""
 
+    @property
+    def ai_proofread(self) -> bool:
+        """Off by default: the AI reader above proofreads the OCR text of a
+        very poor scan (text only; proofread.py)."""
+        return bool(self.data.get("ai_proofread")) and bool(self.spot_reader)
+
     def spot_kwargs(self) -> dict:
         b = self.spot_reader
         if not b:
