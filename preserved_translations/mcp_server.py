@@ -760,13 +760,15 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
 
     @server.tool()
     def set_book(book_id: str, target: str = "", style: str = "", script: str = "", notes: str = "",
-                 series: str = "") -> str:
+                 series: str = "", instructions: str = "") -> str:
         """Change a book's settings; leave a field empty to keep it. target:
         language to translate into. style: translation type id. script: what
         the book is printed in. notes: what the book is, in the person's words
         (sent with every page). series: a name the person gives books of one
         print, which then share their readers' record ("-" takes the book
-        out). Call with only book_id to see the choices; "pages_read_as" is
+        out). instructions: how the person wants the translation written,
+        in their words, sent with every request ("-" clears). Call with only
+        book_id to see the choices; "pages_read_as" is
         the script the read pages point to, when it is not the book's: ask
         the person before setting it."""
         from .scripts import SCRIPTS
@@ -785,10 +787,14 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         old = jobs.ocr_options(b)
         if changes:
             b.save_info(**changes)
+        if instructions.strip():
+            jobs.set_style_instructions(b, "" if instructions.strip() == "-" else instructions)
         src, tgt = jobs.languages(b)
         info = b.info
         out = {"from": src, "into": tgt, "style": info.get("style") or "general", "script": info.get("script") or "auto",
-               "notes": info.get("notes", ""), "series": info.get("series", ""), "styles": list(STYLES),
+               "notes": info.get("notes", ""), "series": info.get("series", ""),
+               "instructions": info.get("instructions") or "", "instructions_sent": jobs.style_instructions(b),
+               "styles": list(STYLES),
                "scripts": ["auto", *SCRIPTS]}
         sg = jobs.script_suggestion(b)
         if sg:      # the person decides: tell them, and set script only if they say so

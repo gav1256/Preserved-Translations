@@ -1578,13 +1578,52 @@ def translate_options(book: Book) -> dict:
     and second passes (the passes need an API back-end)."""
     info = book.info
     opts = {"style": info.get("style") or "general", "glossaries": info.get("glossaries") or []}
+    app_wide = ""
     try:
         from .desktop.settings import Settings
         st = Settings()
         opts.update(chunk_chars=st.chunk_chars or None, edit_pass=st.edit_pass, audit_pass=st.audit_pass)
+        app_wide = st.translation_instructions
     except Exception:  # noqa: BLE001 - no settings (tests, servers)
         pass
+    opts["instructions"] = style_instructions(book, app_wide)
     return opts
+
+
+# ---------------------------------------------------------------- the reader's style instructions
+
+def style_instructions(book: Book, app_wide: str | None = None) -> str:
+    """What is sent with every translation request of this book about the
+    style and language of the translation: the app's instructions for every
+    book (Settings), unless the book leaves them out (book.json
+    "instructions_default": false), and then the book's own (book.json
+    "instructions")."""
+    from .prompt import joined_instructions
+    if app_wide is None:
+        try:
+            from .desktop.settings import Settings
+            app_wide = Settings().translation_instructions
+        except Exception:  # noqa: BLE001
+            app_wide = ""
+    info = book.info
+    return joined_instructions(app_wide, info.get("instructions") or "", info.get("instructions_default", True) is not False)
+
+
+def set_style_instructions(book: Book, text: str | None = None, use_default: bool | None = None) -> dict:
+    """Saves the book's own instructions and whether the app's go with them;
+    None leaves that one as it is. Pages already translated keep their
+    translation (Translate this page again asks for one with them)."""
+    from .prompt import clean_instructions
+    changes = {}
+    if text is not None:
+        changes["instructions"] = clean_instructions(text)
+    if use_default is not None:
+        changes["instructions_default"] = bool(use_default)
+    if changes:
+        book.save_info(**changes)
+    return {"instructions": book.info.get("instructions") or "",
+            "use_app_instructions": book.info.get("instructions_default", True) is not False,
+            "sent": style_instructions(book)}
 
 
 def render_book(book: Book) -> Path:
