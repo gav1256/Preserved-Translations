@@ -611,6 +611,7 @@ def _text_style(items: list[dict], ink: np.ndarray, body: float, W: int, H: int,
         it["bold"] = bool(it["stroke"] > 1.25 * base)
         it["weight"] = 900 if it["stroke"] > 1.75 * base else (700 if it["bold"] else 400)
         it["role"] = _role(it, texts, items, body, H, schema)
+    _prose_lines(texts, body)
     _scripts(texts, body)
     # the OCR named no page number and several pieces of the head row read
     # as numerals (the ב of "סימן ב"): the page number is the outermost one
@@ -623,6 +624,101 @@ def _text_style(items: list[dict], ink: np.ndarray, body: float, W: int, H: int,
             for it in nums:
                 if it is not keep and it.get("ocr_role") == "head":
                     it["role"] = "head"
+
+
+# the end of a sentence: Hebrew sof pasuq (":" or "׃"), a full stop, ? or !,
+# maybe inside brackets, quote marks or an editor's {braces}
+SENTENCE_END = re.compile(r"[.:׃?!][\s\]\)\}\"'״׳]*$")
+
+
+def ends_sentence(text: str) -> bool:
+    return bool(SENTENCE_END.search((text or "").strip()))
+
+
+def _prose_lines(texts: list[dict], body: float) -> None:
+    """Lines of running text the OCR took for headings, made text again.
+
+    Old books (and many seforim) centre the last line of a section, and open
+    a paragraph with a large first word (the name of the sign, the chapter
+    word "ואם"). The OCR then calls the centred closing line, or the opening
+    line with its big word, a heading, and the edition breaks a sentence in
+    two around a heading ("... and his eyes" / "ARE LARGE, AND HE IS
+    STUBBORN." / "And if it is a female ..." / "of form. Her forehead ...").
+
+    A "heading" is taken back into its paragraph only when the page shows
+    it to be prose, both of these:
+      * it touches a paragraph of the same column at normal line spacing
+        (less than 0.8 of a letter between them; a heading stands apart);
+      * the sentence runs through: closing line, the paragraph above it
+        has no sentence end, and its last line is full or the closing line
+        ends the sentence (old books taper a paragraph's last lines
+        towards the centre, so its last line is short); opening line, the
+        "heading" itself has no sentence end and its last line is full.
+    It then takes the paragraph's stream, para and level, so translation
+    and the flowing edition set it as part of that paragraph. A closing
+    line the OCR called a foot (the last line of the page, in the page's
+    furniture), or made a paragraph of its own, is taken back the same
+    way."""
+    def tol(it):
+        return 2.0 * max(body, it.get("size_px") or body)
+
+    def full_last(it, ref):    # the item's last line runs to the end of the column of `ref`
+        line = max(it["lines"], key=lambda l: l["bbox"][3])
+        x0c, x1c = ref["column"]
+        g = (line["bbox"][0] - x0c) if ref.get("dir") == "rtl" else (x1c - line["bbox"][2])
+        return g < tol(ref)
+
+    def same_column(a, b):
+        ov = min(a["column"][1], b["column"][1]) - max(a["column"][0], b["column"][0])
+        return ov > 0.6 * min(a["column"][1] - a["column"][0], b["column"][1] - b["column"][0])
+
+    def runs(it):
+        return it["role"] in ("body", "small") and (it.get("level") or 0) == 0 \
+            and not it.get("reread") and not it.get("in_frame")
+    prose = [it for it in texts if runs(it)]
+    for it in texts:
+        loose_foot = it["role"] in ("body", "foot") and it.get("ocr_role") == "foot" and (it.get("level") or 0) < 0
+        # a centred closing line the OCR made a paragraph of its own
+        lone_end = it["role"] == "body" and it.get("align") == "center" and len(it["lines"]) <= 2 \
+            and (it.get("level") or 0) == 0
+        if (it["role"] not in ("heading", "title") and not loose_foot and not lone_end) \
+                or it.get("in_frame") or it.get("reread") \
+                or len(it["lines"]) > 4 or it.get("ocr_role") == "title":
+            continue
+        top, bot = it["bbox"][1], it["bbox"][3]
+        above = [p for p in prose if p["half"] == it["half"] and same_column(p, it)
+                 and -0.8 * body < top - p["bbox"][3] < 0.8 * body]
+        below = [p for p in prose if p["half"] == it["half"] and same_column(p, it)
+                 and -0.8 * body < p["bbox"][1] - bot < 0.8 * body]
+        # (a closing line that ends its sentence may be a box that took in a little more)
+        size_ok = bool(above) and it["size_px"] <= (1.45 if ends_sentence(it["text"]) else 1.15) * \
+            max(p["size_px"] for p in above)
+        to = None
+        if above and size_ok:
+            p = max(above, key=lambda p: p["bbox"][3])
+            # (the closing line may run on into the next section's first word: "...: קשת")
+            if not ends_sentence(p["text"]) and (full_last(p, p) or ends_sentence(it["text"])
+                                                 or bool(re.search(r"[:׃]\s+\S{1,8}$", it["text"].strip()))):
+                to = p
+        if to is None and below and not loose_foot and not lone_end:
+            p = min(below, key=lambda p: p["bbox"][1])
+            # an opening line: full measure, the sentence runs on into the paragraph
+            if not ends_sentence(it["text"]) and full_last(it, p) and \
+                    (it["bbox"][2] - it["bbox"][0]) > 0.85 * (p["column"][1] - p["column"][0]):
+                to = p
+                if it["size_px"] > 1.3 * p["size_px"]:
+                    # a box that took in two or three lines of the paragraph
+                    it["size_px"] = p["size_px"]
+                    it["merged"] = True
+        if to is None:
+            continue
+        if lone_end and to.get("para") == it.get("para"):
+            continue
+        it["was_role"] = it["role"]
+        it["role"] = "body"
+        it["prose"] = True
+        for k in ("stream", "para", "level", "column"):
+            it[k] = to.get(k)
 
 
 def _scripts(texts: list[dict], body: float) -> None:

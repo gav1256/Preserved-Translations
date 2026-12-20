@@ -14,6 +14,8 @@ reads every page's layout and image, works out the page's design
 from __future__ import annotations
 
 import json
+import re
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +25,7 @@ from . import design as D
 from . import fonts as F
 from .analyze import analyse
 
-ANALYSER_VERSION = 15
+ANALYSER_VERSION = 18
 OUT_DPI = 150
 COLOR = (0.08, 0.08, 0.08)
 BODY_WEIGHT = 500   # seforim print their text dark: the medium face matches them
@@ -129,7 +131,110 @@ def page_models(work: Path, progress=print) -> list[tuple[str, dict]]:
         mp.write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
         progress(f"analysed {lp.stem}")
         out.append((lp.stem, m))
+    mark_catchwords(out)
+    mark_running_titles(out)
     return out
+
+
+def mark_running_titles(models: list[tuple[str, dict]]) -> int:
+    """The book's running title read as a heading of its page (the OCR
+    took the head row of this page for text, where on most pages it knew
+    it): a one-line heading at the top of the page, above all its text,
+    that reads as the book's usual running head becomes the running head.
+    Returns how many."""
+    from difflib import SequenceMatcher
+    heads = Counter()
+    for _, m in models:
+        for it in m["items"]:
+            if it["type"] == "text" and it["role"] == "head":
+                t = "".join(_bare(w) for w in (it.get("text") or "").split())
+                if len(t) >= 4:
+                    heads[t] += 1
+    common = [t for t, c in heads.most_common(3) if c >= 2]
+    if not common:
+        return 0
+    n = 0
+    for _, m in models:
+        ts = [it for it in m["items"] if it["type"] == "text"]
+        for it in ts:
+            if it["role"] not in ("heading", "title") or len(it["lines"]) != 1:
+                continue
+            others = [o for o in ts if o is not it and o.get("half") == it.get("half")
+                      and o["role"] not in ("head", "pageno")]
+            if any(o["bbox"][1] < it["bbox"][1] for o in others):
+                continue
+            t = "".join(_bare(w) for w in (it.get("text") or "").split())
+            if any(SequenceMatcher(None, t, c).ratio() >= 0.8 for c in common):
+                it.setdefault("was_role", it["role"])
+                it["role"] = "head"
+                n += 1
+    return n
+
+
+_NOT_LETTER = re.compile(r"[^\w\u05d0-\u05ea]|[\d_]")
+
+
+def _bare(word: str) -> str:
+    import unicodedata
+    w = "".join(ch for ch in unicodedata.normalize("NFD", word) if not unicodedata.combining(ch))
+    return _NOT_LETTER.sub("", w)
+
+
+def mark_catchwords(models: list[tuple[str, dict]]) -> int:
+    """The catchword under the last line of a page (the first word of the
+    next page, printed at the foot so the binder kept the order) is page
+    furniture, not text: read as text it turns up in the edition as a stray
+    word ("Teomim (Gemini)") or a one-word heading. It becomes a "foot"
+    with "catchword": a lone word or two under all the text of its page,
+    in the end corner (not centred), that the next page's text opens with
+    (among its first words, the OCR's reading of either may be off a
+    letter). Returns how many were marked."""
+    from difflib import SequenceMatcher
+    pages = []          # (model, half) in reading order
+    for _, m in models:
+        hs = list(range(len(m.get("halves") or [0])))
+        if len(hs) == 2 and m.get("direction", "rtl") == "rtl":
+            hs.reverse()
+        pages += [(m, h) for h in hs]
+
+    def texts(m, h):
+        return [it for it in m["items"] if it["type"] == "text" and it.get("half", 0) == h]
+
+    def opening(m, h):
+        main = sorted((it for it in texts(m, h) if it["role"] in ("body", "heading", "title", "small")
+                       and (it.get("level") or 0) == 0), key=lambda it: it["bbox"][1])
+        ws = []
+        for it in main[:3]:
+            ws += [_bare(w) for w in (it.get("text") or "").split()]
+        return [w for w in ws if w][:8]
+    n = 0
+    for i, (m, h) in enumerate(pages[:-1]):
+        ts = texts(m, h)
+        body = float(m.get("body_px") or 20)
+        cands = [it for it in ts if len(it["lines"]) == 1 and 1 <= len((it.get("text") or "").split()) <= 2
+                 and it["role"] not in ("pageno", "head") and it.get("align") != "center"
+                 and it["bbox"][2] - it["bbox"][0] < 0.35 * max(1, it["column"][1] - it["column"][0])]
+        if not cands:
+            continue
+        c = max(cands, key=lambda it: it["bbox"][1])
+        others = [it for it in ts if it is not c and it["role"] not in ("pageno", "foot")]
+        if not others or c["bbox"][1] < max(it["bbox"][3] for it in others) - 0.5 * body:
+            continue
+        x0c, x1c = c["column"]
+        mid = (c["bbox"][0] + c["bbox"][2]) / 2
+        end_side = mid < (x0c + x1c) / 2 if m.get("direction", "rtl") == "rtl" else mid > (x0c + x1c) / 2
+        if not end_side:
+            continue
+        word = "".join(_bare(w) for w in c["text"].split())
+        nxt = opening(*pages[i + 1])
+        if len(word) < 2 or not any(SequenceMatcher(None, word, "".join(nxt[j:j + k])).ratio() >= 0.75
+                                    for j in range(len(nxt)) for k in (1, 2)):
+            continue
+        c.setdefault("was_role", c["role"])
+        c["role"] = "foot"
+        c["catchword"] = True
+        n += 1
+    return n
 
 
 def _art(work: Path, models: list[tuple[str, dict]]) -> D.ArtLibrary:
@@ -235,24 +340,33 @@ def _weight(it: dict, items: list) -> int:
     return max(w, BODY_WEIGHT)
 
 
+def bold_words(text: str) -> list[tuple[str, bool]]:
+    """[(word, bold)] of a translation that marks words **bold**. A marker
+    may stand anywhere in a word ("**Taleh", "(Aries)**:", "(**a**)"): the
+    word is bold when most of its letters are. Bold never runs on past
+    the end of the text."""
+    out, bold = [], False
+    for raw in text.split():
+        if "**" not in raw:
+            out.append((raw, bold))
+            continue
+        word, strong = "", 0
+        for k, part in enumerate(raw.split("**")):
+            if k:
+                bold = not bold
+            word += part
+            n = sum(ch.isalnum() for ch in part)
+            strong += n if bold else -n
+        if word:
+            out.append((word, strong > 0 or (strong == 0 and bold)))
+    return out
+
+
 def _words(text: str, weight: int, lead: int) -> list:
     """[(word, weight)]: the paragraph's weight, its first `lead` words
     heavy, and words a translation marks **bold** bold."""
-    out, bold = [], False
-    for i, raw in enumerate(text.split()):
-        w = raw
-        starts = w.startswith("**")
-        if starts:
-            bold, w = True, w[2:]
-        ends = w.endswith("**")
-        if ends:
-            w = w[:-2]
-        if w:
-            wt = LEAD_WEIGHT if (i < lead and weight < 700) else (max(weight, 700) if bold else weight)
-            out.append((w, wt))
-        if ends:
-            bold = False
-    return out
+    return [(w, LEAD_WEIGHT if (i < lead and weight < 700) else (max(weight, 700) if b else weight))
+            for i, (w, b) in enumerate(bold_words(text))]
 
 
 RUNNING = ("body", "footnote", "small")   # text that runs in paragraphs

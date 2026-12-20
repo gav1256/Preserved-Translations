@@ -171,7 +171,22 @@ def erase(rgb: np.ndarray, segs: list[dict], keep: np.ndarray) -> np.ndarray:
         X1, Y1 = min(rgb.shape[1], x + w + m), min(rgb.shape[0], y + h + m)
         crop = out[Y0:Y1, X0:X1]
         cm = (lab[Y0:Y1, X0:X1] == i).astype(np.uint8) * 255
-        filled = cv2.inpaint(crop, cm, 5, cv2.INPAINT_TELEA)
+        # print left beside the hole (a page number over the text block, a
+        # signature letter under it) is not background: inpainting would drag
+        # it into the hole as a grey streak down the page. The inpainting
+        # sees paper there instead (only in its copy: the print stays).
+        src = crop
+        near = (cv2.dilate(cm, np.ones((2 * m + 1, 2 * m + 1), np.uint8)) > 0) & (cm == 0)
+        if near.any():
+            lum_all = crop.mean(2)
+            pl = float(np.percentile(lum_all[near], 75))
+            dark = near & (lum_all < 0.72 * pl)
+            if pl > 150 and dark.any():
+                src = crop.copy()
+                src[dark] = np.median(crop[near & ~dark], 0).astype(np.uint8) if (near & ~dark).any() else np.uint8(pl)
+        filled = cv2.inpaint(src, cm, 5, cv2.INPAINT_TELEA)
+        if src is not crop:
+            filled[cm == 0] = crop[cm == 0]
         # text on paper that touches a picture: inpainting drags the picture's
         # colours into the paper, so fill such regions with the paper colour
         ring = cv2.dilate(cm, np.ones((9, 9), np.uint8)) > 0
@@ -1395,19 +1410,22 @@ def add_text_layer(doc, page, lines: list[dict], scale: float, font_xref: int | 
 
 def to_pdf(images: list[Path], pdf: Path, dpi: int = 150):
     """The pages as one PDF. Each page has its text as an invisible layer
-    (when the page has a .text.json beside it), so the PDF can be searched."""
-    ims = [Image.open(p).convert("RGB") for p in images]
-    ims[0].save(pdf, save_all=True, append_images=ims[1:], resolution=dpi)
-    texts = [read_page_text(p) for p in images]
-    if not any(t and t.get("lines") for t in texts):
-        return
+    (when the page has a .text.json beside it), so the PDF can be searched.
+    The pictures go in small (pdfimg: grey, plain print as a few grey
+    levels, at most pdfimg.MAX_PX); the pages keep their size."""
     import pymupdf
-    doc = pymupdf.open(pdf)
+
+    from .pdfimg import insert_page_picture
+    doc = pymupdf.open()
     font = None
-    for page, im, t in zip(doc, ims, texts):
+    for p in images:
+        with Image.open(p) as im:
+            w, h = im.size
+            page = doc.new_page(width=w * 72 / dpi, height=h * 72 / dpi)
+            insert_page_picture(page, page.rect, im)
+        t = read_page_text(p)
         if t and t.get("lines"):
             # the side file's own size, in case the picture was resized since
-            font = add_text_layer(doc, page, t["lines"], page.rect.width / (t.get("size") or im.size)[0], font)
-    data = doc.tobytes(garbage=3, deflate=True)
+            font = add_text_layer(doc, page, t["lines"], page.rect.width / (t.get("size") or (w, h))[0], font)
+    doc.save(pdf, garbage=3, deflate=True)
     doc.close()
-    Path(pdf).write_bytes(data)

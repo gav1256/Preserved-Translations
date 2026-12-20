@@ -88,20 +88,20 @@ def page_label(items: list, n: int) -> str:
 
 
 def _words(text: str, weight: int = 400, lead: int = 0) -> list:
-    from . import LEAD_WEIGHT
-    out, bold = [], False
-    for i, raw in enumerate(text.split()):
-        w = raw
-        if w.startswith("**"):
-            bold, w = True, w[2:]
-        ends = w.endswith("**")
-        if ends:
-            w = w[:-2]
-        if w:
-            out.append((w, LEAD_WEIGHT if i < lead and weight < 700 else (700 if bold else weight)))
-        if ends:
-            bold = False
-    return out
+    from . import LEAD_WEIGHT, bold_words
+    return [(w, LEAD_WEIGHT if i < lead and weight < 700 else (700 if b else weight))
+            for i, (w, b) in enumerate(bold_words(text))]
+
+
+def _ornament(it: dict, said: str, tr: dict) -> bool:
+    """A row of printer's flowers read as a few Hebrew letters ("ששש",
+    "ייר") between two sections: the translator gave it back as it was.
+    In a translated book it is left out, not set as a heading in Hebrew."""
+    src = " ".join((it.get("text") or "").split())
+    if not tr or (it.get("seg") or "") not in tr or " ".join(said.split()) != src:
+        return False
+    letters = re.sub(r"[^\u05d0-\u05ea]", "", src)
+    return 0 < len(letters) <= 4 and len(letters) == len(re.sub(r"[\s{}\[\]()\"'.:,]", "", src))
 
 
 def _take_refs(ws: list) -> tuple[list, dict]:
@@ -211,9 +211,13 @@ def blocks(work: Path, models: list, title: str | None = None, per_page: bool = 
                    "rtl": m.get("direction", "rtl") == "rtl"}
             sources.append(src)
             pending = None if per_page else label   # the margin note goes on the first word set from this page
+            # running text the OCR filed with the page's furniture (a stream of the
+            # running head and page number): it goes with the main text, by its place
+            strayed = [it for it in texts if it["role"] in ("body", "small") and (it.get("level") or 0) < 0
+                       and len(said(it).split()) >= 4]
             main = [it for it in texts if _is_main(it) and it.get("stream")]
             loose = [it for it in items if (it["type"] == "art" and it.get("kind") == "picture" and it.get("asset"))
-                     or (it["type"] == "text" and _is_main(it) and not it.get("stream"))]
+                     or (it["type"] == "text" and _is_main(it) and not it.get("stream"))] + strayed
             for it in sorted(loose, key=lambda t: t["bbox"][1]):   # a picture, a title read from artwork: by its height
                 k = next((i for i, t in enumerate(main) if t["bbox"][1] >= it["bbox"][1]), len(main))
                 main.insert(k, it)
@@ -224,7 +228,8 @@ def blocks(work: Path, models: list, title: str | None = None, per_page: bool = 
                     notes["~main"] = [it for it in main[k0:] if it["type"] == "text"]
                     main = main[:k0]
             for it in texts:
-                if not _is_main(it) and it["role"] not in ("head", "pageno", "foot"):
+                if not _is_main(it) and it["role"] not in ("head", "pageno", "foot") and \
+                        (it.get("level") or 0) >= 0 and it not in strayed:
                     notes.setdefault(it.get("stream") or "", []).append(it)
             cur_note = [None]
 
@@ -249,6 +254,8 @@ def blocks(work: Path, models: list, title: str | None = None, per_page: bool = 
                             blk.setdefault("lines", []).extend(list(l["bbox"]) for l in it.get("lines") or []
                                                                if l.get("bbox"))
                     head = kind == "para" and it["role"] in ("heading", "title")
+                    if head and _ornament(it, text, tr):
+                        continue
                     key = f"{stem}/{it.get('para')}"
                     pieces = []         # (text, the label of the note that opens here)
                     for p in text.split("\n"):
@@ -1071,6 +1078,7 @@ def facing_edition(work: Path, models: list, lib, fonts: dict, path: Path, title
     from PIL import Image
 
     from ..facing import _mark, _ocr_lines
+    from ..pdfimg import insert_page_picture
     from ..render import add_text_layer
     from .pdf import Line, draw_line
     work, path = Path(work), Path(path)
@@ -1130,11 +1138,10 @@ def facing_edition(work: Path, models: list, lib, fonts: dict, path: Path, title
                 _mark(cut, [[x0 - a, y0, x1 - a, y1] for x0, y0, x1, y1 in cover.get(i + 1, [])], rtl=src["rtl"])
             if cut.height > FACING_PX:
                 cut = cut.resize((max(1, round(cut.width * FACING_PX / cut.height)), FACING_PX), Image.LANCZOS)
-            buf = io.BytesIO()
-            cut.save(buf, "JPEG", quality=85)
             k = min((W - 24) / cut.width, (H - 24) / cut.height)
             w, h = cut.width * k, cut.height * k
-            orig.insert_image(pymupdf.Rect((W - w) / 2, (H - h) / 2, (W + w) / 2, (H + h) / 2), stream=buf.getvalue())
+            insert_page_picture(orig, pymupdf.Rect((W - w) / 2, (H - h) / 2, (W + w) / 2, (H + h) / 2), cut,
+                                max_px=FACING_PX)
             # the page's OCR lines as invisible text over the picture
             stem = src.get("stem")
             if stem not in texts:

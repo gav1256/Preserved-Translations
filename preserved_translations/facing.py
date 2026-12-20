@@ -488,6 +488,7 @@ def to_facing_pdf(images: list[Path], pdf: Path, rtl: bool, spreads: bool = Fals
     right-to-left book."""
     import pymupdf
 
+    from .pdfimg import insert_page_picture
     from .render import add_text_layer, read_page_text
 
     doc = pymupdf.open()
@@ -495,8 +496,8 @@ def to_facing_pdf(images: list[Path], pdf: Path, rtl: bool, spreads: bool = Fals
     for p in images:
         with Image.open(p) as im:
             w, h = im.size
-        page = doc.new_page(width=w * 72 / dpi, height=h * 72 / dpi)
-        page.insert_image(page.rect, filename=str(p))
+            page = doc.new_page(width=w * 72 / dpi, height=h * 72 / dpi)
+            insert_page_picture(page, page.rect, im)     # small: see pdfimg
         text = read_page_text(p)  # the page's lines, as invisible text: the PDF can be searched and copied from
         if text and text.get("lines"):
             font = add_text_layer(doc, page, text["lines"], page.rect.width / (text.get("size") or (w, h))[0], font)
