@@ -266,3 +266,16 @@ def test_other_language_pickers(window, monkeypatch):
     w.script.setCurrentIndex(w.script.findData("hebrew"))
     assert jobs.also_languages(b) == ["Latin"]
     assert w.also_boxes[0].itemText(0).startswith("None (found: Yiddish")
+
+
+def test_ask_your_books_button(window):
+    w = window
+    assert w.b_ask.isEnabled() and "NotebookLM" in w.b_ask.toolTip()
+    ask = w.open_ask()
+    assert ask.isVisible() and ask.key() == w.book().id and ask.b_ask.isEnabled()
+    assert "ChatGPT models" in ask.status.text()
+    assert w.open_ask() is ask       # one window
+    ask.open_page("test-book", "page_002")
+    assert w._learn.pages.currentData() == "page_002"
+    w._learn.close()
+    ask.close()

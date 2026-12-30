@@ -781,6 +781,12 @@ class Main(BookMenu, QMainWindow):
         imps.addWidget(impd)
         imps.addWidget(impv)
         lv.addLayout(imps)
+        self.b_ask = QPushButton("Ask your books…")
+        self.b_ask.setToolTip("Ask questions about what your books say, answered by the AI you connected from "
+                              "the books' own text, with a link to every page it uses (like NotebookLM). "
+                              "The search runs on this computer; only the question and the passages found are sent.")
+        self.b_ask.clicked.connect(self.open_ask)
+        lv.addWidget(self.b_ask)
 
         right = QWidget()
         rv = QVBoxLayout(right)
@@ -2485,6 +2491,36 @@ class Main(BookMenu, QMainWindow):
             self._learn.pages.setCurrentIndex(max(0, self._learn.pages.findData(page)))
         self._learn.show()
         return self._learn
+
+    def open_ask(self, *_):
+        """Ask your books: a chat answered from the books' text (askbooks.py)."""
+        old = getattr(self, "_ask", None)
+        if old is not None and old.isVisible():
+            old.raise_()
+            old.activateWindow()
+            return old
+        from .ask_view import AskWindow
+
+        def provider_for(b):
+            name = self.translator(b) if b else self.st.backend
+            if name in ("manual", "mcp", ""):
+                return name, None
+
+            def make():
+                from ..providers import get_provider
+                kw = self.st.provider_kwargs(name)
+                if name != "openai":
+                    kw["effort"] = "medium"
+                return get_provider(name, **kw)
+            return self._label(name), make
+
+        def open_page(book_id, stem):
+            self.refresh(select=book_id)
+            self.open_learn(page=stem)
+        b = self.book()
+        self._ask = AskWindow(self.lib, provider_for, open_page, b.id if b else "", self)
+        self._ask.show()
+        return self._ask
 
     def make_website(self, *_):
         self.start("Make website", jobs.make_website, self.lib,

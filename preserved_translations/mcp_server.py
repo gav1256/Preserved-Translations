@@ -49,7 +49,9 @@ the same in several places: one fix_unclear_word call with "places" settles
 them. book_overview says where a book stands in one
 call. Other editions (clean rebuilt pages, the flowing
 edition, facing pages, the website) come from make_outputs; backup_book saves
-the whole book as one file."""
+the whole book as one file. To answer questions about what the person's books
+say, use search_books (and page_text to read around a passage), answer only
+from the passages, and give the book and page of each point."""
 
 PROMPT = """Translate the book "{title}" with Preserved Translations.
 1. list_books: find the book. If it is not read yet, call read_pages until no page is left, and tell me how far it is.
@@ -150,6 +152,43 @@ def build(library: Library | None = None, remote: bool = False) -> _Server:
         unclear spots and words, paragraphs to look at, files made, and the
         next step."""
         return json.dumps(quiet(jobs.book_overview, lib.get(book_id)), ensure_ascii=False, indent=1)
+
+    def _indexes(book_id: str):
+        from . import askbooks
+        books = [lib.get(book_id)] if book_id else lib.books()
+        return [askbooks.book_index(b, *jobs.languages(b)) for b in books]
+
+    @server.tool()
+    def search_books(query: str, book_id: str = "", limit: int = 10) -> str:
+        """Search the text of the person's books (all of them, or one book_id)
+        for passages that fit a question or a few words: to answer questions
+        about what the books say, like a notebook of their sources. Each
+        passage has its book, page (printed page number when known), heading,
+        its own words (OCR text) and its translation. Search with the words the
+        book itself would print (Hebrew, Aramaic...) as well as English; search
+        again with other words when nothing fits. Answer only from what the
+        passages say, and give the book and page of each point."""
+        from dataclasses import asdict
+        from . import askbooks
+        found = askbooks.search(_indexes(book_id), query, limit=max(1, min(int(limit or 10), 40)))
+        if not found:
+            return "Nothing found. Try other words: the book's own spelling, a shorter form, or English."
+        return json.dumps([{k: v for k, v in asdict(p).items() if k != "n"} for p in found],
+                          ensure_ascii=False, indent=1)
+
+    @server.tool()
+    def page_text(book_id: str, page: str) -> str:
+        """The whole text of one page of a book, paragraph by paragraph (its
+        own words and their translation): to read around a passage that
+        search_books found. page: the page's "stem" from search_books."""
+        from . import askbooks
+        ix = askbooks.book_index(lib.get(book_id), *jobs.languages(lib.get(book_id)))
+        ps = [p for p in ix.passages if p.stem == page]
+        if not ps:
+            raise ToolError(f"no page {page!r} with text in this book (use the stem search_books gives)")
+        return json.dumps({"book": ix.title, "page": ps[0].page,
+                           "paragraphs": [{"heading": p.heading, "text": p.text, "translation": p.translation}
+                                          for p in ps]}, ensure_ascii=False, indent=1)
 
     def import_book(path: str, title: str = "") -> str:
         """Add a book to the library from a file on this computer: a Sefer Scanner
