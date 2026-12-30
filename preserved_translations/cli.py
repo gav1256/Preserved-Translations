@@ -133,6 +133,15 @@ def main(argv=None):
                    "its place (a small copy of the book as it was is kept in <library>/_backups)")
     g.add_argument("--copy", action="store_true", help="the book is in the library already: add the backup as another book")
     s.add_argument("--library", default=None)
+    s = sub.add_parser("ask", help="ask a question about your books: answered from their own text by your AI, "
+                       "with the pages it comes from (--search-only: just find the passages, nothing is sent)")
+    s.add_argument("question")
+    s.add_argument("--book", default=None, help="one book's id (default: every book in the library)")
+    s.add_argument("--provider", default="anthropic", choices=list(BACKENDS))
+    s.add_argument("--model", default=None)
+    s.add_argument("--base-url", default=None)
+    s.add_argument("--search-only", action="store_true")
+    s.add_argument("--library", default=None)
     s = sub.add_parser("website", help="make the reading website (a folder of web pages) for the library's books")
     s.add_argument("-o", "--out", type=Path, default=None,
                    help="folder to write (default: <library>/_website)")
@@ -166,6 +175,8 @@ def main(argv=None):
         proofread(a.work, a.provider, src=a.source, about=a.about, pages=a.pages,
                   model=a.model, base_url=a.base_url)
         return
+    if a.cmd == "ask":
+        return _ask(a)
     if a.cmd == "website":
         return _website(a)
     if a.cmd in ("backup", "restore"):
@@ -285,3 +296,21 @@ def _website(a):
 
 if __name__ == "__main__":
     main()
+
+
+def _ask(a):
+    from . import askbooks, jobs
+    from .library import Library
+    lib = Library(a.library)
+    books = [lib.get(a.book)] if a.book else lib.books()
+    idx = [askbooks.book_index(b, *jobs.languages(b)) for b in books]
+    if a.search_only:
+        for p in askbooks.search(idx, a.question):
+            print(f"{p.ref()}  [{p.stem}/{p.pid}]\n  {p.text[:300]}\n  {p.translation[:300]}\n")
+        return
+    from .providers import get_provider
+    kw = {k: v for k, v in (("model", a.model), ("base_url", a.base_url)) if v}
+    ans = askbooks.ask(get_provider(a.provider, **kw), idx, a.question)
+    print(ans.answer, "\n")
+    for p in ans.cited():
+        print(f"[{p.n}] {p.ref()}  ({p.stem})")

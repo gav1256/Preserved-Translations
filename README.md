@@ -390,6 +390,22 @@ with it marked; it works in both views and for books that are read but not
 yet translated. Vowel points, punctuation and case are ignored, and a Hebrew
 word is found with its prefixes (ו, ה, ב, ל ...).
 
+**Ask your books…** (under the book list) is a chat about what your books
+say, like NotebookLM over your own scans: "where does he speak about
+bitachon?", "what is the halacha of a candle on Shabbos in this sefer?",
+"sum up chapter 3". Pick all books or one. The pages are searched on this
+computer (every paragraph's own words and its translation, so an English
+question finds Hebrew pages; a Hebrew word is found with or without its
+prefixes, and the AI first turns the question into search words in the
+book's language). Only the question and the passages found go to the AI you
+connected in Settings, as text (never page images), and it answers from them
+alone, citing each point as [1], [2]: each number opens its page in Learn.
+Follow-up questions keep the conversation; chats are kept in
+`<library>/_ask/`. It needs a connected AI (an API key or a local model);
+with Claude or ChatGPT's desktop app, the `search_books` and `page_text` chat
+tools do the same with your subscription. Command line:
+`python -m preserved_translations ask "question" [--book ID] [--search-only]`.
+
 **Website** makes a folder of web pages for reading every book in a browser,
 on a computer or a phone: original, translated, side-by-side and text views,
 with Learn and Find. It needs no server, sends nothing anywhere and stays on
